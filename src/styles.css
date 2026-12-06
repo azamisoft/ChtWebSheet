@@ -3645,7 +3645,7 @@ body.is-dragging-print-area * {
 
 .shape-format-pane {
   position: fixed;
-  z-index: 1180;
+  z-index: var(--z-floating-pane);
   top: 48px;
   right: 12px;
   width: 292px;
