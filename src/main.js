@@ -3,6 +3,7 @@ import * as XLSXModule from "@e965/xlsx";
 import ExcelJSModule from "exceljs";
 import { ArraySize, CellError, ErrorType, FunctionArgumentType, FunctionPlugin, HyperFormula, SimpleRangeValue } from "hyperformula";
 import JSZipModule from "jszip";
+import { parseLegacyXlsDrawings, LEGACY_XLS_SHAPE_TYPES, legacyXlsLineCorners } from "./legacy-xls-drawings.js";
 import {
   AlignCenter,
   AlignHorizontalJustifyCenter,
@@ -23988,6 +23989,7 @@ async function loadExcelFile(file, options = {}) {
       debugWorkbookLoadTrace("legacy-xls-styles:start");
       applyLegacyXlsCellStylesToModel(state.model, buffer);
       debugWorkbookLoadTrace("legacy-xls-styles:done");
+      applyLegacyXlsDrawingsToModel(state.model, buffer);
       debugWorkbookLoadTrace("legacy-xls-style-ranges:start");
       compactWorkbookStyleOnlyCellsToStyleRanges(state.model);
       debugWorkbookLoadTrace("legacy-xls-style-ranges:done");
@@ -24405,6 +24407,148 @@ function mergeLegacyXlsCellBorders(existing = {}, imported = {}) {
   return {
     ...(existing || {}),
     ...(imported || {}),
+  };
+}
+
+function applyLegacyXlsDrawingsToModel(model, buffer) {
+  try {
+    const cfb = XLSX.CFB.read(new Uint8Array(buffer), { type: "buffer" });
+    const entry = XLSX.CFB.find(cfb, "/Workbook") || XLSX.CFB.find(cfb, "/Book");
+    if (!entry?.content) return;
+    const imported = parseLegacyXlsDrawings(new Uint8Array(entry.content));
+    const fonts = imported.fonts.map((bytes) => legacyXlsParseFont(bytes, 0, bytes.length, 8));
+    for (const drawing of imported.sheets) {
+      const sheet = model.sheets.find((candidate) => candidate.name === drawing.name);
+      if (!sheet) continue;
+      if (drawing.error) {
+        sheet.warnings.push("XLS の図形データを読み込めませんでした。");
+        console.warn("Failed to recover legacy XLS drawings.", drawing.error);
+        continue;
+      }
+      const images = [];
+      let skipped = 0;
+      const rules = new Map(drawing.connectors.map((rule) => [rule.shapeId, rule]));
+      for (const source of drawing.shapes) {
+        const type = LEGACY_XLS_SHAPE_TYPES[source.preset];
+        // Group children, pictures, OLE and custom paths need their own geometry
+        // / media reader. Do not silently replace them with a rectangle.
+        if (!type || !source.anchor || source.flags & 0x11) { skipped++; continue; }
+        const { from, to, flags } = source.anchor;
+        // Extend the imported grid without touching the previous workbook's
+        // formula engine; the new engine is built after import completes.
+        while (sheet.rows.length < Math.max(from.row, to.row) + 2) sheet.rows.push({ height: sheet.defaultRowHeight, hidden: false });
+        while (sheet.columns.length < Math.max(from.col, to.col) + 2) sheet.columns.push({ width: sheet.defaultColumnWidth, hidden: false });
+        sheet.rowCount = Math.max(sheet.rowCount, sheet.rows.length);
+        sheet.colCount = Math.max(sheet.colCount, sheet.columns.length);
+        const point = (anchor) => ({
+          col: anchor.col, row: anchor.row, nativeCol: anchor.col, nativeRow: anchor.row,
+          nativeColOff: Math.round(anchor.dx / 1024 * (sheet.columns[anchor.col]?.width || sheet.defaultColumnWidth) * EMU_PER_PIXEL),
+          nativeRowOff: Math.round(anchor.dy / 256 * (sheet.rows[anchor.row]?.height || sheet.defaultRowHeight) * EMU_PER_PIXEL),
+        });
+        const tl = point(from), br = point(to);
+        const start = { x: coordinateToPixels(sheet, "col", tl.col, tl.nativeColOff, tl.nativeCol), y: coordinateToPixels(sheet, "row", tl.row, tl.nativeRowOff, tl.nativeRow) };
+        const end = { x: coordinateToPixels(sheet, "col", br.col, br.nativeColOff, br.nativeCol), y: coordinateToPixels(sheet, "row", br.row, br.nativeRowOff, br.nativeRow) };
+        const style = legacyXlsDrawingStyle(source, type, fonts, imported.palette);
+        let box = { left: Math.min(start.x, end.x), top: Math.min(start.y, end.y), width: Math.max(1, Math.abs(end.x - start.x)), height: Math.max(1, Math.abs(end.y - start.y)) };
+        if (isLineShapeType(type)) {
+          const corners = legacyXlsLineCorners(source.preset, source.flags, style.rotation);
+          const pixel = (p) => ({ x: start.x + p.x * (end.x - start.x), y: start.y + p.y * (end.y - start.y) });
+          const p1 = pixel(corners.start), p2 = pixel(corners.end);
+          const line = lineBoxAndPointsFromEndpoints(p1, p2, { shape: { type, ...style } });
+          box = line.box;
+          style.points = line.points;
+          if (source.preset === 33) {
+            const corner = pixel(corners.corner);
+            const horizontalMiddle = elbowConnectorUsesHorizontalMiddle({ points: line.points }, box);
+            style.adjust = { bend: horizontalMiddle
+              ? (corner.y - box.top) / box.height
+              : (corner.x - box.left) / box.width };
+          }
+          style.flipH = style.flipV = false;
+          // A BIFF connector anchor already bounds the rotated endpoints.
+          style.rotation = 0;
+        }
+        const descriptor = shapeDescriptorForType(type, { ...style, width: box.width, height: box.height, label: source.name, includeTextInSvg: false });
+        const rule = rules.get(source.id);
+        const image = {
+          id: `shape-xls-${source.id}`, name: source.name,
+          src: descriptor.src, mimeType: descriptor.mimeType, extension: descriptor.extension,
+          editAs: flags & 1 ? (flags & 2 ? "twoCell" : "oneCell") : "absolute",
+          tl, br, ext: { width: box.width, height: box.height }, hyperlink: "",
+          shape: { ...descriptor.shape, sourcePreset: `xls-${source.preset}` },
+          _drawingObjectId: String(source.id),
+          _drawingConnections: rule ? {
+            ...(rule.startId && rule.startSite !== 0xffffffff ? { start: { drawingId: String(rule.startId), site: drawingConnectionSite(rule.startSite) } } : {}),
+            ...(rule.endId && rule.endSite !== 0xffffffff ? { end: { drawingId: String(rule.endId), site: drawingConnectionSite(rule.endSite) } } : {}),
+          } : null,
+        };
+        if (isLineShapeType(type)) {
+          const col = nativeAnchorFromSheetPixel(sheet, "col", box.left);
+          const row = nativeAnchorFromSheetPixel(sheet, "row", box.top);
+          image.tl = { col: col.index, row: row.index, nativeCol: col.index, nativeRow: row.index, nativeColOff: col.offsetEmu, nativeRowOff: row.offsetEmu };
+          image.br = null;
+        }
+        images.push(image);
+      }
+      sheet.images.push(...resolveDrawingShapeConnections(images));
+      if (skipped) sheet.warnings.push(`XLS の図形 ${skipped} 件は未対応の種類またはグループのため読み込めませんでした。`);
+    }
+  } catch (error) {
+    console.warn("Failed to recover legacy XLS drawings.", error);
+    model.sheets[0]?.warnings.push("XLS の図形データを読み込めませんでした。");
+  }
+}
+
+function legacyXlsDrawingStyle(source, type, fonts, palette) {
+  const props = source.props;
+  const flag = (id, bit, fallback) => props[id] & (bit << 16) ? Boolean(props[id] & bit) : fallback;
+  const color = (value, fallback) => {
+    if (!Number.isFinite(value)) return fallback;
+    if (value & 0x08000000) {
+      const index = value & 0xffff;
+      if (index === 64) return "#000000";
+      if (index === 65) return "#ffffff";
+      return palette[index] || INDEXED_COLORS[index] || fallback;
+    }
+    if (value & 0x01000000) return palette[value & 0xffff] || fallback;
+    if (value & 0x10000000) return fallback;
+    return rgbToHex([value & 255, (value >>> 8) & 255, (value >>> 16) & 255]);
+  };
+  const fontStyle = (index) => {
+    const font = legacyXlsFontForIndex(fonts, index);
+    return font ? {
+      fontSize: font.sizePt || 11, fontFamily: fontFamilyForExcel(font.name),
+      color: legacyXlsFontColorToCss(font.colorIndex, palette) || "#000000",
+      bold: font.boldWeight >= 700, italic: Boolean(font.flags & 2),
+      underline: font.underline ? ([2, 34].includes(font.underline) ? "double" : "single") : "",
+    } : {};
+  };
+  const text = source.text?.value || "";
+  const rawRuns = source.text?.runs || [];
+  const runs = rawRuns.length ? rawRuns : [{ start: 0, fontIndex: source.text?.fontIndex || 0 }];
+  const textRuns = runs.map((run, index) => ({ text: text.slice(run.start, runs[index + 1]?.start ?? text.length), ...fontStyle(run.fontIndex) })).filter((run) => run.text);
+  const first = textRuns[0] || {};
+  const rotation = (props[4] | 0) / 65536;
+  const arrowTypes = { 1: "triangle", 2: "stealth", 3: "diamond", 4: "oval", 5: "open" };
+  return {
+    fillColor: isLineShapeType(type) || !flag(0x1bf, 0x10, type !== "textBox") ? "none" : color(props[0x181], "#ffffff"),
+    outlineColor: flag(0x1ff, 8, type !== "textBox") ? color(props[0x1c0], "#000000") : "none",
+    outlineWidth: (props[0x1cb] ?? 9525) / 12700,
+    lineDash: ({ 1: "dash", 2: "dot", 3: "dash", 4: "dashDot", 5: "dashDotDot", 6: "dot", 7: "dash", 8: "longDash", 9: "dashDot", 10: "longDashDot" })[props[0x1ce]] || "solid",
+    lineStartArrow: Boolean(props[0x1d0]), lineEndArrow: Boolean(props[0x1d1]),
+    lineStartArrowType: arrowTypes[props[0x1d0]], lineEndArrowType: arrowTypes[props[0x1d1]],
+    lineCap: "butt", lineJoin: "miter", rotation,
+    flipH: Boolean(source.flags & 64), flipV: Boolean(source.flags & 128),
+    // bentConnector2 has one corner; CWS uses a three-segment connector whose
+    // bend can be placed at either endpoint to represent that same path.
+    ...(source.preset === 33 ? { adjust: { bend: Math.abs(rotation % 180) === 90 ? 0 : 1 } } : {}),
+    ...(source.preset === 34 && Number.isFinite(props[0x147]) ? { adjust: { bend: (props[0x147] | 0) / 21600 } } : {}),
+    text, textRuns, textFontSize: first.fontSize || 11, textFontFamily: first.fontFamily,
+    textColor: first.color || "#000000", textBold: first.bold || false, textItalic: first.italic || false,
+    textAlign: ({ 1: "left", 2: "center", 3: "right" })[(source.text?.flags >>> 1) & 7] || "center",
+    textVAlign: ({ 1: "top", 2: "middle", 3: "bottom" })[(source.text?.flags >>> 4) & 7] || "middle",
+    textMargin: { left: (props[0x81] ?? 91440) / EMU_PER_PIXEL, top: (props[0x82] ?? 45720) / EMU_PER_PIXEL, right: (props[0x83] ?? 91440) / EMU_PER_PIXEL, bottom: (props[0x84] ?? 45720) / EMU_PER_PIXEL },
+    shadow: null, glow: null, softEdges: null, reflection: null,
   };
 }
 
