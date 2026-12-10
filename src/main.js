@@ -31983,6 +31983,7 @@ function normalizeCellRichText(richText, themeColors = DEFAULT_THEME_COLORS) {
       if (font.bold) css.fontWeight = "700";
       if (font.italic) css.fontStyle = "italic";
       if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+      if (font.strike) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
       if (font.size) css.fontSize = `${font.size}pt`;
       if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
       const color = colorToCss(font.color, themeColors);
@@ -32712,6 +32713,7 @@ function styleToCss(cell, themeColors = DEFAULT_THEME_COLORS) {
     if (font.bold) css.fontWeight = "700";
     if (font.italic) css.fontStyle = "italic";
     if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+    if (font.strike) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
     if (font.size) css.fontSize = `${font.size}pt`;
     if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
     const fontColor = colorToCss(font.color, themeColors);
@@ -107824,8 +107826,8 @@ function normalizeCellEditInlineCss(css = {}, options = {}) {
   }
   if (Object.prototype.hasOwnProperty.call(css, "textDecoration")) {
     const value = String(css.textDecoration || "").toLowerCase();
-    if (value.includes("underline")) normalized.textDecoration = value.includes("double") ? "underline double" : "underline";
-    else if (value.includes("line-through")) normalized.textDecoration = "line-through";
+    const decoration = textDecorationWithToken(value, "line-through", value.includes("line-through"));
+    if (decoration) normalized.textDecoration = decoration;
     else if (keepNormal && (value === "none" || value === "normal")) normalized.textDecoration = "none";
   }
   return normalized;
