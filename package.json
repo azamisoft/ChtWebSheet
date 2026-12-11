@@ -6,7 +6,7 @@
   "scripts": {
     "predev": "npm run build:app && npm run install:runtime",
     "dev": "vite --host 127.0.0.1",
-    "build:app": "vite build",
+    "build:app": "npm run check:source-size && vite build",
     "build": "npm run build:app && npm run install:runtime",
     "preview": "vite preview --host 127.0.0.1",
     "install:runtime": "node scripts/install-standalone-runtime.mjs",
@@ -16,7 +16,8 @@
     "spec:evidence": "node scripts/generate-cws-evidence.mjs",
     "build:packages": "node scripts/build-runtime-packages.mjs",
     "pretest:e2e": "npm run build",
-    "test:e2e": "node scripts/e2e-real-upload.mjs"
+    "test:e2e": "node scripts/e2e-real-upload.mjs",
+    "check:source-size": "node scripts/check-source-size.mjs"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
@@ -24,11 +25,13 @@
     "hyperformula": "^3.2.0",
     "jquery": "^3.7.1",
     "jszip": "^3.10.1",
-    "lucide": "^0.468.0"
+    "lucide": "^0.468.0",
+    "pako": "1.0.11"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
     "ajv": "^8.20.0",
+    "jsdom": "^29.1.1",
     "vite": "^8.0.13"
   }
 }

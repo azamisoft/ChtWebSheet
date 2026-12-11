@@ -31,6 +31,7 @@ export function openRagExportDialog({ getModel, baseName, saveBlob, beforeOpen }
   let busy = false, writing = false, closed = false, completed = false, location = "downloads";
   const overlay = document.createElement("div");
   overlay.id = "ragExportDialog";
+  overlay.dataset.cwsNoTranslate = "";
   overlay.className = "excel-dialog-overlay";
   overlay.innerHTML = `<div class="excel-mini-dialog data-dialog save-as-dialog rag-export-dialog" role="dialog" aria-modal="true" aria-labelledby="ragExportTitle" data-dialog-chrome-enhanced="true">
     <div class="excel-mini-titlebar"><span id="ragExportTitle" data-rag-label="menu"></span><button type="button" class="dialog-chrome-close" data-rag-action="cancel">×</button></div>

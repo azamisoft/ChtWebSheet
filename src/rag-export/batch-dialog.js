@@ -17,6 +17,7 @@ export function openRagBatchDialog({ readModel, saveBlob, beforeOpen }) {
   let busy = false, scanning = false, closed = false, controller = null, scanController = null, results = [], outcome = null;
   const overlay = document.createElement("div");
   overlay.id = "ragBatchDialog"; overlay.className = "excel-dialog-overlay";
+  overlay.dataset.cwsNoTranslate = "";
   overlay.innerHTML = `<div class="excel-mini-dialog rag-batch-dialog" role="dialog" aria-modal="true" aria-labelledby="ragBatchTitle" data-dialog-chrome-enhanced="true">
     <div class="excel-mini-titlebar"><span id="ragBatchTitle" data-rag-batch-label="batchMenu"></span><button type="button" class="dialog-chrome-close" data-batch-action="close">×</button></div>
     <div class="excel-mini-body rag-batch-body">

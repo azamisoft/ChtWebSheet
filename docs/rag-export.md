@@ -61,7 +61,7 @@ contain `name`, `path` and a lazy `getFile()`; its destination supplies `allocat
 and `write`. Folder discovery and collision-safe directory writes are separate
 adapters. Import, conversion and output run sequentially so only one source's model
 and archive are retained at a time. Each individual workbook and ZIP must still fit
-in memory. `main.js` shares the Excel import adapter with normal workbook opening,
+in memory. `modules/workbook/import-model.js` shares the Excel import adapter with normal workbook opening,
 including legacy XLS drawings and strikethrough, while isolating style intern pools
 and avoiding editor state changes during batch import.
 
