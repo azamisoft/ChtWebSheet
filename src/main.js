@@ -4,6 +4,9 @@ import ExcelJSModule from "exceljs";
 import { ArraySize, CellError, ErrorType, FunctionArgumentType, FunctionPlugin, HyperFormula, SimpleRangeValue } from "hyperformula";
 import JSZipModule from "jszip";
 import { parseLegacyXlsDrawings, LEGACY_XLS_SHAPE_TYPES, legacyXlsLineCorners } from "./legacy-xls-drawings.js";
+import { initRagExportMenu, openRagExportDialog } from "./rag-export/dialog.js";
+import { normalizeSemantic } from "./rag-export/recognition.js";
+import { openRagBatchDialog } from "./rag-export/batch-dialog.js";
 import {
   AlignCenter,
   AlignHorizontalJustifyCenter,
@@ -10971,7 +10974,12 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
 
 function normalizeCwsAgentOpsBatch(ops = [], options = {}) {
   const indexOffset = Math.max(0, Math.floor(Number(options.indexOffset) || 0));
-  const normalizedOps = ops.map((op, index) => normalizeCwsAgentOp(op, indexOffset + index));
+  const normalizedOps = ops.map((op, index) => {
+    const normalized = normalizeCwsAgentOp(op, indexOffset + index);
+    const semantic = normalizeSemantic(op.semantic);
+    if (semantic && ["addShape", "setCell", "setRange", "setBorders", "createTable"].includes(normalized.type)) normalized.semantic = semantic;
+    return normalized;
+  });
   const contractOps = Array.isArray(options.existingOps)
     ? options.existingOps.concat(normalizedOps)
     : normalizedOps;
@@ -12229,7 +12237,7 @@ function normalizeCwsAgentAddShapeOp(op, index, aliasType = "") {
   const sheet = state.model?.sheets?.[location.sheetIndex];
   const style = cwsAgentShapeStyleForOp(op, index);
   if (connector && isLineShapeType(shapeType) && !Object.prototype.hasOwnProperty.call(style, "lineEndArrow")) {
-    style.lineEndArrow = true;
+    style.lineEndArrow = connector.fromCell && shapeType === "line" ? false : true;
   }
   const box = cwsAgentShapeBoxForOp(op, index, sheet, location, shapeType, style);
   return {
@@ -12237,6 +12245,11 @@ function normalizeCwsAgentAddShapeOp(op, index, aliasType = "") {
     sheetIndex: location.sheetIndex,
     shapeType,
     box,
+    placement: location.parsedRange || location.parsedCell ? {
+      location,
+      dimensions: { left: op?.left ?? op?.x, top: op?.top ?? op?.y,
+        width: op?.width ?? op?.w ?? op?.size?.width, height: op?.height ?? op?.h ?? op?.size?.height },
+    } : null,
     style,
     name: cwsAgentShapeObjectName(op?.objectName ?? op?.shapeName ?? op?.name),
     connector,
@@ -12256,6 +12269,12 @@ function cwsAgentShapeConnectorForOp(op) {
       cwsAgentConnectorValue([connector], ["to", "target", "end"]) ||
       cwsAgentConnectorEndpointValue([op, connector], ["to", "target", "end"], ["shape", "shapeName", "objectName", "name", "id", "ref"]),
   );
+  if (!fromShape && !toShape && (op?.fromCell || op?.toCell)) {
+    const fromCell = cwsAgentParseCellAddress(String(op.fromCell || ""));
+    const toCell = cwsAgentParseCellAddress(String(op.toCell || ""));
+    if (!fromCell || !toCell) throw new Error("線の両端に有効な fromCell/toCell が必要です。");
+    return { fromCell, toCell, fromSite: cwsAgentLineEndpointSide(op.fromSide), toSite: cwsAgentLineEndpointSide(op.toSide) };
+  }
   if (!fromShape || !toShape) return null;
   return {
     fromShape,
@@ -15173,6 +15192,7 @@ function cwsAgentShapeStyleForOp(op, index) {
   if (textColor !== undefined && textColor !== "none") style.textColor = textColor;
   const outlineWidth = cwsAgentShapeOutlineWidth(merged.outlineWidth ?? merged.lineWidth ?? merged.strokeWidth ?? merged.borderWidth);
   if (outlineWidth !== null) style.outlineWidth = outlineWidth;
+  if (merged.lineDash != null) style.lineDash = normalizeShapeLineDash(merged.lineDash);
   const text = cwsAgentShapeText(merged.text ?? merged.label ?? merged.caption, index);
   if (text !== null) style.text = text;
   const textFontSize = cwsAgentShapeFontSize(merged.textFontSize ?? merged.fontSize);
@@ -16640,7 +16660,15 @@ function applyCwsAgentOp(op) {
   throw new Error(`対応していない Agent 操作です: ${op.type || ""}`);
 }
 
+function applyCwsAgentCellSemantic(sheet, range, semantic) {
+  if (!semantic) return;
+  const cell = ensureCellModel(sheet, range.top, range.left);
+  cell.semantic = { ...semantic, rowSpan: range.bottom - range.top + 1, colSpan: range.right - range.left + 1, source: "cws-agent" };
+  storeCellModelForSheet(sheet, cellKey(range.top, range.left), cell);
+}
+
 function applyCwsAgentSetCellOp(op) {
+  if (op.semantic) return { ...applyCwsAgentSetRangeOp({ ...op, top: op.row, bottom: op.row, left: op.col, right: op.col, values: [[op.value]] }), type: "setCell", row: op.row, col: op.col };
   if (state.activeSheetIndex !== op.sheetIndex) {
     setActiveSheet(op.sheetIndex);
   }
@@ -16715,6 +16743,7 @@ function applyCwsAgentSetRangeOp(op) {
     }
     writeCellContent(sheet, sheetId, item.row, item.col, item.content, { preserveWhitespace: true });
   });
+  applyCwsAgentCellSemantic(sheet, range, op.semantic);
   internCellsInRange(sheet, range);
   refreshWorkbookChartsAfterSourceEdit(op.sheetIndex, range);
   commitDataOperationForSheet(
@@ -17082,6 +17111,7 @@ function applyCwsAgentSetBordersOp(op) {
   ensureSheetSize(sheet, range.bottom, range.right);
   const before = captureCellsForHistory(sheet, range);
   applyBorderPresetToSheetRange(sheet, range, op.preset);
+  applyCwsAgentCellSemantic(sheet, range, op.semantic);
   internCellsInRange(sheet, range);
   const after = captureCellsForHistory(sheet, range);
   state.selected = { sheetIndex: op.sheetIndex, row: range.top, col: range.left };
@@ -17858,6 +17888,7 @@ function applyCwsAgentCreateTableOp(op) {
     id: uniqueWorksheetObjectId("table"),
     name: tableName,
     displayName: tableName,
+    semantic: { ...(op.semantic || { version: 1, kind: "table", role: "table", regionId: `table:${tableName}` }), hasHeaders: op.hasHeaders, source: "cws-agent", roles: { header: "header", records: "data" } },
     range: { ...range },
     showHeaderRow: true,
     showTotalsRow: false,
@@ -18294,13 +18325,20 @@ function applyCwsAgentAddShapeOp(op) {
     throw new Error("保護されたシートではオブジェクトを挿入できません。");
   }
 
-  const shapeBox = cwsAgentShapeConnectorBoxForOp(op, sheet) || op.box;
+  const sheetBefore = captureSheetForHistory(sheet);
+  const locations = [op.placement?.location?.parsedRange, op.placement?.location?.parsedCell, op.connector?.fromCell, op.connector?.toCell].filter(Boolean);
+  for (const loc of locations) {
+    const row = loc.bottom || loc.row, col = loc.right || loc.col;
+    if (row > EXCEL_MAX_ROWS || col > EXCEL_MAX_COLS) throw new Error("図形の配置範囲が上限を超えています。");
+    ensureSheetSize(sheet, row, col);
+  }
+  const shapeBox = cwsAgentShapeConnectorBoxForOp(op, sheet) || (op.placement
+    ? cwsAgentShapeBoxForOp(op.placement.dimensions, 0, sheet, op.placement.location, op.shapeType, op.style) : op.box);
   const descriptor = shapeDescriptorForType(op.shapeType, {
     ...op.style,
     width: shapeBox.width,
     height: shapeBox.height,
   });
-  const sheetBefore = captureSheetForHistory(sheet);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   const image = addShapeAtPixelBoxToSheet(sheet, op.shapeType, shapeBox, descriptor);
@@ -18310,6 +18348,7 @@ function applyCwsAgentAddShapeOp(op) {
   if (op.name) {
     image.name = op.name;
   }
+  if (op.semantic) image.semantic = { ...op.semantic, source: "cws-agent" };
 
   state.selected = null;
   state.selectionRange = null;
@@ -18496,6 +18535,13 @@ function cwsAgentTemplateCellBorders(row, col, width) {
 
 function cwsAgentShapeConnectorBoxForOp(op, sheet) {
   if (!isLineShapeType(op?.shapeType) || !op?.connector) return null;
+  if (op.connector.fromCell && op.connector.toCell) {
+    const start = cwsAgentCellEndpointPoint(sheet, op.connector.fromCell, op.connector.fromSite);
+    const end = cwsAgentCellEndpointPoint(sheet, op.connector.toCell, op.connector.toSite);
+    if (Math.hypot(start.x - end.x, start.y - end.y) < 1) throw new Error("線の両端に異なる位置を指定してください。");
+    const result = lineBoxAndPointsFromEndpoints(start, end, { shape: { type: op.shapeType, ...(op.style || {}) } });
+    return { ...result.box, points: result.points };
+  }
   const from = cwsAgentFindShapeForConnector(sheet, op.connector.fromShape);
   const to = cwsAgentFindShapeForConnector(sheet, op.connector.toShape);
   if (!from || !to) {
@@ -18524,6 +18570,14 @@ function cwsAgentShapeConnectorBoxForOp(op, sheet) {
       end: { imageId: to.id, site: toSite },
     },
   };
+}
+
+function cwsAgentCellEndpointPoint(sheet, cell, site = "center") {
+  if (cell.sheetName && cell.sheetName !== sheet.name) throw new Error("線の端点は同じシート内に指定してください。");
+  const left = coordinateToPixels(sheet, "col", cell.col - 1), right = coordinateToPixels(sheet, "col", cell.col);
+  const top = coordinateToPixels(sheet, "row", cell.row - 1), bottom = coordinateToPixels(sheet, "row", cell.row);
+  return { x: site === "left" ? left : site === "right" ? right : (left + right) / 2,
+    y: site === "top" ? top : site === "bottom" ? bottom : (top + bottom) / 2 };
 }
 
 function cwsAgentInferConnectorSites(sheet, from, to) {
@@ -21528,6 +21582,7 @@ function applyCwsAgentUnmergeCellsOp(op) {
 }
 
 function init() {
+  initRagExportMenu();
   state.isStandalone = Boolean(window.__WEBSHEET_STANDALONE__);
   state.statusBarItems = loadStatusBarItems();
   loadRibbonDisplayPreferences();
@@ -23897,30 +23952,31 @@ async function createExcelJsWorkbookForImport(buffer, file, excelJsLoad) {
   return { workbook, excelJsLoad: fallbackLoad };
 }
 
-async function loadExcelFile(file, options = {}) {
-  const loadVersion = ++state.workbookLoadVersion;
-  markPendingFileLoadRecovery(file);
-  const previousWorkbookState = captureWorkbookRecoveryState();
-  revokeWorksheetImageRenderObjectUrls();
-  const sourceFileSignature = workbookFileSignature(file);
-  closeHeaderSizeDialog({ restoreFocus: false });
-  closeNameDialog();
-  closeLinkDialog();
-  closeObjectLinkDialog();
-  closeTranslationPane();
-  closeShapeFormatPane();
-  closeShapeSelectionPane({ restoreFocus: false });
-  closeSymbolDialog({ restoreFocus: false });
-  clearQueryRefreshTimers();
-  setStatus(`${file.name} を読み込み中...`);
-  showAppAlert(`${file.name} を読み込み中...`, "info");
-  clearWarnings();
-  $exportHtmlButton.prop("disabled", true);
-  $toggleFormulasButton.prop("disabled", true);
+// Reusable import adapter: no active workbook, history, save target or query refresh.
+// Source formulas use their saved cached results; batch export does not recalculate.
+async function readWorkbookModelForRag(file, { signal } = {}) {
+  signal?.throwIfAborted();
+  if (isCwsHtmlWorkbookFile(file)) {
+    const text = await file.text();
+    signal?.throwIfAborted();
+    return cwsHtmlWorkbookModelFromSource(text, file);
+  }
+  return readExcelWorkbookModel(file, { signal, preservePackage: false });
+}
 
+function withIsolatedCellStylePools(callback) {
+  const previous = { ...cellStyleInternPools };
+  Object.assign(cellStyleInternPools, { css: new Map(), borderSide: new Map(), borders: new Map() });
+  try { return callback(); } finally { Object.assign(cellStyleInternPools, previous); }
+}
+
+async function readExcelWorkbookModel(file, { signal, preservePackage = true } = {}) {
+  signal?.throwIfAborted();
+  let workbook = null;
   try {
     debugWorkbookLoadTrace("arrayBuffer:start");
     const buffer = await file.arrayBuffer();
+    signal?.throwIfAborted();
     debugWorkbookLoadTrace("arrayBuffer:done");
     debugWorkbookLoadTrace("workbook-modules:start");
     await loadWorkbookIoModules({ legacyXls: isLegacyXlsWorkbook(file, buffer) });
@@ -23928,10 +23984,10 @@ async function loadExcelFile(file, options = {}) {
     debugWorkbookLoadTrace("exceljs-buffer:start");
     let excelJsLoad = await workbookBufferForExcelJs(buffer, file);
     debugWorkbookLoadTrace("exceljs-buffer:done");
-    let workbook = null;
     debugWorkbookLoadTrace("exceljs-load:start");
     ({ workbook, excelJsLoad } = await createExcelJsWorkbookForImport(buffer, file, excelJsLoad));
     debugWorkbookLoadTrace("exceljs-load:done");
+    signal?.throwIfAborted();
     const metadataBuffer = excelJsLoad.convertedFromLegacyXls ? excelJsLoad.buffer : buffer;
     const themeColors = parseThemeColors(workbook);
     debugWorkbookLoadTrace("metadata-extract:start");
@@ -23962,48 +24018,79 @@ async function loadExcelFile(file, options = {}) {
     ]);
     debugWorkbookLoadTrace("metadata-extract:done");
     debugWorkbookLoadTrace("ooxml-preserve:start");
-    const preservedOoxmlPackage = excelJsLoad.convertedFromLegacyXls ? null : await extractPreservedOoxmlPackage(buffer, file.name);
+    const preservedOoxmlPackage = !preservePackage || excelJsLoad.convertedFromLegacyXls ? null : await extractPreservedOoxmlPackage(buffer, file.name);
     debugWorkbookLoadTrace("ooxml-preserve:done");
 
-    if (loadVersion !== state.workbookLoadVersion) return;
+    signal?.throwIfAborted();
+    const model = withIsolatedCellStylePools(() => {
+      debugWorkbookLoadTrace("workbook-to-model:start");
+      const model = workbookToModel(
+        workbook,
+        file.name,
+        workbookPhonetics,
+        workbookDrawingShapes,
+        themeColors,
+        workbookDefinedNames,
+        workbookAutoFilters,
+        workbookDataValidationDetails,
+        workbookSheetViewDetails,
+        workbookOutlineDetails,
+        workbookWindowViews,
+        workbookCustomViews,
+        workbookMetadata,
+      );
+      applyWorkbookCellHyperlinksToModel(model, workbookCellHyperlinks);
+      if (excelJsLoad.convertedFromLegacyXls) {
+        debugWorkbookLoadTrace("legacy-xls-styles:start");
+        applyLegacyXlsCellStylesToModel(model, buffer);
+        debugWorkbookLoadTrace("legacy-xls-styles:done");
+        applyLegacyXlsDrawingsToModel(model, buffer);
+        debugWorkbookLoadTrace("legacy-xls-style-ranges:start");
+        compactWorkbookStyleOnlyCellsToStyleRanges(model);
+        debugWorkbookLoadTrace("legacy-xls-style-ranges:done");
+      }
+      debugWorkbookLoadTrace("workbook-to-model:done");
+      return model;
+    });
+    model.ooxmlPackage = preservedOoxmlPackage;
+    signal?.throwIfAborted();
+    return model;
+  } finally { releaseExcelJsWorkbook(workbook); }
+}
 
+async function loadExcelFile(file, options = {}) {
+  const loadVersion = ++state.workbookLoadVersion;
+  markPendingFileLoadRecovery(file);
+  const previousWorkbookState = captureWorkbookRecoveryState();
+  revokeWorksheetImageRenderObjectUrls();
+  const sourceFileSignature = workbookFileSignature(file);
+  closeHeaderSizeDialog({ restoreFocus: false });
+  closeNameDialog();
+  closeLinkDialog();
+  closeObjectLinkDialog();
+  closeTranslationPane();
+  closeShapeFormatPane();
+  closeShapeSelectionPane({ restoreFocus: false });
+  closeSymbolDialog({ restoreFocus: false });
+  clearQueryRefreshTimers();
+  setStatus(`${file.name} を読み込み中...`);
+  showAppAlert(`${file.name} を読み込み中...`, "info");
+  clearWarnings();
+  $exportHtmlButton.prop("disabled", true);
+  $toggleFormulasButton.prop("disabled", true);
+
+  try {
+    const model = await readExcelWorkbookModel(file);
+    if (loadVersion !== state.workbookLoadVersion) return;
+    state.model = model;
     resetCellStyleInternPools();
-    debugWorkbookLoadTrace("workbook-to-model:start");
-    state.model = workbookToModel(
-      workbook,
-      file.name,
-      workbookPhonetics,
-      workbookDrawingShapes,
-      themeColors,
-      workbookDefinedNames,
-      workbookAutoFilters,
-      workbookDataValidationDetails,
-      workbookSheetViewDetails,
-      workbookOutlineDetails,
-      workbookWindowViews,
-      workbookCustomViews,
-      workbookMetadata,
-    );
-    applyWorkbookCellHyperlinksToModel(state.model, workbookCellHyperlinks);
-    if (excelJsLoad.convertedFromLegacyXls) {
-      debugWorkbookLoadTrace("legacy-xls-styles:start");
-      applyLegacyXlsCellStylesToModel(state.model, buffer);
-      debugWorkbookLoadTrace("legacy-xls-styles:done");
-      applyLegacyXlsDrawingsToModel(state.model, buffer);
-      debugWorkbookLoadTrace("legacy-xls-style-ranges:start");
-      compactWorkbookStyleOnlyCellsToStyleRanges(state.model);
-      debugWorkbookLoadTrace("legacy-xls-style-ranges:done");
-    }
-    debugWorkbookLoadTrace("workbook-to-model:done");
-    releaseExcelJsWorkbook(workbook);
-    workbook = null;
+    internWorkbookCellStyles(model);
     state.model.sourceFileSignature = sourceFileSignature;
     state.openedFileSignature = sourceFileSignature;
     state.model.saveType = defaultSaveTypeForLoadedFile(file.name);
     state.currentSaveType = state.model.saveType;
     resetCurrentSaveTarget();
     applyOpenedWorkbookSaveTarget(file, options.fileHandle);
-    state.model.ooxmlPackage = preservedOoxmlPackage;
     debugWorkbookLoadTrace("formula-engine:start");
     state.hf = buildFormulaEngine(state.model);
     debugWorkbookLoadTrace("formula-engine:done");
@@ -24761,6 +24848,7 @@ function legacyXlsXfCssToModel(xf, fonts, palette) {
     // boldness to formats that the main workbook reader can import directly.
     if (font.flags & 0x02) css.fontStyle = "italic";
     if (font.underline) css.textDecoration = String(font.underline) === "2" || String(font.underline) === "34" ? "underline double" : "underline";
+    if (font.flags & 0x08) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
   }
   const fillColor = legacyXlsFillColorToCss(xf, palette);
   if (fillColor) css.backgroundColor = fillColor;
@@ -42756,7 +42844,7 @@ function minimumSheetExtent(sheet) {
 function isPersistentCell(cell) {
   if (!cell) return false;
   return Boolean(
-    cell.raw != null ||
+    cell.semantic || cell.raw != null ||
       cell.formula ||
       cell.display ||
       cell.hyperlink ||
@@ -43439,7 +43527,7 @@ function releaseRibbonPointerFocus(trigger, event) {
   if (active === trigger || trigger.contains?.(active)) active.blur?.();
 }
 
-const WORKBOOK_OPTIONAL_RIBBON_COMMANDS = new Set(["open", "open-web-version", "new-workbook", "help", "version"]);
+const WORKBOOK_OPTIONAL_RIBBON_COMMANDS = new Set(["open", "open-web-version", "new-workbook", "help", "version", "rag-batch-export"]);
 
 function openNewWorkbookFromFileMenu() {
   if (!state.model || !workbookHasUnsavedChanges()) {
@@ -43492,6 +43580,12 @@ async function handleRibbonCommand(command, trigger = null, event = null) {
       break;
     case "save-as":
       openSaveAsDialog();
+      break;
+    case "rag-batch-export":
+      openRagBatchDialog({ readModel: readWorkbookModelForRag, saveBlob: saveBlobToUser, beforeOpen: closeDataDialog });
+      break;
+    case "rag-export":
+      openRagExportDialog({ getModel: () => state.model, baseName: saveAsBaseFileName(), saveBlob: saveBlobToUser, beforeOpen: closeDataDialog });
       break;
     case "print":
       openPrintDialog();
@@ -100695,6 +100789,7 @@ function cloneCellModel(cell) {
   return internCellModelStyles({
     row: cell.row,
     col: cell.col,
+    ...(cell.semantic ? { semantic: cloneJsonLikeValue(cell.semantic) } : {}),
     raw: cloneCellScalarValue(cell.raw),
     formula: cell.formula ?? null,
     cached: cloneCellScalarValue(cell.cached),
@@ -101162,6 +101257,7 @@ function compactCellModelForStorage(cell) {
   if (formula) compact.formula = formula;
   if (storedCached != null) compact.cached = storedCached;
   if (numFmt) compact.numFmt = numFmt;
+  if (cell.semantic) compact.semantic = cloneJsonLikeValue(cell.semantic);
 
   const display = cellDisplayForStorage(cell, storedRaw, formula, storedCached, numFmt);
   if (display && display !== implicitCellDisplayText({ raw: storedRaw, formula, cached: storedCached, numFmt })) compact.display = display;
@@ -119077,6 +119173,7 @@ function standaloneStyleRangePayloadForCell(cell) {
 
 function standaloneCellIsStyleOnly(cell) {
   if (!cell) return false;
+  if (cell.semantic) return false;
   if (cell.raw != null && cell.raw !== "") return false;
   if (cell.formula || cell.cached != null || cell.display) return false;
   if (cell.hyperlink || cell.comment || cell.note || cell.noteVisible) return false;

@@ -107,6 +107,7 @@
                 <button class="ribbon-tab" type="button" data-ribbon-tab="data">データ</button>
                 <button class="ribbon-tab" type="button" data-ribbon-tab="view">表示</button>
                 <button class="ribbon-tab ribbon-context-tab hidden" type="button" data-ribbon-tab="shape-format">図形の書式</button>
+                <button class="ribbon-tab" type="button" data-ribbon-tab="tools">Tools</button>
                 <button class="ribbon-tab ribbon-help-tab" type="button" data-ribbon-tab="help">
                   <span>ヘルプ</span>
                   <span class="ribbon-help-update-badge hidden" aria-hidden="true">!</span>
@@ -149,6 +150,7 @@
               <button class="file-side-menu-item" type="button" role="menuitem" data-ribbon-command="open" data-access-key="O"><i data-lucide="folder-open"></i><span>開く</span></button>
               <button class="file-side-menu-item" type="button" role="menuitem" data-ribbon-command="save" data-access-key="S"><i data-lucide="save"></i><span>保存</span></button>
               <button class="file-side-menu-item" type="button" role="menuitem" data-ribbon-command="save-as" data-access-key="A"><i data-lucide="save-all"></i><span>名前を付けて保存</span></button>
+              <button class="file-side-menu-item" type="button" role="menuitem" data-ribbon-command="rag-export" data-access-key="E"><i data-lucide="download"></i><span data-rag-export-menu-label>RAG データをエクスポート</span></button>
               <div class="file-side-menu-separator" role="separator"></div>
               <button class="file-side-menu-item" type="button" role="menuitem" data-ribbon-command="print" data-access-key="P"><i data-lucide="printer"></i><span>印刷</span></button>
               <div class="file-side-menu-separator hidden" role="separator" data-local-standalone-menu></div>
@@ -668,6 +670,15 @@
                     <button class="ribbon-tool ribbon-compact-tool ribbon-macro-arrow" type="button" data-ribbon-command="view-macros-menu" aria-label="マクロ メニュー"><i data-lucide="chevron-down"></i></button>
                   </div>
                   <div class="ribbon-group-label">マクロ</div>
+                </div>
+              </div>
+              <div class="ribbon-panel" data-ribbon-panel="tools">
+                <div class="ribbon-group">
+                  <button class="ribbon-tool ribbon-large-tool" type="button" data-ribbon-command="rag-batch-export">
+                    <i data-lucide="folder-open"></i>
+                    <span data-rag-batch-menu-label>RAG データを一括エクスポート</span>
+                  </button>
+                  <div class="ribbon-group-label">RAG</div>
                 </div>
               </div>
               <div class="ribbon-panel ribbon-help-panel" data-ribbon-panel="help">

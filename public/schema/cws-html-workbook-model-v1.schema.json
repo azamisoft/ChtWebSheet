@@ -84,6 +84,30 @@
     }
   },
   "$defs": {
+    "semantic": {
+      "description": "Optional structural evidence. Consumers must verify it against the current geometry and contents; it may become stale after editing.",
+      "type": "object",
+      "required": ["version", "kind", "regionId", "role"],
+      "additionalProperties": true,
+      "properties": {
+        "version": { "const": 1 },
+        "regionId": { "type": "string", "maxLength": 160, "pattern": "\\S" },
+        "key": { "type": "string", "maxLength": 160 },
+        "participant": { "type": "string", "maxLength": 160 },
+        "from": { "type": "string", "maxLength": 160 },
+        "to": { "type": "string", "maxLength": 160 },
+        "order": { "type": "integer", "minimum": 0 },
+        "hasHeaders": { "type": "boolean" },
+        "rowSpan": { "$ref": "#/$defs/positiveInteger" },
+        "colSpan": { "$ref": "#/$defs/positiveInteger" },
+        "source": { "type": "string" }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "sequence" }, "role": { "enum": ["participant", "lifeline", "message", "message-label", "activation", "fragment"] } } },
+        { "properties": { "kind": { "const": "table" }, "role": { "enum": ["table", "header", "data"] } } },
+        { "properties": { "kind": { "const": "flowchart" }, "role": { "enum": ["node", "edge"] } } }
+      ]
+    },
     "positiveInteger": {
       "type": "integer",
       "minimum": 1
@@ -221,6 +245,7 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "semantic": { "$ref": "#/$defs/semantic" },
         "row": {
           "$ref": "#/$defs/positiveInteger"
         },
@@ -341,6 +366,7 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "semantic": { "$ref": "#/$defs/semantic" },
         "id": {
           "type": "string"
         },
@@ -536,7 +562,8 @@
           "type": "array",
           "items": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": { "semantic": { "$ref": "#/$defs/semantic" } }
           }
         },
         "validations": {

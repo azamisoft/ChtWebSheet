@@ -52,6 +52,10 @@ without rewriting every saved workbook.
 - Import from `.xlsx` and `.xlsm` workbooks.
 - Save as CWS HTML; Save As also exposes Excel-family export choices where
   supported, including `.xlsx`, `.xlsm`, and `.xls`.
+- [Export RAG Data](docs/rag-export.md) as a ZIP containing JSONL retrieval units
+  and Markdown, with Japanese/Chinese/English dialogs and local processing.
+  Tools → Batch Export RAG Data accepts a folder or multiple CWS HTML / Excel
+  files and writes one ZIP per source into a selected output folder.
 - Multi-sheet workbooks with sheet tabs, sheet insertion, sheet context menus,
   tab colors, hidden sheets, and sheet selection.
 - Excel-like ribbon UI, formula bar, name box, status bar, zoom controls,
