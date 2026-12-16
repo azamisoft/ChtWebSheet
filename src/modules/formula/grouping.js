@@ -48,7 +48,7 @@ function vector(order, levels, count) {
   return items;
 }
 
-function groups(data, axis, levels, depth, order, measure, flat, totals) {
+export function groups(data, axis, levels, depth, order, measure, flat, totals) {
   function walk(items, level, prefix, parent) {
     if (level === levels) return [{ items, labels: prefix, parent }];
     const buckets = new Map();
@@ -66,6 +66,8 @@ function groups(data, axis, levels, depth, order, measure, flat, totals) {
         return flat ? e.labels[field] : level === field ? e.labels[0] : null;
       });
     list.sort((a, b) => {
+      const custom = totals?.compare?.(level, a, b);
+      if (custom != null) return custom;
       for (let i = 0; i < order.length; i++) {
         const delta = compare(a.keys[i], b.keys[i]);
         if (delta) return Math.sign(order[i]) * delta;
@@ -75,7 +77,8 @@ function groups(data, axis, levels, depth, order, measure, flat, totals) {
     const entries = list.flatMap((e) =>
       walk(e.items, flat ? levels : level + 1, [...prefix, ...e.labels], items),
     );
-    if (totals ? (level ? totals.subtotals : totals.grand) : level < Math.abs(depth)) {
+    const subtotal = level ? totals?.atLevel?.(level) : undefined;
+    if (subtotal ?? (totals ? (level ? totals.subtotals : totals.grand) : level < Math.abs(depth))) {
       const total = {
         items,
         parent,
@@ -84,7 +87,7 @@ function groups(data, axis, levels, depth, order, measure, flat, totals) {
           ? totals.labels(prefix, levels)
           : [...prefix, level ? "Total" : "Grand Total", ...Array(levels - level - 1).fill("")],
       };
-      if (depth < 0) entries.unshift(total);
+      if (subtotal === "above" || depth < 0) entries.unshift(total);
       else entries.push(total);
     }
     return entries;

@@ -41,13 +41,26 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 ### Interactive reports
 
-Insert a PivotTable from a range with a header row. Drag fields into Rows, Columns, Values or Slicers. Alternatively, select a field and click the destination heading. Move assigned chips to change their order, or change a measure's aggregation in its list. A source column may play more than one role.
+Insert a PivotTable from a range with a header row. Drag fields into Rows, Columns, Values, Report filters or Slicers. Alternatively, select a field and click the destination heading. Move assigned chips to change their order, or change a measure's aggregation in its list. A source column may play more than one role.
 
 Selecting several values in one slicer includes their union. Different slicers intersect. Clear a slicer to restore all its values. By default a new slicer connects reports that use the same source sheet and cell rectangle. Expand Report connections for a slicer to remove or restore one report. Disconnecting removes that field's restriction from that report only. Other slicers and field layouts stay independent. When rebuilding a local cache, CWS keeps the original control sheet, caption, style, dimensions and drawing offsets for existing slicers. After editing a source value, use Refresh. A protected report, a manual edit in generated cells or a collision at a destination blocks the linked operation. Undo and redo apply to the whole update.
 
 Use Copy to source sheet with a starting cell such as G1 to create a separate report alongside the source data. The original report stays in place. The destination must be empty and clear of merges, spills, tables and the source range. Use the three checkboxes to show totals below the report, on its right, or under nested groups. Subtotals and grand totals use the matching source records so an average remains weighted by the actual number of records.
 
 For a structured Excel table, select a table cell and use Insert → Slicer. Choose one or more columns in the panel. The table uses its AutoFilter criteria and the workbook stores a native slicer cache for each chosen column. Reopening matches the cache to the table and column IDs in the workbook. Selecting a cell outside a table or pivot source shows guidance when no report is active.
+
+### Analysis and presentation
+
+- Use Report filters for a single report. Multiple choices within a field form a union. Selections across fields, timelines and slicers intersect before aggregation.
+- Use Insert → Timeline on a report or open Timeline in the field panel. Choose a date field and select a calendar year, quarter, month or day. Shift-click extends the selection. The date inputs accept an inclusive range. Apply, clear and remove affect the reports sharing that data source. Selecting a month includes later records added within that month.
+- Add a field to Rows or Columns before grouping it. Calendar groups keep the year. Numeric groups use the specified origin and a positive interval, including the lower bound and excluding the upper bound. Select members and name each custom group. Other members remain separate.
+- Choose Show values as for each measure. Available options include grand, row and column percentages, running totals, ascending or descending rank, differences, percent changes and year-over-year growth. Pick a base field for comparisons. A missing prior period leaves the comparison empty. A zero denominator displays `#DIV/0!`.
+- In Calculated fields and items, name the result and insert bracketed references with the buttons. For example, `[Sales]-[Cost]` combines aggregated fields. `[South]-[North]` compares members of one axis. Expressions support numbers, parentheses, unary signs and the four arithmetic operations. Source totals exclude the extra calculated members.
+- Layout and subtotals controls the tabular, outline and compact forms. Set repeated labels in tabular or outline form. A parent field can inherit the default, suppress its subtotal or place it above or below its children with its own aggregation.
+- Use the arrow on a slicer to show it over the worksheet. Drag the title or lower corner to move or resize the control. Use the palette to change its color. The return arrow docks it again.
+- Insert a PivotChart from the panel or ribbon. A chart on the report sheet tracks the current member rows and measures when the layout or filters change. Creating a PivotChart from a data selection first creates the report.
+
+Reports that match the header and data rows of a structured table follow that table as it grows. Refresh to read appended records. Compatible native caches reference the table by name. Excel export supports native percentages of row, column and grand totals. CWS stores grouped layouts, calculated fields and items, report filters, timelines and other advanced comparisons as visible tables with CWS metadata when a native refresh would change the result. Linked charts export as Excel charts with CWS binding metadata. Other applications may discard that metadata. These files do not provide native Excel timeline controls or the Excel PivotChart field buttons.
 
 ### Source edits and visibility
 
@@ -59,6 +72,7 @@ Clearing a filter releases only rows hidden by that filter. The grid combines ma
 
 HTML retains the report configuration. For layouts that require the Excel table fallback, the workbook contains the visible table and a worksheet extension for CWS. The save warning allows cancellation before download. Other spreadsheet applications may remove that extension. In that case only the visible table is available to CWS. Keep the HTML if further editing in CWS is important.
 
+- `scripts/tests/excel-pivot-advanced.test.mjs` covers grouping, arithmetic, report filters, periods, layouts, subtotal order, chart refresh, floating controls and structured sources. It checks the 1904 calendar, invalid ranges and reloads from saved workbooks.
 - `scripts/tests/excel-pivot-interactions.test.mjs` drives the ribbon, field panel, multi-select filters, undo, redo, source refresh and failure cases. It checks unchanged native report XML, repeated Excel saves, duplicate measures, column captions and continued filtering after HTML and XLSX reopen.
 - `scripts/tests/excel-group-arguments.test.mjs` covers signed totals, flat and hierarchical sorting, relative denominators, vector reducers, omitted arguments, lambda expressions, invalid filters and recalculation when the output shrinks.
 
@@ -72,7 +86,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks seventeen exported fixtures in read-only mode. These cover shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks twenty-one exported fixtures in read-only mode. These cover structured sources, timeline fallback, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 

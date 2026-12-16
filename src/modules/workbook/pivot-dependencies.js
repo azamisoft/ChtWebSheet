@@ -11,8 +11,37 @@ export function resolvePivotSheet(model, spec) {
   if (spec.sheetId) return model.sheets.find((s) => s.pivotIdentity?.id === spec.sheetId);
   return model.sheets.find((s) => s.name === spec.sheet);
 }
+export function tableDataRange(table) {
+  const r = table.range;
+  return {
+    top: r.top,
+    left: r.left,
+    right: r.right,
+    bottom: r.bottom - Number(table.showTotalsRow === true),
+  };
+}
+export function livePivotRange(source, spec) {
+  if (!spec.sourceTable) return spec.range;
+  const t = source?.tables?.find(
+    (t) => !t.pivotSource && (t.name === spec.sourceTable || t.displayName === spec.sourceTable),
+  );
+  return t?.range ? tableDataRange(t) : null;
+}
 export function bindPivotSource(sheet, spec) {
-  return { ...spec, sheet: sheet.name, sheetId: sheetBinding(sheet).id };
+  const table = sheet.tables?.find(
+    (t) =>
+      !t.pivotSource &&
+      t.range &&
+      t.showHeaderRow !== false &&
+      Object.entries(tableDataRange(t)).every(([k, n]) => n === spec.range[k]),
+  );
+  const sourceTable = table?.name || table?.displayName;
+  return {
+    ...spec,
+    ...(sourceTable ? { sourceTable } : {}),
+    sheet: sheet.name,
+    sheetId: sheetBinding(sheet).id,
+  };
 }
 
 export function dependentSheetIndexes(model, source) {
@@ -111,7 +140,16 @@ function removedDependency() {
 function remapLayout(layout, field) {
   const next = structuredClone(layout);
   for (const key of ["rows", "columns", "slicers"]) next[key] = layout[key].map(field);
-  next.values = layout.values.map((v) => ({ ...v, field: field(v.field) }));
+  for (const v of next.values) {
+    v.field = field(v.field);
+    if (v.base != null) v.base = field(v.base);
+    for (const t of v.calc || []) if (typeof t === "object") t.ref = field(t.ref);
+  }
+  for (const it of next.items || []) it.field = field(it.field);
+  for (const key of ["filters", "timelines", "groups", "subtotals", "slicerStyles"]) {
+    if (layout[key])
+      next[key] = Object.fromEntries(Object.entries(layout[key]).map(([k, v]) => [field(Number(k)), v]));
+  }
   next.selections = Object.fromEntries(
     Object.entries(layout.selections).map(([key, v]) => [field(Number(key)), v]),
   );

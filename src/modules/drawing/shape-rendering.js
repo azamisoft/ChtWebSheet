@@ -1,5 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
-import {openPivotSlicer} from "../ui/pivot-panel.js";
+import {openPivotSlicer,openPivotTimeline} from "../ui/pivot-panel.js";
 import {
   $formulaInput,
   CUSTOM_SHAPE_TYPE,
@@ -454,25 +454,16 @@ function insertSlicerObject() {
 
 
 function insertTimelineObject() {
-  insertPresetTextObject("タイムライン", {
-    type: "rect",
-    text: "タイムライン\n2026\n1月   2月   3月",
-    width: 300,
-    height: 112,
-    fillColor: "#ffffff",
-    outlineColor: "#5b9bd5",
-    outlineWidth: 1.2,
-    textColor: "#1f2937",
-    textFontSize: 12,
-    textFontFamily: "Yu Gothic UI, Meiryo, sans-serif",
-    textAlign: "left",
-    textVAlign: "top",
-    textMargin: { left: 12, right: 10, top: 10, bottom: 8 },
-    objectKind: "timeline",
-  });
+  if (openPivotTimeline()) return;
+  const lang = document.documentElement.lang;
+  setStatus(
+    lang.startsWith("zh")
+      ? "请选择数据透视表，再插入时间线。"
+      : lang.startsWith("en")
+        ? "Select a PivotTable to insert a timeline."
+        : "タイムラインを挿入するにはピボットテーブルを選択してください。",
+  );
 }
-
-
 
 function insertPresetTextObject(label, options = {}) {
   const descriptor = shapeDescriptorForType(options.type || "textBox", options);

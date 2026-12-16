@@ -1,4 +1,5 @@
-import { bindPivotSource, rebindNativeOwners } from "./pivot-dependencies.js";
+import { validStyle } from "./pivot-analytics.js";
+import { bindPivotSource, tableDataRange, rebindNativeOwners } from "./pivot-dependencies.js";
 import { add, child, children, xml, relativePart, descendants, relId, serialize } from "./excel-xml.js";
 import { bounded, intersects, reportStamp, itemKey, validLayout, initialLayout } from "./pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
@@ -22,11 +23,28 @@ export function writePivotLayouts(root, sheet, plans, model) {
     if (!pivotStamp || !bounded(range, sheet) || reportStamp(sheet, range) !== pivotStamp) continue;
     saved.push({ pivotSource, pivotLayout: pivotLayout || initialLayout(pivotSource), range, pivotStamp });
   }
-  if (!saved.length) return;
+  const controls = [];
+  const charts = (sheet.images || []).filter((image) => image.chart);
+  for (const table of sheet.tables || []) {
+    const styles = table.pivotSource
+      ? (table.pivotLayout || initialLayout(table.pivotSource)).slicerStyles
+      : Object.fromEntries((table.tableSlicers || []).filter((s) => s.style).map((s) => [s.field, s.style]));
+    const linked = table.pivotSource
+      ? charts.flatMap(({ chart }, i) => (chart.pivotId === table.id ? [i] : []))
+      : [];
+    if (linked.length || Object.keys(styles || {}).length)
+      controls.push({
+        range: table.range,
+        styles,
+        linked,
+        members: linked.length ? table.pivotMembers : undefined,
+      });
+  }
+  if (!saved.length && !controls.length) return;
   const list = child(root, "extLst") || add(root, "extLst");
   const ext = add(list, "ext", { uri });
   const entry = root.ownerDocument.createElementNS(namespace, "cws:reports");
-  entry.textContent = JSON.stringify(saved);
+  entry.textContent = JSON.stringify(controls.length ? { reports: saved, controls } : saved);
   ext.appendChild(entry);
 }
 
@@ -39,7 +57,8 @@ export function readPivotLayouts(root, sheet, model) {
   const entry = child(node, "reports");
   if (entry?.namespaceURI !== namespace) return;
   try {
-    for (const { pivotSource, pivotLayout, range, pivotStamp } of JSON.parse(entry.textContent)) {
+    const payload = JSON.parse(entry.textContent);
+    for (const { pivotSource, pivotLayout, range, pivotStamp } of payload.reports || payload) {
       const source = model.sheets.find((s) => s.name === pivotSource.sheet);
       const table = sheet.tables?.find((t) => t.range && same(t.range, range));
       if (
@@ -53,6 +72,35 @@ export function readPivotLayouts(root, sheet, model) {
       )
         throw Error("Stale pivot layout");
       Object.assign(table, { pivotSource: bindPivotSource(source, pivotSource), pivotLayout, pivotStamp });
+    }
+    if (payload.controls) {
+      const charts = (sheet.images || []).filter((image) => image.chart);
+      for (const { range, styles, linked, members } of payload.controls) {
+        const table = sheet.tables?.find((t) => t.range && same(t.range, range));
+        if (!table) continue;
+        const layout = table.pivotLayout || table.pivotSource?.layout;
+        for (const [k, s] of Object.entries(styles || {})) {
+          if (!validStyle(s)) continue;
+          const field = Number(k);
+          if (layout?.slicers.includes(field)) (layout.slicerStyles ??= {})[field] = s;
+          const control = table.tableSlicers?.find((c) => c.field === field);
+          if (control) control.style = s;
+        }
+        const indexes = (a, size) =>
+          Array.isArray(a) &&
+          a.length <= size &&
+          a.every((v, i) => Number.isInteger(v) && v >= 0 && v < size && (!i || v > a[i - 1]));
+        if (
+          table.pivotSource &&
+          indexes(members?.row, range.bottom - range.top) &&
+          indexes(members?.col, range.right - range.left + 1)
+        )
+          table.pivotMembers = members;
+        for (const index of linked) {
+          if (table.pivotSource && Number.isInteger(index) && charts[index]?.chart)
+            charts[index].chart.pivotId = table.id;
+        }
+      }
     }
   } catch {
     model.excelWarnings.push("pivot");
@@ -106,9 +154,18 @@ function recoverLayout(def, cache, filters) {
   const columns = children(child(def, "colFields")).map(indexOfField);
   if (columns.at(-1) === -2) columns.pop();
   const measures = children(child(def, "dataFields"));
-  if (measures.some((v) => v.getAttribute("showDataAs") && v.getAttribute("showDataAs") !== "normal")) return;
+  const displays = { percentOfTotal: "totalPct", percentOfRow: "rowPct", percentOfCol: "columnPct" };
+  if (
+    measures.some(
+      (v) =>
+        !["normal", null, ""].includes(v.getAttribute("showDataAs")) &&
+        !Object.hasOwn(displays, v.getAttribute("showDataAs")),
+    )
+  )
+    return;
   const values = measures.map((v) => ({
     field: Number(v.getAttribute("fld")),
+    ...(displays[v.getAttribute("showDataAs")] ? { show: displays[v.getAttribute("showDataAs")] } : {}),
     op: ops[v.getAttribute("subtotal") || "sum"],
   }));
   const slicers = [],
@@ -190,7 +247,16 @@ export function adoptLocalPivots(model) {
     if (!records) continue;
     const root = xml(cache.source);
     const src = child(child(root, "cacheSource"), "worksheetSource");
-    const from = decodeRange(src?.getAttribute("ref")?.replaceAll("$", ""));
+    const tableName = src?.getAttribute("name");
+    const owner =
+      tableName &&
+      model.sheets.find((s) =>
+        s.tables?.some((t) => !t.pivotSource && (t.name === tableName || t.displayName === tableName)),
+      );
+    const named = owner && owner.tables.find((t) => t.name === tableName || t.displayName === tableName);
+    const from = named?.range
+      ? tableDataRange(named)
+      : decodeRange(src?.getAttribute("ref")?.replaceAll("$", ""));
     if (!from || !src || relId(src)) continue;
     if (saved.parts.some((p) => /\/timelineCaches\//.test(p.path))) continue;
     const linked = filters.filter((f) =>
@@ -247,7 +313,7 @@ export function adoptLocalPivots(model) {
         }
         if (controls.length) slicerViews[field] = controls;
       }
-      const sourceSheet = model.sheets.find((s) => s.name === src.getAttribute("sheet"));
+      const sourceSheet = owner || model.sheets.find((s) => s.name === src.getAttribute("sheet"));
       if (!sourceSheet) break;
       const pivotSource = bindPivotSource(sourceSheet, {
         slicerViews,

@@ -87,6 +87,16 @@ function nextPath(zip, kind) {
   return path;
 }
 
+function styledAnchor(name, style) {
+  const frame = anchor(0, name, Math.floor(style.x / 64), Math.floor(style.y / 20), style.height * 9525);
+  child(child(frame, "from"), "colOff").textContent = String((style.x % 64) * 9525);
+  child(child(frame, "from"), "rowOff").textContent = String((style.y % 20) * 9525);
+  for (const ext of descendants(frame, "ext")) ext.setAttribute("cx", String(style.width * 9525));
+  return frame;
+}
+function nativeStyle(style) {
+  return "SlicerStyleLight" + ({ blue: 2, green: 4, purple: 5, orange: 7, gray: 1 }[style?.color] || 1);
+}
 async function place(zip, types, { sheetPath, index }, controls) {
   const source = await zip.file(sheetPath).async("text");
   const body = source.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
@@ -99,9 +109,13 @@ async function place(zip, types, { sheetPath, index }, controls) {
   const column = Math.min(16379, Math.max(...controls.map((c) => c.right)) + 1);
   const previous = existing && xml(await zip.file(path).async("text"));
   let offset = 1 + children(previous, "slicer").length * 16;
-  const items = controls.map(({ caption, name, cache, rows, original }) => {
+  const items = controls.map(({ caption, name, cache, rows, original, style }) => {
     const height = (50 + Math.min(rows, 9) * 26) * 9525;
-    const frame = original?.anchor ? xml(original.anchor) : anchor(0, name, column, offset, height);
+    const frame = style
+      ? styledAnchor(name, style)
+      : original?.anchor
+        ? xml(original.anchor)
+        : anchor(0, name, column, offset, height);
     if (
       !/^(oneCell|twoCell|absolute)Anchor$/.test(frame.localName) ||
       relationshipAttributes(frame).length ||
@@ -116,6 +130,7 @@ async function place(zip, types, { sheetPath, index }, controls) {
       const node = xml(original.view);
       if (node.localName !== "slicer" || node.namespaceURI !== extNs || relationshipAttributes(node).length)
         throw Error("Invalid slicer control");
+      if (style) node.setAttribute("style", nativeStyle(style));
       node.setAttribute("cache", cache);
       node.setAttribute("name", name);
       return serialize(node);
@@ -127,7 +142,9 @@ async function place(zip, types, { sheetPath, index }, controls) {
       cache +
       '" caption="' +
       escapeXml(caption) +
-      '" rowHeight="228600" style="SlicerStyleLight1"/>'
+      '" rowHeight="228600" style="' +
+      nativeStyle(style) +
+      '"/>'
     );
   });
   if (previous) {
@@ -216,6 +233,7 @@ export async function writeSlicers(zip, book, rels, types, caches, model) {
         controls.push({
           caption,
           original: view.original,
+          style: view.plan.layout.slicerStyles?.[field],
           name: unique(view.original?.name || "CWS_" + cache.xid + "_" + field + "_" + view.tabId),
           cache: cacheName,
           rows: values.length,
@@ -273,6 +291,40 @@ export async function readTableSlicers(zip, model, owners) {
   }
 }
 
+// A re-opened table slicer already owns relationships. Edit its existing
+// control and anchor, leaving unrelated drawings and caches untouched.
+async function restyleTableControl(zip, cache, style) {
+  const names = new Set();
+  for (const file of zip.file(/^xl\/slicers\/slicer\d+\.xml$/)) {
+    const root = xml(await file.async("text"));
+    let changed = false;
+    for (const item of children(root, "slicer")) {
+      if (item.getAttribute("cache") !== cache) continue;
+      names.add(item.getAttribute("name"));
+      item.setAttribute("style", nativeStyle(style));
+      changed = true;
+    }
+    if (changed) zip.file(file.name, serialize(root));
+  }
+  if (!names.size) return;
+  for (const file of zip.file(/^xl\/drawings\/drawing\d+\.xml$/)) {
+    const root = xml(await file.async("text"));
+    let changed = false;
+    for (const frame of children(root)) {
+      const node = descendants(frame, "slicer").find(
+        (n) => n.namespaceURI === draw && names.has(n.getAttribute("name")),
+      );
+      if (!node || relationshipAttributes(frame).length) continue;
+      const replacement = styledAnchor(node.getAttribute("name"), style);
+      const id = descendants(frame, "cNvPr")[0]?.getAttribute("id");
+      if (!id) continue;
+      descendants(replacement, "cNvPr")[0].setAttribute("id", id);
+      root.replaceChild(replacement, frame);
+      changed = true;
+    }
+    if (changed) zip.file(file.name, serialize(root));
+  }
+}
 export async function writeTableSlicers(zip, model, types, report) {
   if (!model.sheets.some((s) => s.tables?.some((t) => t.tableSlicers?.length))) return;
   const path = "xl/workbook.xml";
@@ -299,7 +351,7 @@ export async function writeTableSlicers(zip, model, types, report) {
     for (const table of sheet.tables) {
       if (!table.tableSlicers?.length) continue;
       const binding = tables.find((b) => b.table === table);
-      for (const { field, cachePath } of table.tableSlicers) {
+      for (const { field, cachePath, style } of table.tableSlicers) {
         const col = binding?.columns[field];
         if (!col) {
           report?.("pivot", sheet.name);
@@ -312,6 +364,7 @@ export async function writeTableSlicers(zip, model, types, report) {
           const root = xml(await zip.file(cachePath).async("text"));
           const node = descendants(root, "tableSlicerCache")[0];
           if (node) {
+            if (style) await restyleTableControl(zip, root.getAttribute("name"), style);
             if (
               node.getAttribute("tableId") !== id ||
               node.getAttribute("column") !== column ||
@@ -351,6 +404,7 @@ export async function writeTableSlicers(zip, model, types, report) {
           caption,
           name,
           cache,
+          style,
           rows: table.range.bottom - table.range.top,
           right: table.range.right,
         });

@@ -760,3 +760,22 @@ test("Deleting an active source field rolls back the whole edit and leaves filte
   await check({ D2: 30, D3: 90 });
   assert.deepEqual([...prompts, ...errors], []);
 });
+
+test("Floating table slicer keeps its cache through style edits after Excel import", async (t) => {
+  const { panel, add, select, rows, save, open, errors } = await ordinaryTable(t);
+  await add(0);
+  await panel.locator('[data-slicer-dock="0"]').click();
+  const card = panel.locator('[data-floating-slicer="0"]');
+  await card.locator('[data-slicer-color="purple"]').click();
+  await open("styled-table.xlsx", await save());
+  await select();
+  await card.locator('[data-slicer-color="green"]').click();
+  await card.getByText("North").click();
+  await rows([3, 5]);
+  const z = await JSZip.loadAsync(await save());
+  const controls = z.file(/^xl\/slicers\/slicer\d+\.xml$/);
+  assert.equal(controls.length, 1);
+  assert.match(await controls[0].async("text"), /SlicerStyleLight4/);
+  assert.equal(z.file(/^xl\/slicerCaches\/slicerCache\d+\.xml$/).length, 1);
+  assert.deepEqual(errors, []);
+});

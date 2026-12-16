@@ -1,3 +1,8 @@
+import { renderOptions, optionsText, rememberOptions } from "./pivot-options.js";
+import { editSlicer } from "./pivot-slicer.js";
+import { styleTableSlicer } from "../workbook/pivot-update.js";
+import { insertChartFromSelection } from "../drawing/charts-and-insertion.js";
+import { isDateFormat } from "./help-and-utilities.js";
 import { selectCellByKeyboard } from "../editing/selection-and-cell-text.js";
 import { state } from "../../app-core.js";
 import { setActiveSheet } from "../workbook/formulas-and-sheet-tabs.js";
@@ -23,6 +28,7 @@ const messages = {
   values: ["値", "Values", "值"],
   slicers: ["スライサー", "Slicers", "切片器"],
   ...pivotLabels,
+  ...optionsText,
   fields: ["フィールド", "Fields", "字段"],
   refresh: ["更新", "Refresh", "刷新"],
   hint: [
@@ -97,6 +103,7 @@ function mount() {
     panel.addEventListener(ev, (e) => e.stopPropagation());
   const position = () => {
     const rect = host.getBoundingClientRect();
+    panel.querySelectorAll(".pivot-floating").forEach((c) => c.reposition?.());
     panel.style.top = rect.top + "px";
     panel.style.maxHeight = rect.height + "px";
     panel.style.right =
@@ -153,7 +160,7 @@ function renderTableSlicers(table, alert) {
     b.dataset.tableField = i;
     b.disabled = table.tableSlicers?.some((s) => s.field === i) || table.showHeaderRow === false;
   }
-  for (const { field } of table.tableSlicers || []) {
+  for (const { field, style } of table.tableSlicers || []) {
     const col = r.left + field;
     if (col > r.right) continue;
     const box = element(panel, "section");
@@ -175,17 +182,44 @@ function renderTableSlicers(table, alert) {
       });
       b.setAttribute("aria-pressed", String(active.has(value)));
     }
+    editSlicer({
+      panel,
+      head: row,
+      options,
+      field,
+      title: header(field),
+      style,
+      element,
+      button,
+      label,
+      save: (value) => {
+        try {
+          styleTableSlicer(table, field, value, label);
+          renderPivotPanel(true);
+        } catch (err) {
+          alert.textContent = err.message;
+        }
+      },
+    });
   }
 }
-export function openPivotSlicer() {
+export function openPivotTimeline() {
+  if (!openPivotSlicer(true)) return false;
+  const timeline = panel.querySelector('[data-pivot-tools="timeline"]');
+  if (!timeline) return false;
+  timeline.open = true;
+  timeline.scrollIntoView({ block: "nearest" });
+  return true;
+}
+export function openPivotSlicer(timeline = false) {
   const selected = selectedTable(activeSheet()?.tables);
-  if (selected && !selected.pivotSource) {
+  if (!timeline && selected && !selected.pivotSource) {
     collapsed = false;
     chooser = true;
     renderPivotPanel(true);
     return true;
   }
-  if (!target() && state.selected) {
+  if ((!target() || (timeline && !target()?.pivotSource)) && state.selected) {
     const { row, col } = state.selected;
     const source = activeSheet();
     const index = state.model.sheets.findIndex((sheet) =>
@@ -203,9 +237,9 @@ export function openPivotSlicer() {
     );
     if (index >= 0) setActiveSheet(index);
   }
-  if (!target()) return false;
+  if (!target() || (timeline && !target().pivotSource)) return false;
   collapsed = false;
-  chooser = true;
+  chooser = !timeline;
   renderPivotPanel(true);
   return true;
 }
@@ -270,6 +304,7 @@ export function renderPivotPanel(force = false) {
     }
     try {
       chooser = false;
+      rememberOptions(panel, table);
       updateReport(table, next, linked, label);
       renderPivotPanel();
     } catch (error) {
@@ -294,7 +329,7 @@ export function renderPivotPanel(force = false) {
     );
   };
   function chip(parent, field, from, index) {
-    const name = headers[field];
+    const name = (from === "values" && layout.values[index].caption) || headers[field];
     const el = button(
       parent,
       name,
@@ -415,8 +450,43 @@ export function renderPivotPanel(force = false) {
         });
         b.setAttribute("aria-pressed", String(active.has(key)));
       }
+      editSlicer({
+        panel,
+        head: row,
+        options,
+        field,
+        title: headers[field],
+        style: layout.slicerStyles?.[field],
+        element,
+        button,
+        label,
+        save: (style) => {
+          const next = structuredClone(layout);
+          if (style) (next.slicerStyles ??= {})[field] = style;
+          else delete next.slicerStyles?.[field];
+          commit(next, false);
+        },
+      });
     });
   }
+  renderOptions({
+    panel,
+    table,
+    layout,
+    headers,
+    records,
+    element,
+    button,
+    commit,
+    label,
+    alert,
+    picked: () => picked,
+    drag: () => drag,
+    dateField: (i) =>
+      isDateFormat(data.source.cells[data.range.top + 1 + ":" + (data.range.left + i)]?.numFmt || "") ||
+      records.some((r) => typeof r[i] === "string" && /^\d{4}[-/年]/.test(r[i])),
+    chart: () => insertChartFromSelection("column", { pivot: true, report: table, title: label("chart") }),
+  });
   const settings = element(panel, "section");
   for (const key of ["bottom", "right", "subtotals"]) {
     const el = element(settings, "label", null, "pivot-row");

@@ -399,7 +399,7 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
       const chartName = "chart" + (index + 1) + "_" + ids.get(image.id) + ".xml";
       if (!saved && !["bar", "column", "line", "pie", "scatter"].includes(image.chart.type))
         warn("chartExtras", image.name);
-      const source = saved?.chartXml ? refreshChartPart(saved.chartXml, index) : nativeChart(image.chart);
+      const source = saved?.chartXml && !image.chart?.pivotId ? refreshChartPart(saved.chartXml, index) : nativeChart(image.chart);
       zip.file("xl/charts/" + chartName, source);
       contentType(
         types,

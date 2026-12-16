@@ -1,4 +1,5 @@
-import { resolvePivotSheet } from "./pivot-dependencies.js";
+import { needsAnalysis } from "./pivot-analytics.js";
+import { resolvePivotSheet, livePivotRange } from "./pivot-dependencies.js";
 import {
   add,
   child,
@@ -60,13 +61,15 @@ function dictionary(records, field) {
   return { keys, values };
 }
 
+const showAs = { totalPct: "percentOfTotal", rowPct: "percentOfRow", columnPct: "percentOfCol" };
 export function nativePivotPlan(model, sheet, table, resolve) {
   const spec = table.pivotSource;
   const source = resolvePivotSheet(model, spec);
-  const r = spec.range,
+  const r = livePivotRange(source, spec),
     t = table.range;
   if (
     !source ||
+    !r ||
     (source === sheet && intersects(r, t)) ||
     !bounded(r, source) ||
     !bounded(t, sheet) ||
@@ -75,6 +78,19 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   )
     return null;
   const layout = table.pivotLayout || initialLayout(spec);
+  if (!validLayout(layout, r.right - r.left + 1)) return null;
+  // Never publish an editable native report whose refresh would use a
+  // different grain or denominator than the cells displayed in CWS.
+  const structural = {
+    ...layout,
+    values: layout.values.map((v) => (Object.hasOwn(showAs, v.show) ? { ...v, show: "normal" } : v)),
+  };
+  if (
+    needsAnalysis(structural) ||
+    Object.keys(layout.filters || {}).length ||
+    Object.keys(layout.timelines || {}).length
+  )
+    return null;
   const fields = [];
   for (let c = r.left; c <= r.right; c++) {
     const v = at(source, r.top, c);
@@ -83,7 +99,6 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   }
   if (
     new Set(fields.map(itemKey)).size !== fields.length ||
-    !validLayout(layout, fields.length) ||
     layout.values.some((v) => !Object.hasOwn(opNames, v.op))
   )
     return null;
@@ -169,6 +184,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   if (captions.some((x) => x.length > 255)) return null;
   return {
     source: source.name,
+    sourceTable: spec.sourceTable,
     range: ref(r),
     target: ref(t),
     destination: sheet.name,
@@ -220,7 +236,7 @@ function sharedXml({ values }) {
   );
 }
 
-function cacheXml({ fields, dictionaries, records, source, range }, xid) {
+function cacheXml({ fields, dictionaries, records, source, range, sourceTable }, xid) {
   const fieldXml = fields.map(
     (name, i) =>
       '<cacheField name="' +
@@ -244,8 +260,8 @@ function cacheXml({ fields, dictionaries, records, source, range }, xid) {
     '" r:id="rId1" refreshedVersion="6" createdVersion="6" minRefreshableVersion="3" recordCount="' +
     records.length +
     '">' +
-    '<cacheSource type="worksheet"><worksheetSource ref="' +
-    range +
+    '<cacheSource type="worksheet"><worksheetSource ' +
+    (sourceTable ? 'name="' + escapeXml(sourceTable) : 'ref="' + range) +
     '" sheet="' +
     escapeXml(source) +
     '"/></cacheSource>' +
@@ -325,8 +341,16 @@ function reportXml(plan, cache, name) {
     );
   });
   const data = values.map(
-    ({ field, op }, i) =>
-      '<dataField name="' + escapeXml(captions[i]) + '" fld="' + field + '" subtotal="' + opNames[op] + '"/>',
+    ({ field, op, show }, i) =>
+      '<dataField name="' +
+      escapeXml(captions[i]) +
+      '" fld="' +
+      field +
+      '" subtotal="' +
+      opNames[op] +
+      '"' +
+      (showAs[show] ? ' showDataAs="' + showAs[show] + '" numFmtId="10"' : "") +
+      "/>",
   );
   return (
     '<pivotTableDefinition xmlns="' +

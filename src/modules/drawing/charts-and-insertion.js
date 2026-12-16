@@ -1,6 +1,6 @@
 import {bindPivotSource} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
-import { reportStamp } from "../workbook/pivot-layout.js";
+import { reportStamp,initialLayout } from "../workbook/pivot-layout.js";
 import {
   $formulaInput,
   $horizontalScrollbar,
@@ -1659,17 +1659,85 @@ function recommendedChartTypeForSelection() {
 
 
 
+export function pivotChartData(sheet, report, type) {
+  const l = report.pivotLayout || initialLayout(report.pivotSource);
+  const depth = report.pivotLayout ? 1 : report.pivotHeaderDepth || 1;
+  const n = l.display === "compact" && l.rows.length ? 1 : l.rows.length;
+  const { top, left, bottom, right } = report.range;
+  const first = top + depth,
+    last = bottom - Number(!!l.totals?.bottom && !!l.rows.length && bottom > first);
+  const end =
+    right - (l.totals?.right && l.columns.length && right - left + 1 - n > l.values.length ? l.values.length : 0);
+  const labels = [],
+    series = [],
+    sheetId = getSheetId(sheet.name);
+  const ref = (col, r = first, b = last) => absoluteRangeReference(sheet, { top: r, left: col, right: col, bottom: b });
+  const rowIds = report.pivotMembers?.row || Array.from({ length: last - first + 1 }, (_, i) => i);
+  const contiguous = rowIds.every((id, i) => id === i);
+  const groups = new Set(report.pivotMembers?.col);
+  const path = [];
+  for (const i of rowIds) {
+    for (let j = 0; j < n; j++) {
+      const text = getDisplayForCell(sheet, sheetId, first + i, left + j);
+      if (text !== "" || l.repeat !== false) path[j] = text;
+    }
+    labels.push(path.filter((x) => x !== "").join(" / ") || String(i + 1));
+  }
+  for (let col = left + n; col <= end; col++) {
+    if (groups.size && !groups.has(Math.floor((col - left - n) / l.values.length))) continue;
+    const values = rowIds.map((i) => {
+      const cell = sheet.cells[first + i + ":" + col];
+      return typeof cell?.raw === "number" ? cell.raw : null;
+    });
+    series.push({
+      name: String(getDisplayForCell(sheet, sheetId, first - 1, col)),
+      values,
+      nameRef: ref(col, first - 1, first - 1),
+      valuesRef: contiguous ? ref(col, first, first + rowIds.length - 1) : "",
+    });
+  }
+  return {
+    pivotId: report.id,
+    labels,
+    labelsRef: n === 1 && contiguous ? ref(left, first, first + rowIds.length - 1) : "",
+    series: type === "pie" ? series.slice(0, 1) : series,
+    sourceSheet: sheet.name,
+    sourceRange: rangeToLabel(report.range),
+    sourceRef: absoluteRangeReference(sheet, report.range),
+  };
+}
 function insertChartFromSelection(type, options = {}) {
-  const range = singleInsertDataRange(options.pivot ? "ピボットグラフ" : "グラフ");
+  let report;
+  if (options.pivot) {
+    report =
+      options.report ||
+      activeSheet().tables?.find(
+        (t) =>
+          t.pivotSource &&
+          state.selected &&
+          state.selected.row >= t.range.top &&
+          state.selected.row <= t.range.bottom &&
+          state.selected.col >= t.range.left &&
+          state.selected.col <= t.range.right,
+      );
+    if (!report) {
+      const before = activeSheet();
+      insertPivotSummaryFromSelection();
+      if (activeSheet() === before) return;
+      report = activeSheet().tables?.find((t) => t.pivotSource);
+      if (!report) return;
+    }
+  }
+  const range = report?.range || singleInsertDataRange("グラフ");
   if (!range) return;
   const sheet = activeSheet();
-  const chart = chartDataFromRange(sheet, range, type);
+  const chart = report ? pivotChartData(sheet, report, type) : chartDataFromRange(sheet, range, type);
   if (!chart.series.length || !chart.series.some((series) => series.values.some((value) => Number.isFinite(value)))) {
     showMessageBox("グラフを作成するための数値データが見つかりません。", { title: "Cht WebSheet" });
     return;
   }
   const chartType = type === "recommended" ? recommendedChartTypeForSelection() : type;
-  if (insertChartToSheetGroup(chartType, range, options)) return;
+  if (!report && insertChartToSheetGroup(chartType, range, options)) return;
   const descriptor = chartDescriptor(chart, chartType, range, options);
   const anchor = {
     sheetIndex: state.activeSheetIndex,
@@ -1681,8 +1749,6 @@ function insertChartFromSelection(type, options = {}) {
     anchor,
   });
 }
-
-
 
 function insertChartToSheetGroup(chartType, range, options = {}) {
   const sheetIndexes = activeSheetGroupEditIndexes();

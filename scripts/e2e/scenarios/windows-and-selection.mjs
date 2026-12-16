@@ -3795,10 +3795,10 @@ async function runWindowsAndSelection(scenarioState) {
       await page.click('[data-data-dialog-action="object-insert-ok"]');
       await page.waitForSelector('[data-data-dialog="insert-object"]', { state: "detached", timeout: 5000 });
     }
-    if (command === "insert-slicer") {
-      await page.waitForFunction(() => document.querySelector("#statusText")?.textContent.includes("テーブルまたはピボットテーブル"), null, {timeout:5000});
+    if (command === "insert-slicer" || command === "insert-timeline") {
+      await page.waitForFunction((text) => document.querySelector("#statusText")?.textContent.includes(text), command === "insert-timeline" ? "タイムラインを挿入" : "テーブルまたはピボットテーブル", {timeout:5000});
       if (await page.locator(".sheet-image, .sheet-image-link").count() !== expectedInsertedObjectCount)
-        throw Error("A slicer outside a table must not add a placeholder drawing.");
+        throw Error("A filter outside a table must not add a placeholder drawing.");
       continue;
     }
     expectedInsertedObjectCount += 1;

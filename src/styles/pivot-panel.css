@@ -157,3 +157,121 @@
     margin-right: 0;
   }
 }
+
+#pivotPanel header {
+  z-index: 2;
+}
+#pivotPanel .pivot-tools {
+  background: white;
+  padding: 7px 9px;
+  border: 1px solid #dbe4eb;
+  border-radius: 7px;
+}
+#pivotPanel .pivot-tools summary {
+  font-size: 13px;
+  color: #086857;
+  font-weight: 600;
+}
+#pivotPanel .pivot-tools[open] summary {
+  margin-bottom: 8px;
+}
+#pivotPanel .pivot-tools input:not([type="checkbox"]) {
+  padding: 5px;
+  border-radius: 5px;
+  border: 1px solid #bbccd7;
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  box-sizing: border-box;
+}
+#pivotPanel .pivot-tools > input {
+  width: 100%;
+  margin: 3px 0;
+}
+#pivotPanel .pivot-tools .pivot-row input:not([type="checkbox"]) {
+  flex: 1;
+}
+#pivotPanel .pivot-row strong {
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#pivotPanel .pivot-strip {
+  display: flex;
+  overflow-x: auto;
+  gap: 2px;
+  padding: 5px 0;
+}
+#pivotPanel .pivot-strip button {
+  flex: none;
+  border-radius: 3px;
+}
+#pivotPanel .pivot-chart {
+  width: 100%;
+  color: white;
+  background: #087666;
+}
+#pivotPanel .pivot-floating {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: white;
+  position: fixed;
+  z-index: 3;
+  border: 1px solid var(--slicer-accent);
+  border-radius: 7px;
+  box-shadow: 0 3px 14px #17233720;
+  overflow: hidden;
+}
+#pivotPanel .pivot-move {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+  background: var(--slicer-accent);
+  color: #fff;
+  padding: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#pivotPanel .pivot-floating .pivot-options {
+  max-height: none;
+  overflow: auto;
+  padding: 3px 6px 14px;
+}
+#pivotPanel .pivot-floating .pivot-options button[aria-pressed="true"] {
+  background: var(--slicer-accent);
+  border-color: var(--slicer-accent);
+}
+#pivotPanel .pivot-palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  flex-wrap: wrap;
+}
+#pivotPanel .pivot-palette button {
+  border: none;
+  padding: 0;
+}
+#pivotPanel [data-slicer-color] {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+#pivotPanel [data-slicer-color][aria-pressed="true"] {
+  outline: 1px solid var(--slicer-accent);
+  outline-offset: 1px;
+}
+#pivotPanel .pivot-size {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  background: white;
+  cursor: nwse-resize;
+  user-select: none;
+  touch-action: none;
+  color: var(--slicer-accent);
+  line-height: 1;
+  padding: 2px;
+}

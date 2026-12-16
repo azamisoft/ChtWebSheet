@@ -140,8 +140,8 @@ export async function captureExcelParts(buffer, model, theme) {
     .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
     .map(([key]) => key);
   await capturePivots(zip, model, bookXml, pivotOwners);
-  for (const { name, root } of pivotOwners) readPivotLayouts(root, sheets.get(name), model);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
+  for (const { name, root } of pivotOwners) readPivotLayouts(root, sheets.get(name), model);
 }
 
 function printNameSignature(sheet) {

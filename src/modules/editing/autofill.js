@@ -19,7 +19,7 @@ import {
   state,
 } from "../../app-core.js";
 import {
-  startShapeDrawing,
+  startShapeDrawing, pivotChartData,
 } from "../drawing/charts-and-insertion.js";
 import {
   isLineShapeObject,
@@ -2237,6 +2237,15 @@ function refreshWorkbookChartsAfterSourceEdit(sourceSheetIndex, sourceRange) {
 
 
 function refreshChartDataFromSources(chart, ownerSheetIndex) {
+  if (chart?.pivotId) {
+    const sheet = state.model.sheets[ownerSheetIndex];
+    const table = sheet?.tables?.find((t) => t.pivotSource && t.id === chart.pivotId);
+    if (!table) return false;
+    const data = pivotChartData(sheet, table, chart.type);
+    if (Object.keys(data).every((k) => JSON.stringify(data[k]) === JSON.stringify(chart[k]))) return false;
+    Object.assign(chart, data);
+    return true;
+  }
   if (!chart?.series?.length) return false;
   let changed = false;
   const title = chartSingleTextValueForReference(chart.titleRef, ownerSheetIndex);
@@ -2268,6 +2277,8 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
   });
   return changed;
 }
+
+
 
 
 

@@ -1,3 +1,4 @@
+import { needsAnalysis, analyze, matchesTime, validOptions } from "./pivot-analytics.js";
 import { groupedMatrix } from "../formula/grouping.js";
 export const pivotLabels = {
   empty: ["該当なし", "No matches", "无匹配数据"],
@@ -6,7 +7,10 @@ export const pivotLabels = {
 export const summaries = ["SUM", "COUNT", "COUNTA", "AVERAGE", "MIN", "MAX", "PRODUCT", "MEDIAN"];
 export const zones = ["rows", "columns", "values", "slicers"];
 export const itemKey = (value) => JSON.stringify(typeof value === "string" ? value.toLowerCase() : value);
-export const sourceKey = ({ sheet, range: r }) => JSON.stringify([sheet, r.top, r.left, r.bottom, r.right]);
+export const sourceKey = ({ sheet, range: r, sourceTable }) =>
+  sourceTable
+    ? JSON.stringify([sheet, sourceTable])
+    : JSON.stringify([sheet, r.top, r.left, r.bottom, r.right]);
 export const intersects = (a, b) =>
   a.top <= b.bottom && a.bottom >= b.top && a.left <= b.right && a.right >= b.left;
 export function bounded(r, sheet) {
@@ -60,6 +64,7 @@ export function validLayout(layout, count) {
     axes.length <= 256 &&
     values.length > 0 &&
     values.every((v) => index(v?.field) && summaries.includes(v.op)) &&
+    validOptions(layout, index) &&
     slicers.every(index) &&
     new Set(slicers).size === slicers.length &&
     !!selections &&
@@ -82,7 +87,10 @@ export function moveField(layout, from, index, zone, at, field, numeric) {
   const remove = (area, i) => {
     const [v] = next[area].splice(i, 1);
     if (area === zone && i < at) at--;
-    if (area === "slicers" && area !== zone) delete next.selections[v];
+    if (area === "slicers" && area !== zone) {
+      delete next.selections[v];
+      delete next.slicerStyles?.[v];
+    }
     return v;
   };
   const old = from && remove(from, index);
@@ -98,6 +106,11 @@ export function moveField(layout, from, index, zone, at, field, numeric) {
       zone === "values" ? (from === "values" ? old : { field, op: numeric ? "SUM" : "COUNTA" }) : field,
     );
   }
+  for (const v of next.values)
+    if (v.base != null && ![...next.rows, ...next.columns].includes(v.base)) {
+      delete v.base;
+      delete v.show;
+    }
   return next;
 }
 
@@ -118,9 +131,23 @@ function uniqueNames(names) {
 export function reportMatrix(layout, headers, records, label, onGroups) {
   const { rows, columns, values, selections } = layout;
   const filters = Object.entries(selections).map(([i, list]) => [i, new Set(list)]);
-  const selected = records.filter((row) => filters.every(([i, set]) => set.has(itemKey(row[i]))));
-  const labels = rows.map((i) => headers[i]);
-  const valueNames = values.map((v) => label(v.op) + " / " + headers[v.field]);
+  for (const [i, list] of Object.entries(layout.filters || {}))
+    if (list.length) filters.push([i, new Set(list)]);
+  const times = Object.entries(layout.timelines || {});
+  const selected = records.filter(
+    (row) =>
+      filters.every(([i, set]) => set.has(itemKey(row[i]))) &&
+      times.every(([i, t]) => matchesTime(row[i], t)),
+  );
+  const labels =
+    layout.display === "compact" && rows.length
+      ? [rows.map((i) => headers[i]).join(" / ")]
+      : rows.map((i) => headers[i]);
+  const valueNames = values.map(
+    (v) =>
+      (v.show && v.show !== "normal" ? label(v.show) + " · " : "") +
+      (v.caption || label(v.op) + " / " + headers[v.field]),
+  );
   if (!selected.length) {
     // Empty intersections still have a valid report, source and cache.
     onGroups?.([], columns.length ? [] : [{ items: [] }]);
@@ -138,6 +165,8 @@ export function reportMatrix(layout, headers, records, label, onGroups) {
       return [...prefix.slice(0, -1), text, ...Array(levels - Math.max(1, prefix.length)).fill("")];
     },
   });
+  if (needsAnalysis(layout))
+    return analyze(layout, selected, label, totals, labels, valueNames, uniqueNames, onGroups);
   const matrix = groupedMatrix(
     {
       rows: keys(rows),

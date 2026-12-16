@@ -1,5 +1,5 @@
 import { ensureTableColumnMetadata } from "./tables-and-validation.js";
-import { resolvePivotSheet, bindPivotSource, tableControl } from "./pivot-dependencies.js";
+import { resolvePivotSheet, livePivotRange, bindPivotSource, tableControl } from "./pivot-dependencies.js";
 import {
   activateAutoFilterTable,
   reapplyVisibleTableAutoFilters,
@@ -37,7 +37,7 @@ import {
 
 export function readPivotSource(spec) {
   const source = resolvePivotSheet(state.model, spec);
-  const r = spec.range;
+  const r = livePivotRange(source, spec);
   if (!source || !bounded(r, source) || r.bottom <= r.top) return null;
   const id = getSheetId(source.name);
   const records = [];
@@ -50,7 +50,7 @@ export function readPivotSource(spec) {
     records.push(values);
   }
   const headers = records.shift().map((x, i) => String(x ?? "Field " + (i + 1)));
-  return { headers, records, source };
+  return { headers, records, source, range: r };
 }
 
 function prepare(sheet, table, index, layout, data, label, create = false) {
@@ -60,7 +60,14 @@ function prepare(sheet, table, index, layout, data, label, create = false) {
     throw Error(label("invalid"));
   if (!create && (!table.pivotStamp || reportStamp(sheet, old) !== table.pivotStamp))
     throw Error(label("changed"));
-  const output = reportMatrix(layout, data.headers, data.records, label);
+  let chartMembers;
+  const output = reportMatrix(layout, data.headers, data.records, label, (rows, columns, detail) => {
+    if (!rows.length) return;
+    const indexes = (groups) => groups.flatMap((g, i) => (g.totalLevel == null ? [i] : []));
+    const row = detail || indexes(rows),
+      col = indexes(columns);
+    chartMembers = { row, col };
+  });
   if (!output) throw Error(label("invalid"));
   const range = {
     ...old,
@@ -71,7 +78,7 @@ function prepare(sheet, table, index, layout, data, label, create = false) {
   if (
     range.bottom > 1048576 ||
     range.right > 16384 ||
-    (data.source === sheet && intersects(range, table.pivotSource.range)) ||
+    (data.source === sheet && intersects(range, data.range)) ||
     sheet.tables?.some((t) => t !== table && t.range && intersects(range, t.range)) ||
     sheet.merges?.some((m) => intersects(range, m))
   )
@@ -83,10 +90,12 @@ function prepare(sheet, table, index, layout, data, label, create = false) {
       if (cell?.formula || (cell?.raw != null && cell.raw !== "") || arrayCell(sheet, i, j))
         throw Error(label("occupied"));
     }
-  return { sheet, table, index, layout, range, output, create };
+  return { sheet, table, index, layout, range, output, create, chartMembers, sourceRange: data.range };
 }
-function writeReport({ sheet, table, layout, range, output, create }) {
+function writeReport({ sheet, table, layout, range, output, create, chartMembers, sourceRange }) {
   if (create) (sheet.tables ??= []).push(table);
+  table.pivotSource.range = { ...sourceRange };
+  table.pivotMembers = chartMembers;
   const old = table.range;
   ensureSheetSize(sheet, range.bottom, range.right);
   for (let i = old.top; i <= old.bottom; i++)
@@ -96,6 +105,30 @@ function writeReport({ sheet, table, layout, range, output, create }) {
   output.forEach((row, i) =>
     row.forEach((v, j) => updateCellModel(sheet, range.top + i, range.left + j, v, { literal: true })),
   );
+  const oldLayout = table.pivotLayout || table.pivotSource.layout;
+  const oldLabels = oldLayout?.display === "compact" && oldLayout.rows.length ? 1 : oldLayout?.rows.length;
+  const labelCount = layout.display === "compact" && layout.rows.length ? 1 : layout.rows.length;
+  for (let i = 1; i < output.length; i++)
+    for (let j = 0; j < output[0].length; j++) {
+      const cell = sheet.cells[range.top + i + ":" + (range.left + j)];
+      if (!cell) continue;
+      const mode = j >= labelCount ? layout.values[(j - labelCount) % layout.values.length]?.show : null;
+      if (["totalPct", "rowPct", "columnPct", "changePct", "yoy"].includes(mode)) {
+        if (!cell.pivotPercent) cell.pivotPercent = { previous: cell.numFmt };
+        cell.numFmt = "0.00%";
+      } else if (
+        cell.pivotPercent ||
+        (cell.numFmt === "0.00%" &&
+          oldLayout &&
+          j >= oldLabels &&
+          ["totalPct", "rowPct", "columnPct", "changePct", "yoy"].includes(
+            oldLayout.values[(j - oldLabels) % oldLayout.values.length]?.show,
+          ))
+      ) {
+        cell.numFmt = cell.pivotPercent?.previous || "General";
+        delete cell.pivotPercent;
+      }
+    }
   applyExcelTableStyle(sheet, range);
   for (let col = range.left; col <= range.right; col++) {
     const column = sheet.columns[col - 1];
@@ -126,7 +159,11 @@ export function updateReport(target, next, link, label) {
       let layout = next;
       if (table !== target) {
         layout = structuredClone(table.pivotLayout || initialLayout(table.pivotSource));
-        if (link !== true) {
+        if (link.timeline != null) {
+          const i = link.timeline;
+          if (!next.timelines?.[i]) delete layout.timelines?.[i];
+          else (layout.timelines ??= {})[i] = { ...next.timelines[i] };
+        } else if (link !== true) {
           const { field, report, enabled } = link;
           if (report && report !== table) continue;
           const connected = layout.slicers.includes(field);
@@ -135,6 +172,7 @@ export function updateReport(target, next, link, label) {
           if (enabled === false || !next.slicers.includes(field)) {
             layout.slicers = layout.slicers.filter((i) => i !== field);
             delete layout.selections[field];
+            delete layout.slicerStyles?.[field];
           } else {
             if (!connected) layout.slicers.push(field);
             if (next.selections[field]) layout.selections[field] = [...next.selections[field]];
@@ -166,10 +204,10 @@ export function copyToSource(target, address, label) {
     throw Error(label("invalid"));
   const sheet = data.source;
   const index = state.model.sheets.indexOf(sheet);
-  const { sheet: name, range, valueIndex } = target.pivotSource;
+  const { sheet: name, valueIndex } = target.pivotSource;
   const layout = structuredClone(target.pivotLayout || initialLayout(target.pivotSource));
   const table = {
-    pivotSource: bindPivotSource(sheet, { sheet: name, range: { ...range }, valueIndex }),
+    pivotSource: bindPivotSource(sheet, { sheet: name, range: { ...data.range }, valueIndex }),
     name: "Pivot_" + crypto.randomUUID().replaceAll("-", ""),
     id: crypto.randomUUID(),
     range: { top: pos.row, left: pos.col, bottom: pos.row - 1, right: pos.col - 1 },
@@ -210,6 +248,15 @@ export function updateTableSlicer(table, field, selected, label) {
       syncAutoFilterStateToMatchingTable(sheet);
       reapplyVisibleTableAutoFilters(sheet);
     }
+  });
+}
+
+export function styleTableSlicer(table, field, style, label) {
+  const sheet = state.model.sheets[state.activeSheetIndex];
+  const control = table.tableSlicers?.find((s) => s.field === field);
+  if (!control || !sheet.tables.includes(table) || isSheetProtected(sheet)) throw Error(label("locked"));
+  changeSheets([state.activeSheetIndex], label, () => {
+    control.style = style;
   });
 }
 

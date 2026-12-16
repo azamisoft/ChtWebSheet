@@ -1,0 +1,449 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { session } from "./helpers/excel-session.mjs";
+import ExcelJS from "exceljs";
+import JSZip from "jszip";
+import {
+  reportMatrix,
+  initialLayout,
+  itemKey,
+  validLayout,
+} from "../../src/modules/workbook/pivot-layout.js";
+import { groupValue, isoDay } from "../../src/modules/workbook/pivot-analytics.js";
+import { compileCalculation } from "../../src/modules/workbook/pivot-calculations.js";
+
+const fields = ["Region", "Sales", "Date", "Cost"];
+const records = [
+  ["North", 10, "2024-01-10", 6],
+  ["South", 30, "2024-04-30", 17],
+  ["North", 20, "2025-01-02", 11],
+  ["West", 40, "2025-02-28", 30],
+  ["South", 50, "2025-04-01", 37],
+];
+const base = { ...initialLayout({ valueIndex: 1 }), values: [{ field: 1, op: "SUM" }] };
+const matrix = (extra) => reportMatrix({ ...base, ...extra }, fields, records, (k) => k);
+test("Grouped dates, decimal boundaries, manual sets and independent report filters", () => {
+  assert.equal(isoDay(45292.75), "2024-01-01");
+  assert.equal(isoDay("2024年2月29日"), "2024-02-29");
+  assert.equal(isoDay("2025-02-29"), null);
+  assert.equal(groupValue(-5, { kind: "number", step: 10, origin: 0 }), "-10 – <0");
+  assert.equal(groupValue(0.3, { kind: "number", step: 0.1, origin: 0 }), "0.3 – <0.4");
+  const dates = (kind) => matrix({ rows: [2], groups: { 2: { kind } } }).slice(1);
+  assert.deepEqual(dates("quarter"), [
+    ["2024 Q1", 10],
+    ["2024 Q2", 30],
+    ["2025 Q1", 60],
+    ["2025 Q2", 50],
+  ]);
+  assert.deepEqual(dates("year"), [
+    ["2024", 40],
+    ["2025", 110],
+  ]);
+  assert.equal(dates("month")[3][0], "2025-02");
+  const options = {
+    groups: { 0: { kind: "custom", sets: [{ name: "Other", keys: ["North", "West"].map(itemKey) }] } },
+    filters: { 0: ["North", "West"].map(itemKey) },
+    timelines: { 2: { start: "2025-01-01", end: "2025-02-28", unit: "day" } },
+  };
+  assert.deepEqual(matrix(options).slice(1), [["Other", 60]]);
+  assert.equal(matrix({ ...options, selections: { 0: [itemKey("South")] } })[1][0], "empty");
+  assert.equal(validLayout({ ...base, ...options }, 4), true);
+  assert.equal(
+    validLayout({ ...base, timelines: { 2: { unit: "month", start: "2025-02-01", end: "2025-01-01" } } }, 4),
+    false,
+  );
+});
+test("Relative calculations compare matching members and exclude derived rows and totals", () => {
+  const show = (show, extra = {}) =>
+    matrix({ values: [{ field: 1, op: "SUM", show }], ...extra })
+      .slice(1)
+      .map((row) => row.slice(1));
+  assert.deepEqual(show("rank"), [[3], [1], [2]]);
+  assert.deepEqual(show("running"), [[30], [110], [150]]);
+  assert.deepEqual(show("difference"), [[""], [50], [-40]]);
+  assert.deepEqual(show("totalPct", { totals: { bottom: true } }), [[0.2], [80 / 150], [40 / 150], [1]]);
+  const c = { columns: [2], groups: { 2: { kind: "year" } } };
+  assert.deepEqual(show("rowPct", c)[0], [1 / 3, 2 / 3]);
+  assert.deepEqual(show("columnPct", c)[0], [1 / 4, 2 / 11]);
+  assert.deepEqual(show("yoy", c), [
+    ["", 1],
+    ["", 2 / 3],
+    ["", ""],
+  ]);
+  const calc = compileCalculation("=([Sales]-[Cost])*2", fields);
+  assert.equal(matrix({ values: [{ field: 1, op: "SUM", caption: "Profit", calc }] })[1][1], 26);
+  const item = compileCalculation("[South]-[North]", ["North", "South"], true);
+  assert.deepEqual(
+    matrix({ items: [{ field: 0, caption: "Delta", calc: item }], totals: { bottom: true } }).slice(-2),
+    [
+      ["Delta", 50],
+      ["Grand Total", 150],
+    ],
+  );
+  for (const f of ["[Missing]", "[Sales] + alert(1)", "[Sales] /", "([Sales]", "[Cost][Sales]"])
+    assert.throws(() => compileCalculation(f, fields));
+  assert.equal(
+    matrix({ values: [{ field: 1, op: "SUM", calc: compileCalculation("[Sales]/0", fields) }] })[1][1],
+    "#DIV/0!",
+  );
+});
+test("Field-level subtotal position, outline, repeated row labels and compact depth", () => {
+  const cfg = { rows: [0, 2], groups: { 2: { kind: "year" } }, repeat: false };
+  assert.deepEqual(matrix({ ...cfg, subtotals: { 0: { position: "above", op: "AVERAGE" } } }).slice(1, 4), [
+    ["North Total", "", 15],
+    ["North", "2024", 10],
+    ["", "2025", 20],
+  ]);
+  assert.deepEqual(matrix({ ...cfg, subtotals: { 0: { position: "below", op: "SUM" } } })[3], [
+    "North Total",
+    "",
+    30,
+  ]);
+  assert.deepEqual(matrix({ ...cfg, display: "outline" }).slice(1, 3), [
+    ["North", "", ""],
+    ["", "2024", 10],
+  ]);
+  assert.deepEqual(matrix({ ...cfg, display: "compact" })[2], ["\u20032024", 10]);
+  assert.equal(matrix({ ...cfg, repeat: true })[2][0], "North");
+});
+
+async function capture(name, file) {
+  if (!process.env.CWS_NATIVE_FIXTURE_DIR) return;
+  const fs = await import("node:fs/promises");
+  await fs.mkdir(process.env.CWS_NATIVE_FIXTURE_DIR, { recursive: true });
+  await fs.writeFile(process.env.CWS_NATIVE_FIXTURE_DIR + "/" + name + ".xlsx", file);
+}
+async function book(t, structured = false, dates = false) {
+  const ctx = await session(t);
+  const { p, open, grid } = ctx;
+  const w = new ExcelJS.Workbook();
+  const s = w.addWorksheet("Sales");
+  if (structured)
+    s.addTable({
+      name: "MySales",
+      ref: "A1",
+      headerRow: true,
+      columns: fields.map((name) => ({ name })),
+      rows: structuredClone(records),
+    });
+  else s.addRows([fields, ...records]);
+  if (dates) {
+    w.properties.date1904 = true;
+    records.forEach((r, i) => {
+      const cell = s.getCell("C" + (i + 2));
+      cell.value = new Date(r[2] + "T11:00:00Z");
+      cell.numFmt = "yyyy-mm-dd";
+    });
+  }
+  await open("sales.xlsx", await w.xlsx.writeBuffer());
+  const panel = p.locator("#pivotPanel");
+  const tab = (i) => p.click('.sheet-tab[data-sheet-index="' + i + '"]');
+  async function insert() {
+    await p.locator('.sheet-cell[data-address="A1"]').first().click();
+    const box = p.locator("#selectedCellLabel");
+    await box.click();
+    await box.fill("A1:D6");
+    await box.press("Enter");
+    await p.click('[data-ribbon-tab="insert"]');
+    await p.click('[data-ribbon-command="insert-pivot-table"]');
+    await panel.waitFor();
+  }
+  await insert();
+  const check = async (map) => {
+    assert.equal(await panel.locator(".pivot-alert").textContent(), "");
+    for (const [addr, val] of Object.entries(map))
+      if (val === "")
+        assert.equal(
+          await p
+            .locator('.sheet-cell[data-address="' + addr + '"]')
+            .evaluateAll((cells) =>
+              cells.map((c) => c.querySelector(".cell-content")?.textContent || "").join(""),
+            ),
+          "",
+          addr,
+        );
+      else assert.equal(await grid(addr), String(val), addr);
+  };
+  const tool = async (name) => {
+    const d = panel.locator('[data-pivot-tools="' + name + '"]');
+    if (!(await d.evaluate((e) => e.open))) await d.locator("summary").click();
+    return d;
+  };
+  const add = async (i, zone) => {
+    await panel
+      .locator('.pivot-fields [data-field="' + i + '"]')
+      .dragTo(panel.locator('[data-pivot-zone="' + zone + '"] .pivot-add'));
+  };
+  const option = (name) => panel.locator('[data-pivot-option="' + name + '"]');
+  return { ...ctx, panel, check, insert, tab, tool, add, option };
+}
+test("Advanced panel edits calculations, filtered percentages, grouping, report layout and undo", async (t) => {
+  const { p, panel, check, tool, add, option, tab, save, open, errors } = await book(t);
+  await check({ C2: 30, C3: 80, C4: 40 });
+  await add(0, "filters");
+  await panel.locator('[data-report-filter="0"]').getByText("North").click();
+  await check({ C2: 30, C3: "" });
+  await panel.locator('[data-pivot-zone="filters"] .pivot-remove').click();
+  await tool("show");
+  await option("show-1").selectOption("totalPct");
+  await check({ C2: "20.00%" });
+  await option("show-1").selectOption("normal");
+  const box = await tool("formulas");
+  const calc = async (name, text) => {
+    await box.locator("[data-pivot-input=name]").fill(name);
+    await box.locator("[data-pivot-input=formula]").fill(text);
+    await box.getByText("適用", { exact: true }).click();
+  };
+  await calc("Profit", "[Sales]-[Cost]");
+  await check({ D1: "Profit", D2: 13 });
+  await option("formulas").selectOption("calcItem");
+  await calc("Delta", "[South]-[North]");
+  await check({ A5: "Delta", C5: 50 });
+  await p.keyboard.press("Control+z");
+  await check({ A5: "", D2: 13 });
+  await add(2, "rows");
+  await tool("group");
+  await option("group-2").selectOption("year");
+  await check({ A2: "North", B2: 2024, E2: 4 });
+  await tool("display");
+  await option("subtotals-0").selectOption("below");
+  await option("op-0").selectOption("AVERAGE");
+  await check({ D4: 15 });
+  await option("display").selectOption("compact");
+  await check({ A2: "North", C3: 10 });
+  await tab(0);
+  for (const fmt of ["html", "xlsx"]) {
+    await open("advanced." + fmt, await save(fmt));
+    await tab(1);
+    await panel.waitFor();
+    await check({ C3: 10 });
+    await panel.locator("[data-pivot-refresh]").click();
+    await check({ C3: 10 });
+    assert.equal(await option("display").inputValue(), "compact");
+    await tab(0);
+  }
+  assert.deepEqual(errors, []);
+});
+test("Timeline filters update a bound chart, sibling reports and saved Excel data", async (t) => {
+  const { p, tab, panel, check, insert, option, open, save, errors } = await book(t);
+  await tab(0);
+  await insert();
+  await panel.locator("[data-pivot-chart]").click();
+  await p.locator(".sheet-image").first().waitFor();
+  const chart = async () =>
+    p
+      .locator(".sheet-image")
+      .first()
+      .evaluate((el) => el.getAttribute("src") || el.querySelector("img")?.src || el.style.backgroundImage);
+  const initial = await chart();
+  assert.ok(initial);
+  await p.click('[data-ribbon-tab="insert"]');
+  await p.click('[data-ribbon-command="insert-timeline"]');
+  await option("timeline").selectOption("2");
+  await panel.locator("[data-pivot-tools=timeline]").getByText("+", { exact: true }).click();
+  const line = panel.locator('[data-timeline="2"]');
+  await line.getByText("2025-01", { exact: true }).click();
+  await check({ C2: 20, A3: "" });
+  assert.notEqual(await chart(), initial);
+  await tab(1);
+  await check({ C2: 20, A3: "" });
+  await tab(0);
+  const file = await save();
+  const z = await JSZip.loadAsync(file);
+  await capture("timeline", file);
+  const xml = await z.file(/^xl\/charts\/chart.*xml$/)[0].async("text");
+  assert.match(xml, /\$C\$2:\$C\$2|\$C\$2</);
+  await open("timeline.xlsx", file);
+  await tab(2);
+  await check({ C2: 20 });
+  const reopened = await chart();
+  await panel.locator("[data-pivot-tools=timeline] summary").click();
+  await line.getByText("解除", { exact: true }).click();
+  await check({ C4: 40 });
+  assert.notEqual(await chart(), reopened);
+  await tab(1);
+  await check({ C4: 40 });
+  assert.deepEqual(errors, []);
+});
+test("Structured source follows appended rows and keeps Excel name binding", async (t) => {
+  const { edit, tab, check, panel, open, save, errors } = await book(t, true);
+  await tab(0);
+  await edit("A7", "North");
+  await edit("B7", "25");
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ C2: 55 });
+  await tab(0);
+  const file = await save();
+  const z = await JSZip.loadAsync(file);
+  await capture("dynamic", file);
+  const xml = await z.file("xl/pivotCache/pivotCacheDefinition1.xml").async("text");
+  assert.match(xml, /worksheetSource[^>]+name="MySales"/);
+  await open("table.xlsx", file);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ C2: 55 });
+  assert.deepEqual(errors, []);
+});
+test("Floating slicer moves and resizes, updates a chart and retains its style across HTML and XLSX", async (t) => {
+  const { p, tab, panel, check, add, open, save, errors } = await book(t);
+  await add(0, "slicers");
+  await panel.locator('[data-slicer-dock="0"]').click();
+  const card = panel.locator('[data-floating-slicer="0"]');
+  const before = await card.boundingBox();
+  const drag = async (selector, dx, dy) => {
+    const r = await card.locator(selector).boundingBox();
+    await p.mouse.move(r.x + 4, r.y + 4);
+    await p.mouse.down();
+    await p.mouse.move(r.x + 4 + dx, r.y + 4 + dy, { steps: 6 });
+    await p.mouse.up();
+  };
+  await drag(".pivot-move", -60, 30);
+  await drag(".pivot-size", 20, 26);
+  await card.locator('[data-slicer-color="purple"]').click();
+  const verify = async () => {
+    const after = await card.boundingBox();
+    assert.equal(after.x, before.x - 60);
+    assert.equal(after.y, before.y + 30);
+    assert.equal(after.width, before.width + 20);
+    assert.equal(after.height, before.height + 26);
+    assert.equal(await card.locator('[data-slicer-color="purple"]').getAttribute("aria-pressed"), "true");
+  };
+  await verify();
+  await panel.locator("[data-pivot-chart]").click();
+  const src = () =>
+    p
+      .locator(".sheet-image")
+      .first()
+      .evaluate((el) => el.getAttribute("src") || el.querySelector("img")?.src || el.style.backgroundImage);
+  const initial = await src();
+  await card.getByText("West").click();
+  await check({ A2: "West", C2: 40, A3: "" });
+  assert.notEqual(await src(), initial);
+  if (process.env.CWS_PIVOT_SCREEN)
+    await p.screenshot({ path: process.env.CWS_PIVOT_SCREEN + ".floating.png" });
+  await tab(0);
+  for (const fmt of ["html", "xlsx"]) {
+    const file = await save(fmt);
+    if (fmt === "xlsx") {
+      await capture("floating", file);
+      const z = await JSZip.loadAsync(file);
+      assert.match(await z.file("xl/slicers/slicer1.xml").async("text"), /SlicerStyleLight5/);
+    }
+    await open("floating." + fmt, file);
+    await tab(1);
+    await card.waitFor();
+    await verify();
+    const prev = await src();
+    await card.getByText("West").click();
+    await check({ C3: 80 });
+    assert.notEqual(await src(), prev);
+    await card.getByText("West").click();
+    await tab(0);
+  }
+  assert.deepEqual(errors, []);
+});
+test("Native percent measures survive reload and numeric and manual groups can be changed independently", async (t) => {
+  const { tab, panel, check, tool, add, option, save, open, errors } = await book(t);
+  await tool("show");
+  await option("show-1").selectOption("totalPct");
+  await check({ C2: "20.00%" });
+  await tab(0);
+  const file = await save();
+  await capture("percent", file);
+  const z = await JSZip.loadAsync(file);
+  assert.match(await z.file("xl/pivotTables/pivotTable1.xml").async("text"), /showDataAs="percentOfTotal"/);
+  await open("pct.xlsx", file);
+  await tab(1);
+  await tool("show");
+  assert.equal(await option("show-1").inputValue(), "totalPct");
+  await option("show-1").selectOption("normal");
+  await check({ C2: 30 });
+  const box = await tool("group");
+  await option("group-0").selectOption("custom");
+  await box.getByText("North", { exact: true }).click();
+  await box.getByText("West", { exact: true }).click();
+  await box.locator("[data-pivot-input=name]").fill("Combined");
+  await box.getByText("適用", { exact: true }).click();
+  await check({ A2: "Combined", C2: 70 });
+  await add(1, "rows");
+  await option("group-1").selectOption("number");
+  await box.locator("[data-pivot-input=step]").fill("50");
+  await box.locator('[data-group-field="1"]').getByText("適用", { exact: true }).click();
+  await check({ B2: "0 – <50", D2: 70, B3: "0 – <50", B4: "50 – <100" });
+  assert.deepEqual(errors, []);
+});
+test("Real Excel dates honor 1904 epochs, whole quarters and invalid intervals without modifying the result", async (t) => {
+  const { panel, option, check, tool, errors } = await book(t, false, true);
+  const d = await tool("timeline");
+  assert.equal(await option("timeline").inputValue(), "2");
+  await d.getByText("+", { exact: true }).click();
+  await option("timeline-2").selectOption("quarter");
+  await d.getByText("2025 Q1").click();
+  await check({ C2: 20, C3: 40 });
+  const start = d.locator("[data-pivot-input=start]"),
+    end = d.locator("[data-pivot-input=end]");
+  assert.equal(await start.inputValue(), "2025-01-01");
+  assert.equal(await end.inputValue(), "2025-03-31");
+  await start.fill("2025-05-01");
+  await d.getByText("適用", { exact: true }).click();
+  assert.ok(await panel.locator(".pivot-alert").textContent());
+  await start.fill("2025-03-01");
+  await d.getByText("適用", { exact: true }).click();
+  await check({ A2: "該当なし" });
+  await d.getByText("解除", { exact: true }).click();
+  await check({ C2: 30, C4: 40 });
+  assert.deepEqual(errors, []);
+});
+
+test("Reject incomplete saved measures, malformed calculations and orphaned field references", () => {
+  for (const values of [
+    [null],
+    [{ field: 0, op: "SUM", calc: [{ ref: 3 }, "+"], caption: "Broken" }],
+    [{ field: 1, op: "SUM", show: "rank", base: 4 }],
+  ]) {
+    assert.equal(validLayout({ ...base, values }, 4), false);
+  }
+  assert.equal(validLayout({ ...base, filters: { 4: [] } }, 4), false);
+});
+test("A copy made immediately after a table append follows subsequent appends and linked slicers", async (t) => {
+  const { tab, edit, check, panel, add, errors } = await book(t, true);
+  await tab(0);
+  await edit("A7", "North");
+  await edit("B7", "25");
+  await tab(1);
+  await panel.locator("[data-pivot-address]").fill("G1");
+  await panel.locator("[data-pivot-copy]").click();
+  await check({ I2: 55 });
+  await edit("A8", "North");
+  await edit("B8", "35");
+  await tab(1);
+  await add(0, "slicers");
+  await panel.locator('[data-slicer="0"]').getByText("North").click();
+  await check({ C2: 90, A3: "" });
+  await tab(0);
+  await check({ I2: 90, G3: "" });
+  assert.deepEqual(errors, []);
+});
+test("Inserted source columns preserve calculated operands, timelines and field roles", async (t) => {
+  const { tab, panel, p, check, tool, option, errors } = await book(t);
+  const box = await tool("formulas");
+  await box.locator("[data-pivot-input=name]").fill("Profit");
+  await box.locator("[data-pivot-input=formula]").fill("[Sales]-[Cost]");
+  await box.getByText("適用", { exact: true }).click();
+  const line = await tool("timeline");
+  await option("timeline").selectOption("2");
+  await line.getByText("+", { exact: true }).click();
+  await line.getByText("2024-04", { exact: true }).click();
+  await check({ A2: "South", D2: 13 });
+  await tab(0);
+  await p.locator('.column-header[data-col="2"]').first().click({ button: "right" });
+  await p.click('[data-cell-menu-action="insert-entire-column"]');
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ A2: "South", D2: 13 });
+  await tool("timeline");
+  await panel.locator('[data-timeline="3"]').getByText("2025-04", { exact: true }).click();
+  await check({ A2: "South", D2: 13, C2: 50 });
+  assert.deepEqual(errors, []);
+});

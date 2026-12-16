@@ -13,6 +13,7 @@ if (args.Length == 0)
 var names = new[] { "linked-2024", "rebound", "unchanged", "linked-2025", "cleared" };
 names = [.. names, "formula-copy", "connections", "totals", "styled", "table", "table-cleared"];
 names = [.. names, "shifted", "renamed", "empty", "table-shifted", "single-control", "hidden"];
+names = [.. names, "timeline", "dynamic", "floating","percent"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -28,9 +29,12 @@ foreach (var path in paths)
         pivots.All(part => part.PivotTableCacheDefinitionPart?.Uri == book.PivotTableCacheDefinitionParts.Single().Uri);
     var controls = sheets.SelectMany(sheet => sheet.SlicersParts).ToList();
     var linked = fixture switch {
+      "dynamic" => SharesCache(1) && sheets.SelectMany(s => s.TableDefinitionParts).Count() == 1,
+      "floating" => SharesCache(1) && controls.Count == 1 && sheets.Any(s => s.DrawingsPart?.ChartParts.Any() == true),
+      "timeline" => pivots.Count == 0 && sheets.SelectMany(s=>s.TableDefinitionParts).Count()==2 && sheets.Any(s=>s.DrawingsPart?.ChartParts.Any()==true),
       "formula-copy" => SharesCache(2) && book.SlicerCacheParts.Count() == 0,
       "connections" or "empty" => SharesCache(2) && book.SlicerCacheParts.Count() == 2 && controls.Count == 2,
-      "totals" => SharesCache(1) && book.SlicerCacheParts.Count() == 0,
+      "totals" or "percent" => SharesCache(1) && book.SlicerCacheParts.Count() == 0,
       "styled" => SharesCache(1) && book.SlicerCacheParts.Count() == 1 && controls.Count == 1,
       "table" or "table-cleared" or "table-shifted" or "hidden" or "single-control" => pivots.Count == 0 &&
         book.SlicerCacheParts.Count() == (fixture == "single-control" ? 1 : 2) && controls.Count == 1 &&
