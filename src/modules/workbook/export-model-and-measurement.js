@@ -54,6 +54,7 @@ import {
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
   canvasFontSize,
+  clipRangeToVisibleRange,
   imageBoxToPixels,
   roundCssNumber,
   shapeTextLayerHtml,
@@ -62,9 +63,12 @@ import {
 } from "../editing/selection-and-cell-text.js";
 import {
   cellEffectiveCss,
+  sheetDisplayCell,
+  sheetStyleRangeCell,
 } from "../editing/structure-and-history.js";
 import {
   createPixelPositionCache,
+  forEachCellInRange,
   normalizeRichTextLineEndings,
   paintCanvasCells,
   rangePixelRect,
@@ -2031,11 +2035,23 @@ function uniqueExcelTableName(value, usedNames = new Set()) {
 
 function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
   const sheetId = getSheetId(sheet.name);
+  // HTML stores formatted blanks as ranges. Only visit their covered cells,
+  // and leave any values already created by Excel tables alone.
+  const bounds = { top: 1, left: 1, bottom: sheet.rowCount, right: sheet.colCount };
+  for (const range of sheet.styleRanges || []) {
+    const clipped = clipRangeToVisibleRange(range, bounds);
+    if (!clipped) continue;
+    forEachCellInRange(clipped, (row, col) => {
+      if (sheet.cells?.[cellKey(row, col)]) return;
+      const style = sheetStyleRangeCell(sheet, row, col);
+      if (style) applyExcelExportCellStyle(sheet, style, worksheet.getCell(row, col));
+    });
+  }
   Object.values(sheet.cells || {}).forEach((cell) => {
     if (!cell || !Number.isFinite(Number(cell.row)) || !Number.isFinite(Number(cell.col))) return;
     const target = worksheet.getCell(Number(cell.row), Number(cell.col));
     target.value = excelExportCellValue(sheet, sheetId, cell, options);
-    applyExcelExportCellStyle(sheet, cell, target);
+    applyExcelExportCellStyle(sheet, sheetDisplayCell(sheet, cell.row, cell.col, cell), target);
     applyExcelExportCellValidation(cell, target);
     applyExcelExportCellNote(cell, target);
   });
@@ -2172,11 +2188,13 @@ function excelBorderFromModel(borders = {}) {
 
 
 function excelBorderStyleFromModel(border = {}) {
+  // Weight ranks competing edges. Excel line thickness follows the rendered width.
+  const width = Number(border.width || border.weight);
   if (border.style === "double") return "double";
-  if (border.style === "dashed") return Number(border.weight || border.width) >= 2 ? "mediumDashed" : "dashed";
+  if (border.style === "dashed") return width >= 2 ? "mediumDashed" : "dashed";
   if (border.style === "dotted") return "dotted";
-  if (Number(border.weight || border.width) >= 3) return "thick";
-  if (Number(border.weight || border.width) >= 2) return "medium";
+  if (width >= 3) return "thick";
+  if (width >= 2) return "medium";
   return "thin";
 }
 
