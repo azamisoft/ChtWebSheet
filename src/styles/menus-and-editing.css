@@ -2019,6 +2019,15 @@ body.workbook-hide-sheet-tabs .sheet-footer-splitter {
   opacity: 0;
 }
 
+.sheet-cell .excel-cell-check {
+  width: 100%;
+  text-align: center;
+  color: #124e47;
+  line-height: 1;
+  font-size: 15px;
+  pointer-events: none;
+}
+
 .sheet-cell.has-validation-invalid::after {
   content: "";
   position: absolute;

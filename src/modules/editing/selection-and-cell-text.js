@@ -504,7 +504,7 @@ function cellNeedsDomOverlay(sheet, mergeMaps, row, col, cell, merge = null) {
   if (cell.hyperlink) return true;
   if (cellHasComment(cell) || cellHasNote(cell)) return true;
   if (cellShowsValidationDropdown(cell, sheet)) return true;
-  if (cell.sparkline) return true;
+  if (cell.sparkline || cell.excelFeature || cell.excelValue?.picture) return true;
   if (cellHasPhonetics(cell) && cell.showPhonetic) return true;
   return false;
 }
@@ -1737,6 +1737,16 @@ function cellInnerHtml(cell, display, overflowWidth = null, sheet = activeSheet(
   const text = display == null ? "" : String(display);
   const indicators = cellAnnotationMarkersHtml(cell);
   const filterButton = cellAutoFilterButtonHtml(cell);
+  const rich=cell.excelValue;
+  if(rich?.picture && rich.raw===cell.raw && !cell.formula){
+    const media=state.model?.excelOriginal?.media?.find(m=>m.path===rich.picture);
+    if(media && /^image\/(png|jpe?g|bmp|gif|webp)$/i.test(media.mime))
+      return indicators+filterButton+'<img class="excel-cell-picture" alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none" src="data:'+media.mime+';base64,'+escapeAttr(media.bytes)+'">';
+  }
+  if (cell.excelCheckbox && typeof cell.raw === "boolean") {
+    return indicators + filterButton + '<span class="excel-cell-check" role="checkbox" aria-readonly="true" aria-checked="' +
+      cell.raw + '">' + (cell.raw ? "☑" : "☐") + '</span>';
+  }
   if (cellShowsValidationDropdown(cell, sheet)) {
     return `${indicators}${filterButton}<span class="cell-content" ${cellContentStyle(overflowWidth)}>${escapeHtml(text)}</span>${cellValidationDropdownButtonHtml(cell)}`;
   }

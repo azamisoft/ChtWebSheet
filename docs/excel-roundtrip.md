@@ -10,6 +10,24 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Preserving original worksheet objects
+
+The thirteen synthetic workbooks under `scripts/tests/fixtures/office/` reproduce the audit of commit `42b2abf`. Twelve were written with XlsxWriter. The GETPIVOTDATA case adds a worksheet formula to a generated PivotTable. The button fixture stores only a macro name. There is no VBA project. The regression changes Sales!H2, inspects the saved package, reopens it in CWS and saves again.
+
+| Sample | Required behavior |
+| --- | --- |
+| hidden, filter | For 1, 2, 3 and 4 with the second value hidden, SUM stays 10. SUBTOTAL(109) and AGGREGATE(9,5) return 8. SUBTOTAL(9) returns 10 for manual hiding and 8 for filtering. Check cached values, dependent cells, clearing the filter and undo. |
+| inline | Resolve value metadata, the rich value, its structure, the image relationship and the PNG. The cell shows the picture. Excel stores an error placeholder together with the value metadata. Replacing the cell removes the binding. |
+| empty, populated | Preserve text, author and the original note object at B3 whether the cell has a value or not. |
+| btn, check | Retain the VML form button and its macro name. Keep the checkbox style extension and original boolean value separate from ordinary cell styles. CWS displays the checkbox as a read-only indicator. The browser never runs the imported form button. |
+| spark, prop | Retain the sparkline group and range, and the original custom document properties. |
+| table, visibility | Keep structured calculations, sheet visibility, calculation mode and local names. |
+| getpivot, threed | Preserve unsupported formulas and warn before omitting their unverified caches. These are guard tests, with no claim of formula evaluation. |
+
+The suite also combines controls with notes, cell pictures with dynamic arrays, and a local PivotTable with an external cache. A separate binary metadata test checks printer settings on two different worksheets, including the actual relationship targets and byte content. External sources remain opaque and are never fetched by these tests. CWS retains supported connection definitions and warns about the unavailable refresh. It does not implement the external provider. The cancellation case adds an unhandled XML part and a worksheet extension and verifies that declining the compatibility dialog prevents the download.
+
+Use a fresh fixture directory for each SDK run. Keep original files when the compatibility dialog flags unhandled parts. The package inventory covers identifiable parts and worksheet extensions. It cannot infer every semantic change within a rebuilt XML element.
+
 ## Where to look
 
 | Behavior | Workbook module | Regression checks |
@@ -88,7 +106,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks twenty-seven exported fixtures in read-only mode. These cover structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks forty-three exported fixtures in read-only mode. These cover structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 

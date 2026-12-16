@@ -825,6 +825,11 @@ WebSheetFormulaPlugin.implementedFunctions = {
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
     ],
   },
+  SUBTOTAL: {
+    method: "subtotal",
+    parameters: [WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
+  },
   AGGREGATE: {
     method: "aggregate",
     parameters: [WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_ANY],

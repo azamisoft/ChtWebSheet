@@ -274,6 +274,7 @@ export function adoptLocalPivots(model) {
   }
   saved.groups = [];
   for (const [cache, members] of caches) {
+    if(cache.key==null) continue;
     const records = targetPart(parts, cache, "pivotCacheRecords");
     if (!records) continue;
     const root = xml(cache.source);

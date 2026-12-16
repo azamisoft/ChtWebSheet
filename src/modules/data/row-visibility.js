@@ -1,10 +1,14 @@
 // The grid and Excel both consume one effective hidden flag. Keep the
 // individual causes on the row so a filter cannot undo a manual hide.
+let version = 0;
+export const visibilityVersion = () => version;
 export function manualHidden(row) {
   return row.manualHidden ?? (!!row.hidden && !row.outlineHidden && !row.filterHidden);
 }
-function refresh(row) {
-  row.hidden = !!(row.manualHidden || row.outlineHidden || row.filterHidden);
+function refresh(row, changedFilter = false) {
+  const hidden = !!(row.manualHidden || row.outlineHidden || row.filterHidden);
+  if (hidden !== !!row.hidden || changedFilter) version++;
+  row.hidden = hidden;
 }
 export function setManualHidden(row, hidden) {
   row.manualHidden = !!hidden;
@@ -14,8 +18,9 @@ export function setFilterHidden(row, hidden) {
   if (!row) return;
   if (!row.hidden && !hidden && !row.filterHidden) return;
   row.manualHidden = manualHidden(row);
+  const changed = !!row.filterHidden !== !!hidden;
   row.filterHidden = !!hidden;
-  refresh(row);
+  refresh(row, changed);
 }
 export function setOutlineHidden(row, hidden) {
   row.manualHidden = manualHidden(row);

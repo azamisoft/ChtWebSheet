@@ -1,3 +1,5 @@
+import { syncVisibility } from "../formula/visibility-aggregates.js";
+import { sparklineForDisplay } from "../workbook/excel-cell-objects.js";
 import { renderPivotPanel } from "../ui/pivot-panel.js";
 import { arrayCell } from "../formula/excel-arrays.js";
 import { conditionalPainter } from "../workbook/excel-conditions.js";
@@ -1470,7 +1472,9 @@ function ensureCellModel(sheet, row, col) {
 
 
 
+
 function renderSheet(scrollOverride = null, options = {}) {
+  syncVisibility(state, buildFormulaEngine);
   renderPivotPanel();
   if (!state.model) {
     removeLineConnectionPreviewOverlay();
@@ -2971,7 +2975,7 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
     }
 
     if (cell.sparkline) {
-      paintCanvasSparkline(context, cell.sparkline, rect);
+      paintCanvasSparkline(context, sparklineForDisplay(state.model, sheet, cell.sparkline), rect);
     }
 
     if (cell.quickAnalysisIcon) {
@@ -2979,7 +2983,7 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
     }
   }
 
-  if (phase === "base" || cell.hideConditionalValue) return;
+  if (phase === "base" || cell.hideConditionalValue || (cell.excelValue?.picture && cell.raw===cell.excelValue.raw) || (cell.excelCheckbox && typeof cell.raw === "boolean")) return;
   if (editedCellKey && editedCellKey === key) return;
   if (cellHasCanvasTextCandidate(cell) || arrayCell(sheet,row,col) || (sourceCell && getCellFormula(sheetId, row, col))) {
     paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect);

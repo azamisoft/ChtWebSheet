@@ -2704,6 +2704,7 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   // formula is still available, including edits that create or remove an anchor.
   const nextFormula = isFormula ? content : null;
   if ((cell.formula || null) !== nextFormula) invalidateFormulaSpillAnchorCache(sheet);
+  delete cell.excelValue;
   cell.raw = content;
   cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;

@@ -2761,7 +2761,10 @@ function clearCellModelForHome(sheet, key, mode) {
     delete cell.phoneticProperties;
     delete cell.showPhonetic;
     delete cell.sparkline;
+    delete cell.excelValue;
   } else if (mode === "formats") {
+    delete cell.excelFeature;
+    delete cell.excelCheckbox;
     cell.css = {};
     cell.hasFill = false;
     cell.hasFontColor = false;
@@ -2771,6 +2774,7 @@ function clearCellModelForHome(sheet, key, mode) {
   } else if (mode === "comments") {
     cell.comment = null;
     cell.note = null;
+    delete cell.excelNote;
     cell.noteVisible = false;
   } else if (mode === "hyperlinks") {
     cell.hyperlink = null;

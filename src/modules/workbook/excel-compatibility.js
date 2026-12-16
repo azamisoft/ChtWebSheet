@@ -1,3 +1,4 @@
+import {readOriginals,restoreAndCheck} from "./excel-original-parts.js";
 import {prepareChartNames,readPivotCharts} from "./excel-pivot-charts.js";
 import {overlappingHiddenRows,readHiddenRows,writeHiddenRows} from "./excel-row-visibility.js";
 import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-pivot-layout.js";
@@ -60,7 +61,12 @@ function printSource(sheet, root) {
   for (const tag of ["pageSetup", "pageMargins", "printOptions", "headerFooter"]) {
     const node = child(root, tag);
     if (!node) continue;
-    // Printer device drivers are not portable. Never keep an orphaned relationship.
+    // Match the original device settings by relationship, then allocate a
+    // fresh ID on the output worksheet even if the sheet order has changed.
+    if (tag === "pageSetup") {
+      const id = node.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+      if (id) result.printerId = id;
+    }
     node.removeAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
     result[tag] = serialize(node);
   }
@@ -140,6 +146,7 @@ export async function captureExcelParts(buffer, model, theme) {
   model.excelWarnings = unsupported
     .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
     .map(([key]) => key);
+  await readOriginals(zip,model,styleXml,pivotOwners);
   await capturePivots(zip, model, bookXml, pivotOwners);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
   for (const { name, root } of pivotOwners) {readPivotLayouts(root, sheets.get(name), model);readPivotCharts(sheets.get(name))}
@@ -290,7 +297,8 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await writeNewPivots(zip, model, newPivots, types);
   await writeTableSlicers(zip,model,types,report);
   await markDynamicArrays(zip,model,types);
-  if (orderFontProperties(styles) || styleIds.size) zip.file("xl/styles.xml", serialize(styles));
+  const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
+  if (orderFontProperties(styles) || styleIds.size || changedStyles) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
 }
 
@@ -335,6 +343,7 @@ export function excelReport() {
   };
   function check(model, type) {
     if (type.value === "xls") record("legacy");
+    if (type.value === "xls") for(const path of model.excelOriginal?.inventory||[]) record("loss",path);
     if (model.ooxmlPackage?.hasVbaProject && type.value !== "xlsm") record("macro");
     for (const key of model.excelWarnings || []) record(key);
     for (const sheet of model.sheets) {
@@ -346,6 +355,7 @@ export function excelReport() {
     const language = document.documentElement.lang;
     const pick = (ja, en, zh) => (language === "en" ? en : language === "zh-CN" ? zh : ja);
     const messages = {
+      loss: pick("保存できない Excel オブジェクト", "Excel objects that could not be preserved", "未能保留的 Excel 对象"),
       legacy: pick(
         "旧形式 XLS は HTML 形式で高度な機能を保持できません",
         "Legacy XLS is HTML and loses advanced features",

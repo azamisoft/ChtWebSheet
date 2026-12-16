@@ -1,3 +1,5 @@
+import { syncVisibility } from "../formula/visibility-aggregates.js";
+import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
 import { excelReport } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2684,6 +2686,7 @@ function fileNameWithExtension(name, extension) {
 
 
 async function workbookBlobForSaveType(type, options = {}) {
+  syncVisibility(state, buildFormulaEngine);
   if (state.model) saveActiveWindowViewState();
   if (type.value === "html") {
     const standaloneModel = await modelForStandaloneSave(state.model, {

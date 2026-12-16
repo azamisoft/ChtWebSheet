@@ -1,3 +1,4 @@
+import {referenceAggregate} from "./visibility-aggregates.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
@@ -390,15 +391,12 @@ function createWebSheetFormulaPluginClass() {
     );
   }
 
-  aggregate(ast, state) {
-    if ((ast.args || []).length < 3) return webSheetFormulaError(ErrorType.NA);
-    const evaluatedArgs = ast.args.map((arg) => this.evaluateAst(arg, state));
-    const scalarValue = (value) => value instanceof SimpleRangeValue ? value.valuesFromTopLeftCorner()[0] : value;
-    const functionNum = webSheetFormulaNumber(scalarValue(evaluatedArgs[0]));
-    if (functionNum instanceof CellError) return functionNum;
-    const options = webSheetFormulaNumber(scalarValue(evaluatedArgs[1]));
-    if (options instanceof CellError) return options;
-    return webSheetFormulaAggregate(functionNum, options, evaluatedArgs.slice(2));
+  subtotal(ast, context) {
+    return referenceAggregate(this, ast, context, state.model, true, webSheetFormulaAggregate, webSheetFormulaRawValue);
+  }
+
+  aggregate(ast, context) {
+    return referenceAggregate(this, ast, context, state.model, false, webSheetFormulaAggregate, webSheetFormulaRawValue);
   }
 
   ifs(ast, state) {

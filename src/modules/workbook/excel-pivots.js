@@ -42,7 +42,7 @@ function sourceSignature(doc, model, resolve) {
   const source = child(doc, "cacheSource");
   const ref = child(source, "worksheetSource");
   if (source?.getAttribute("type") !== "worksheet" || !ref || relId(ref))
-    throw new Error("Non-local pivot source");
+    return null;
   const name = ref.getAttribute("name");
   let sheet = model.sheets.find((s) => s.name === ref.getAttribute("sheet"));
   let range = decodeRange((ref.getAttribute("ref") || "").replaceAll("$", ""));
@@ -52,7 +52,7 @@ function sourceSignature(doc, model, resolve) {
     );
     if (matches.length === 1) ({ sheet, range } = matches[0]);
   }
-  if (!sheet || !range) throw new Error("Missing pivot input");
+  if (!sheet || !range) return null;
   const { top, bottom, left, right } = range;
   const values = [];
   for (const c of Object.values(sheet.cells)) {
@@ -72,6 +72,16 @@ function binding(link, owner, paths) {
   return { id: link.getAttribute("Id"), target, type };
 }
 
+// External worksheet caches can carry a path link instead of a local
+// cache record. Keep this reference opaque and never fetch its target.
+function dependencies(part){
+  if(!part.links)return [];
+  return children(xml(part.links)).filter(link=>!(
+    part.key==null && part.path.includes("pivotCacheDefinition") &&
+    link.getAttribute("TargetMode")==="External" &&
+    link.getAttribute("Type")===officeRels+"/externalLinkPath"
+  ));
+}
 function checkParts(parts) {
   const names = new Set(parts.map((p) => p.path));
   if (names.size !== parts.length) throw new Error("Duplicate pivot part");
@@ -83,7 +93,7 @@ function checkParts(parts) {
       )
     )
       throw new Error("Invalid pivot part");
-    if (part.links) for (const link of children(xml(part.links))) binding(link, part.path, names);
+    for (const link of dependencies(part)) binding(link, part.path, names);
   }
   return names;
 }
@@ -114,6 +124,9 @@ export async function capturePivots(zip, model, bookXml, sheets) {
       const source = await zip.file(path).async("text");
       const links = await zip.file(relsPath(path))?.async("text");
       const key = path.includes("pivotCacheDefinition") ? sourceSignature(xml(source), model) : null;
+      // Opaque caches retain their native graph. They have no local
+      // precedent that CWS can evaluate and must never be adopted as editable.
+      if(path.includes("pivotCacheDefinition") && key==null)model.excelWarnings.push("pivot");
       parts.push({ path, mime, source, links, key });
     }
     const paths = checkParts(parts);
@@ -131,7 +144,7 @@ export async function capturePivots(zip, model, bookXml, sheets) {
     const byPath = new Map(parts.map((p) => [p.path, p]));
     for (const path of reached) {
       const p = byPath.get(path);
-      if (p.links) for (const l of children(xml(p.links))) reached.add(binding(l, path, paths).target);
+      for (const l of dependencies(p)) reached.add(binding(l, path, paths).target);
     }
     if (reached.size !== parts.length) throw new Error("Unbound pivot part");
     model.excelPivots = { owners, parts };
@@ -222,7 +235,7 @@ export async function restorePivots(zip, model, types, report, resolve) {
         }
         return changed ? { ...part, source: serialize(cache) } : part;
       }
-      if (!part.path.includes("pivotCacheDefinition")) return part;
+      if (!part.path.includes("pivotCacheDefinition") || part.key == null) return part;
       const source = xml(part.source);
       if (part.key === sourceSignature(source, model, resolve)) return part;
       // Never present cached numbers as refreshed after the source changed.

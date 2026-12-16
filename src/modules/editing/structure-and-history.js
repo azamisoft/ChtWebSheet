@@ -393,6 +393,7 @@ function pasteClipboardCellComments(sheet, row, col, sourceCell) {
   const target = ensureCellModel(sheet, row, col);
   target.comment = cloneJsonLikeValue(sourceCell?.comment);
   target.note = cloneJsonLikeValue(sourceCell?.note);
+  target.excelNote = cloneJsonLikeValue(sourceCell?.excelNote);
   target.noteVisible = Boolean(sourceCell?.noteVisible);
   storeCellModelForSheet(sheet, cellKey(row, col), target);
 }
@@ -2194,6 +2195,9 @@ function cloneCellModel(cell) {
     hyperlink: cloneJsonLikeValue(cell.hyperlink),
     comment: cloneJsonLikeValue(cell.comment),
     note: cloneJsonLikeValue(cell.note),
+    ...(cell.excelNote && { excelNote: cloneJsonLikeValue(cell.excelNote) }),
+    ...(cell.excelValue && { excelValue: cloneJsonLikeValue(cell.excelValue) }),
+    ...(cell.excelFeature && { excelFeature: cell.excelFeature, excelCheckbox: cell.excelCheckbox }),
     noteVisible: Boolean(cell.noteVisible),
     validation: cloneJsonLikeValue(cell.validation),
     sparkline: cloneJsonLikeValue(cell.sparkline),
@@ -2741,6 +2745,7 @@ function compactCellModelForStorage(cell) {
   if (cell.note) compact.note = cloneJsonLikeValue(cell.note);
   if (cell.noteVisible) compact.noteVisible = true;
   if (cell.validation) compact.validation = cloneJsonLikeValue(cell.validation);
+  for(const key of ["excelNote","excelValue","excelFeature","excelCheckbox"]) if(cell[key]) compact[key]=cloneJsonLikeValue(cell[key]);
   if (cell.sparkline) compact.sparkline = cloneJsonLikeValue(cell.sparkline);
   if (cell.quickAnalysisBar) compact.quickAnalysisBar = cloneJsonLikeValue(cell.quickAnalysisBar);
   if (cell.quickAnalysisIcon) compact.quickAnalysisIcon = cloneJsonLikeValue(cell.quickAnalysisIcon);

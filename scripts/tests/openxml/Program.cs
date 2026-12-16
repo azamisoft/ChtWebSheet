@@ -16,6 +16,8 @@ names = [.. names, "formula-copy", "connections", "totals", "styled", "table", "
 names = [.. names, "shifted", "renamed", "empty", "table-shifted", "single-control", "hidden"];
 names = [.. names, "timeline", "dynamic", "floating","percent"];
 names = [.. names, "timeline-again", "members", "members-again", "grouped", "calendar", "subtotal-field"];
+names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","btn","check","spark","prop","table","visibility","getpivot","threed" }.Select(n => "office-" + n)];
+names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -40,6 +42,17 @@ foreach (var path in paths)
         book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
         sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
     var linked = fixture switch {
+      "office-mixed" => pivots.Count==2 && book.PivotTableCacheDefinitionParts.Count()==2 && book.ConnectionsPart != null,
+      "office-combined" => sheets[0].VmlDrawingParts.Count()==1 && sheets[0].WorksheetCommentsPart != null,
+      "office-array-picture" or "office-inline" => Nodes(sheets[0], "c") > 0 && book.Parts.Any(p => p.OpenXmlPart.Uri.OriginalString.EndsWith("metadata.xml")),
+      "office-empty" or "office-populated" => sheets[0].WorksheetCommentsPart != null && sheets[0].VmlDrawingParts.Any(),
+      "office-btn" => sheets[0].VmlDrawingParts.Any(),
+      "office-check" => book.WorkbookStylesPart != null && Nodes(book.WorkbookStylesPart,"xfComplement")==1,
+      "office-spark" => Nodes(sheets[0], "sparkline")==1,
+      "office-prop" => doc.CustomFilePropertiesPart != null,
+      "office-getpivot" => SharesCache(1),
+      "office-table" => sheets[0].TableDefinitionParts.Count()==1,
+      "office-hidden" or "office-filter" or "office-visibility" or "office-threed" => pivots.Count==0,
       "dynamic" => SharesCache(1) && sheets.SelectMany(s => s.TableDefinitionParts).Count() == 1,
       "floating" => SharesCache(1) && controls.Count == 1 && HasButtons(),
       "timeline" or "timeline-again" => Timeline(2) && HasButtons(),
