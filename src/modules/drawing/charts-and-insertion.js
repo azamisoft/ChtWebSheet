@@ -1,4 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
+import { reportStamp } from "../workbook/pivot-layout.js";
 import {
   $formulaInput,
   $horizontalScrollbar,
@@ -1553,9 +1554,9 @@ function writePivotSummarySheet(sheet, summary, sheetIndex = state.activeSheetIn
 function writePivotSummaryAt(sheet, summary, startRow = 1, startCol = 1, sheetIndex = state.activeSheetIndex) {
   const headers = summary.headers;
   ensureSheetSize(sheet, startRow + summary.rows.length, startCol + headers.length - 1);
-  headers.forEach((header, index) => updateCellModel(sheet, startRow, startCol + index, header));
+  headers.forEach((header, index) => updateCellModel(sheet, startRow, startCol + index, header, {literal:true}));
   summary.rows.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => updateCellModel(sheet, startRow + rowIndex + 1, startCol + colIndex, value));
+    row.forEach((value, colIndex) => updateCellModel(sheet, startRow + rowIndex + 1, startCol + colIndex, value, {literal:true}));
   });
   const range = normalizeRange(
     { sheetIndex, row: startRow, col: startCol },
@@ -1566,6 +1567,7 @@ function writePivotSummaryAt(sheet, summary, startRow = 1, startCol = 1, sheetIn
   sheet.tables.push({
     id: uniqueWorksheetObjectId("pivot"),
     name: nextPivotTableName(sheet),
+    ...(summary.pivotSource ? { pivotSource: summary.pivotSource, pivotStamp: reportStamp(sheet, range) } : {}),
     range,
     showHeaderRow: true,
     showFilterButton: true,
@@ -1623,6 +1625,7 @@ function pivotSummaryFromRange(sheet, range) {
     .sort((left, right) => String(left.label).localeCompare(String(right.label), "ja"))
     .map((group) => [group.label, group.count, group.sum]);
   return {
+    pivotSource: { sheet: sheet.name, range: {top:range.top,left:range.left,bottom:range.bottom,right:range.right}, valueIndex: valueCol.index },
     headers: [labelHeader || "行ラベル", "データの個数", `合計 / ${valueCol.header || "値"}`],
     rows,
   };

@@ -1,3 +1,7 @@
+import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-pivot-layout.js";
+import { writeNewPivots } from "./excel-pivot-writer.js";
+import { capturePivots, restorePivots } from "./excel-pivots.js";
+import { markDynamicArrays } from "./excel-arrays.js";
 import { columnName } from "../ui/help-and-utilities.js";
 import { JSZip, state } from "../../app-core.js";
 import { add, child, children, serialize, signature, xml, descendants } from "./excel-xml.js";
@@ -91,6 +95,7 @@ export async function captureExcelParts(buffer, model, theme) {
   const styleXml = await zip.file("xl/styles.xml")?.async("text");
   const dxfs = styleXml ? children(child(xml(styleXml), "dxfs"), "dxf") : [];
   const sheets = new Map(model.sheets.map((s) => [s.name, s]));
+  const pivotOwners = [];
   const names = descendants(xml(bookXml), "definedName").filter(
     (node) =>
       node.hasAttribute("localSheetId") &&
@@ -105,6 +110,7 @@ export async function captureExcelParts(buffer, model, theme) {
       if (!text) throw new Error("Missing sheet");
       // Avoid building a second DOM for potentially millions of cells.
       const root = xml(text.replace(/<((?:[\w.-]+:)?sheetData)\b[^>]*>[\s\S]*?<\/\1\s*>/, ""));
+      pivotOwners.push({path, name, root});
       sheet.excelPrint = printSource(sheet, root);
       const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
       if (local.length) {
@@ -123,7 +129,6 @@ export async function captureExcelParts(buffer, model, theme) {
   }
   const pathsInZip = Object.keys(zip.files);
   const unsupported = [
-    ["pivot", /^xl\/(pivotTables|pivotCache|slicers|slicerCaches|timelines)\//i],
     ["links", /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
     ["objects", /^xl\/(activeX|embeddings|ctrlProps|threadedComments|diagrams|webextensions)\//i],
     ["signature", /^_xmlsignatures\//i],
@@ -131,6 +136,9 @@ export async function captureExcelParts(buffer, model, theme) {
   model.excelWarnings = unsupported
     .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
     .map(([key]) => key);
+  await capturePivots(zip, model, bookXml, pivotOwners);
+  for (const { name, root } of pivotOwners) readPivotLayouts(root, sheets.get(name), model);
+  try { adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
 }
 
 function printNameSignature(sheet) {
@@ -222,13 +230,15 @@ function restorePrint(sheet, root) {
   }
 }
 
-export async function writeExcelParts(zip, model, report) {
+export async function writeExcelParts(zip, model, report, newPivots) {
   await restorePrintNames(zip, model);
   const types = xml(await zip.file("[Content_Types].xml").async("text"));
   const styles = xml(await zip.file("xl/styles.xml").async("text"));
+  const pivots = await restorePivots(zip, model, types, report);
   const styleIds = new Map();
   for (const [index, sheet] of model.sheets.entries()) {
     if (
+      !sheet.tables?.some(t => t.pivotSource) &&
       !sheet.excelPrint &&
       !sheet.excelConditions?.length &&
       !sheet.images?.length &&
@@ -240,16 +250,20 @@ export async function writeExcelParts(zip, model, report) {
     // Do not reserialize cell data, phonetic runs or ExcelJS's inline XML.
     const data = text.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
     const root = xml(data ? text.replace(data, "<sheetData/>") : text);
+    writePivotLayouts(root, sheet, newPivots);
     restorePrint(sheet, root);
     restoreConditions(sheet, root, styles, styleIds);
     await writeDrawings(zip, sheet, path, root, types, index, (key, object) =>
       report?.(key, sheet.name + " / " + object),
+      pivots,
     );
     let result = serialize(root);
     if (data) result = result.replace(/<sheetData\s*\/>/, () => data);
     if (data && !result.includes(data)) throw new Error("Failed to restore sheet data");
     zip.file(path, result);
   }
+  await writeNewPivots(zip, model, newPivots, types);
+  await markDynamicArrays(zip,model,types);
   if (styleIds.size) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
 }
@@ -315,6 +329,11 @@ export function excelReport() {
         "マクロは XLSM で保存してください",
         "Use XLSM to keep VBA macros",
         "请保存为 XLSM 以保留宏",
+      ),
+      pivotRefresh: pick(
+        "元データが変更されています。Excel でピボットテーブルを更新してください",
+        "Source data changed. Refresh the PivotTable in Excel",
+        "源数据已更改，请在 Excel 中刷新数据透视表",
       ),
       pivot: pick(
         "ピボット・スライサーの更新機能",

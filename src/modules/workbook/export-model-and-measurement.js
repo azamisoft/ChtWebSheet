@@ -1,3 +1,7 @@
+import { nativePivotPlan } from "./excel-pivot-writer.js";
+import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
+import { spillFor } from "../formula/excel-arrays.js";
+import { excelFunctionNames } from "../formula/excel-functions.js";
 import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
 import { nativeObject } from "./excel-drawings.js";
 import { patchExcelPhonetics } from "./excel-phonetics.js";
@@ -165,7 +169,7 @@ import {
 } from "./vba-and-printing.js";
 
 
-async function postProcessExcelWorkbookBuffer(buffer, model, type, report) {
+async function postProcessExcelWorkbookBuffer(buffer, model, type, report, pivots) {
   await loadJsZipModule();
   const zip = await JSZip.loadAsync(buffer);
   await patchExcelWorkbookDefinedNames(zip, model);
@@ -185,7 +189,7 @@ async function postProcessExcelWorkbookBuffer(buffer, model, type, report) {
   await patchExcelTableDefinitions(zip, model, autoFilterExportContext);
   await finalizeExcelAutoFilterExportContext(zip, autoFilterExportContext);
   await patchExcelPhonetics(zip, model);
-  await writeExcelParts(zip,model,report);
+  await writeExcelParts(zip,model,report,pivots);
   return zip.generateAsync({ type: "arraybuffer" });
 }
 
@@ -1902,11 +1906,20 @@ function sanitizeWorksheetName(name) {
 
 
 function exportSheetDimensionsToExcel(sheet, worksheet) {
+  // Keep unrounded Excel dimensions on the row/column itself so insertion,
+  // deletion, zoom and HTML persistence cannot move them to another index.
+  const scale = sheet.displayScale || 1;
+  const original = sheet.excelDefaultSizes;
+  const unchanged = (px,base) => Math.abs(px/scale - base) < 1e-6;
+  if (original?.width > 0 && unchanged(sheet.defaultColumnWidth, original.widthPixels)) worksheet.properties.defaultColWidth = original.width;
+  if (original?.height > 0 && unchanged(sheet.defaultRowHeight, original.heightPixels)) worksheet.properties.defaultRowHeight = original.height;
   const columnCount = Math.max(1, Number(sheet.colCount) || sheet.columns?.length || 1);
   for (let col = 1; col <= columnCount; col += 1) {
     const column = sheet.columns?.[col - 1] || {};
     const target = worksheet.getColumn(col);
-    target.width = pixelsToExcelColumnWidth(column.width || sheet.defaultColumnWidth || columnWidthToPixels(8.43));
+    const px = column.width || sheet.defaultColumnWidth || columnWidthToPixels(8.43);
+    target.width = column.excelWidth > 0 && unchanged(px,column.excelWidthPixels)
+      ? column.excelWidth : pixelsToExcelColumnWidth(px / scale, sheet.widthMetrics?.maxDigitWidth);
     target.hidden = column.hidden === true;
     if (Number.isFinite(Number(column.outlineLevel)) && Number(column.outlineLevel) > 0) {
       target.outlineLevel = Math.max(0, Math.min(7, Math.round(Number(column.outlineLevel))));
@@ -1916,7 +1929,9 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
   for (let row = 1; row <= rowCount; row += 1) {
     const rowModel = sheet.rows?.[row - 1] || {};
     const target = worksheet.getRow(row);
-    target.height = pixelsToExcelRowHeight(rowModel.height || sheet.defaultRowHeight || rowHeightToPixels(15));
+    const px = rowModel.height || sheet.defaultRowHeight || rowHeightToPixels(15);
+    target.height = rowModel.excelHeight > 0 && unchanged(px,rowModel.excelHeightPixels)
+      ? rowModel.excelHeight : pixelsToExcelRowHeight(px / scale);
     target.hidden = rowModel.hidden === true;
     if (Number.isFinite(Number(rowModel.outlineLevel)) && Number(rowModel.outlineLevel) > 0) {
       target.outlineLevel = Math.max(0, Math.min(7, Math.round(Number(rowModel.outlineLevel))));
@@ -1929,6 +1944,12 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
 function exportSheetTablesToExcel(sheet, worksheet, tableNames = new Set(), options = {}) {
   (sheet.tables || []).forEach((table, index) => {
     if (!table?.range) return;
+    if (table.pivotNative && !table.pivotLayout && options.model?.excelPivots) return;
+    if (table.pivotSource && options.pivots) {
+      const plan = nativePivotPlan(options.model, sheet, table);
+      if (plan) { options.pivots.push(plan); return; }
+      options.report?.("pivot",sheet.name);
+    }
     const range = table.range;
     const columnCount = Math.max(1, range.right - range.left + 1);
     const headerRow = table.showHeaderRow !== false;
@@ -1968,7 +1989,7 @@ function excelTableCellValue(sheet, row, col, options = {}) {
   const cell = sheet.cells?.[cellKey(row, col)];
   if (!cell) return null;
   const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
-  if (formula) return { formula: formula.replace(/^=/, ""), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
+  if (formula) return { formula: excelFunctionNames(formula.replace(/^=/, ""), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
   if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
   return cell.display || "";
@@ -2058,6 +2079,20 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
     applyExcelExportCellValidation(cell, target);
     applyExcelExportCellNote(cell, target);
   });
+  for (const cell of Object.values(sheet.cells || {})) {
+    if (!cell?.formula) continue;
+    const data = spillFor(sheet, cell.row, cell.col, cell.formula);
+    if (!data) continue;
+    const anchor = worksheet.getCell(cell.row,cell.col);
+    const end = columnName(cell.col+data[0].length-1)+(cell.row+data.length-1);
+    anchor.value = {...anchor.value, shareType:"array", ref:anchor.address+":"+end};
+    data.forEach((row,dy)=>row.forEach((value,dx)=>{
+      if (!dx && !dy) return;
+      const target = worksheet.getCell(cell.row+dy,cell.col+dx);
+      if (target.value != null) throw new Error("Array overlaps " + target.address);
+      target.value = excelExportScalarValue(value,cell,options);
+    }));
+  }
 }
 
 
@@ -2066,7 +2101,7 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
   if (formula) {
     return {
-      formula: formula.replace(/^=/, ""),
+      formula: excelFunctionNames(formula.replace(/^=/, ""), true),
       result: excelExportScalarValue(liveFormulaResult(sheet,sheetId,cell,options), cell, options),
     };
   }
@@ -2116,13 +2151,21 @@ function excelExportRichTextValue(cell) {
 function applyExcelExportCellStyle(sheet, cell, target) {
   const css = cellEffectiveCss(sheet, cell);
   const font = excelFontFromCss(css);
-  const alignment = excelAlignmentFromCss(css);
+  if (font && cell.excelFontName && css.fontFamily === fontFamilyForExcel(cell.excelFontName)) font.name = cell.excelFontName;
+  const alignment = excelAlignmentFromCss(css) || {};
+  const original = cell.excelTextAlignment;
+  if (original) {
+    if (original.horizontal === css.textAlign) alignment.horizontal = original.horizontal;
+    if (original.indent && original.horizontal === css.textAlign) alignment.indent = original.indent;
+    if (original.shrinkToFit && !alignment.wrapText) alignment.shrinkToFit = true;
+    if (original.readingOrder) alignment.readingOrder = original.readingOrder;
+  }
   const fill = excelFillFromCss(css, cell);
   const border = excelBorderFromModel(cell.borders);
   const protection = excelProtectionFromModel(cell.protection);
   if (cell.numFmt) target.numFmt = cell.numFmt;
   if (font) target.font = font;
-  if (alignment) target.alignment = alignment;
+  if (Object.keys(alignment).length) target.alignment = alignment;
   if (fill) target.fill = fill;
   if (border) target.border = border;
   if (protection) target.protection = protection;
@@ -2793,8 +2836,9 @@ function legacyExcelCellStyle(sheet, cell, rowHeight, renderScale = 1) {
 
 
 
-function pixelsToExcelColumnWidth(pixels) {
-  const value = (Number(pixels) - 5) / 7;
+function pixelsToExcelColumnWidth(pixels, maxDigitWidth = 7) {
+  const digit = Number(maxDigitWidth) || 7;
+  const value = pixels < digit + 5 ? Number(pixels) / (digit + 5) : (Number(pixels) - 5) / digit;
   return Math.max(0.1, Math.round((Number.isFinite(value) ? value : 8.43) * 100) / 100);
 }
 

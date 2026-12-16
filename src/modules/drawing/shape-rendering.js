@@ -1,4 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
+import {openPivotSlicer} from "../ui/pivot-panel.js";
 import {
   $formulaInput,
   CUSTOM_SHAPE_TYPE,
@@ -443,6 +444,7 @@ function insertOfficeAddinObject(addinId) {
 
 
 function insertSlicerObject() {
+  if (openPivotSlicer()) return;
   insertPresetTextObject("スライサー", {
     type: "rect",
     text: "スライサー\n(すべて)\n項目 1\n項目 2",

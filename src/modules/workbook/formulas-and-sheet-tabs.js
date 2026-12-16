@@ -1,3 +1,5 @@
+import { clearSheetArrays, syncArrayDependents } from "../formula/excel-arrays.js";
+import { excelFunctionNames } from "../formula/excel-functions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -858,6 +860,7 @@ function applyFormulaEngineIntrinsicNames(hf) {
 
 
 function buildFormulaEngine(model) {
+  model?.sheets?.forEach(clearSheetArrays);
   const definedNameAliases = formulaEngineDefinedNameAliases(model);
   const sourceSheets = denseFormulaSheetsForWorkbook(model, { definedNameAliases });
 
@@ -866,6 +869,7 @@ function buildFormulaEngine(model) {
     const hf = HyperFormula.buildFromSheets(sourceSheets, hyperFormulaBuildConfig());
     applyFormulaEngineIntrinsicNames(hf);
     applyDefinedNamesToFormulaEngine(hf, model, definedNameAliases);
+    syncArrayDependents(hf, model);
     return hf;
   } catch (error) {
     if (isFormulaEngineArrayResizeError(error)) {
@@ -1766,7 +1770,8 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   if (typeof formula !== "string" || !formula.startsWith("=")) return formula;
   const model = options.model || state.model;
   const sheetIndex = options.sheetIndex ?? state.activeSheetIndex;
-  const structured = translateStructuredReferencesForFormulaEngine(formula, model, sheetIndex, { row: options.row, col: options.col });
+  const normalized = excelFunctionNames(formula);
+  const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const definedNames = translateDefinedNamesForFormulaEngine(structured, options.definedNameAliases || formulaEngineDefinedNameAliases(model), sheetIndex);
   return rewriteStaticCellInfoFormulaReferencesForFormulaEngine(definedNames, { row: options.row, col: options.col, model });
 }

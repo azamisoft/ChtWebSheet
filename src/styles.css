@@ -1,4 +1,5 @@
 @import "./styles/foundation-and-ribbon.css";
+@import "./styles/pivot-panel.css";
 @import "./styles/drawing-and-object-panels.css";
 @import "./styles/menus-and-editing.css";
 @import "./styles/cell-tools-and-dialogs.css";

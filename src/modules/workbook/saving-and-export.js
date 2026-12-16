@@ -2699,8 +2699,9 @@ async function workbookBlobForSaveType(type, options = {}) {
   }
   const model = state.model;
   refreshWorkbookChartsFromSources();
-  const workbook = await buildExcelWorkbookFromModel(model, report.record);
-  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type,report.record);
+  const pivots = [];
+  const workbook = await buildExcelWorkbookFromModel(model, report.record, pivots);
+  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type, report.record, pivots);
   if (model !== state.model || !report.check(model,type)) return null;
   return new Blob([buffer], { type: type.mime });
 }
@@ -3193,11 +3194,11 @@ function removeQueryCachedDataBeforeSave(sheet, query) {
 
 
 
-async function buildExcelWorkbookFromModel(model,report) {
+async function buildExcelWorkbookFromModel(model, report, pivots = []) {
   await loadExcelJsModule();
   const workbook = new ExcelJS.Workbook();
   exportWorkbookMetadataToExcel(model, workbook);
-  const exportOptions = { date1904: workbookUses1904DateSystem(model), report };
+  const exportOptions = { date1904: workbookUses1904DateSystem(model), report, pivots, model };
   const tableNames = new Set();
   for (const [index, sheet] of (model?.sheets || []).entries()) {
     const view = excelWorksheetView(sheet, index);

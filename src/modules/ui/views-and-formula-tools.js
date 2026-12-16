@@ -1,4 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
+import { setPointerCaptureSafely } from "../editing/autofill.js";
 import {
   $,
   $formulaBar,
@@ -3147,7 +3148,7 @@ function startSplitPaneDrag(event) {
     startPane: cloneJsonLikeValue(sheet.splitPane || null),
   };
   document.body.classList.add("is-dragging-split-pane");
-  guide.setPointerCapture?.(event.pointerId);
+  setPointerCaptureSafely(guide, event.pointerId);
   event.preventDefault();
   event.stopPropagation();
 }

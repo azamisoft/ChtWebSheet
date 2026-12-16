@@ -14,6 +14,8 @@ import {
 import {
   warmWorkbookIoModules,
   webSheetFormulaError,
+  webSheetFormulaApplyLambda,
+  webSheetFormulaLambdaSpec,
 } from "./modules/formula/calculations.js";
 import {
   formulaTemplateReference,
@@ -47,6 +49,8 @@ import * as XLSXModule from "@e965/xlsx";
 import ExcelJSModule from "exceljs";
 
 
+import { registerExcelFunctions } from "./modules/formula/excel-functions.js";
+import { regexReady } from "./modules/formula/excel-regex.js";
 import { ArraySize, CellError, ErrorType, FunctionArgumentType, FunctionPlugin, HyperFormula, SimpleRangeValue } from "hyperformula";
 
 
@@ -735,6 +739,14 @@ const WEBSHEET_FORMULA_SCALAR = { argumentType: FunctionArgumentType.SCALAR };
 
 
 WebSheetFormulaPlugin.implementedFunctions = {
+  ...registerExcelFunctions(WebSheetFormulaPlugin, {
+    webSheetFormulaApplyLambda, webSheetFormulaLambdaSpec,
+    string: WEBSHEET_FORMULA_STRING, integer: WEBSHEET_FORMULA_INTEGER, any: WEBSHEET_FORMULA_ANY,
+    number: WEBSHEET_FORMULA_NUMBER, bool: WEBSHEET_FORMULA_BOOLEAN, rangeType: WEBSHEET_FORMULA_RANGE,
+    valueError: () => webSheetFormulaError(ErrorType.VALUE), referenceError: () => webSheetFormulaError(ErrorType.REF),
+    notFound: () => webSheetFormulaError(ErrorType.NA), model: () => state.model,
+    range: data => SimpleRangeValue.onlyValues(data), spillError: () => webSheetFormulaError(ErrorType.SPILL),
+  }),
   TEXTJOIN: {
     method: "textjoin",
     parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],
@@ -5546,6 +5558,17 @@ const FORMULA_ENGINE_ARGUMENT_OVERRIDES = {
   YEARFRAC: ["start_date", "end_date", "basis"],
   TEXT: ["value", "format_text"],
   TEXTJOIN: ["delimiter", "ignore_empty", "text1"],
+  ASC: ["text"], DBCS: ["text"], JIS: ["text"], PHONETIC: ["reference"], LENB: ["text"],
+  LEFTB: ["text", "num_bytes"], RIGHTB: ["text", "num_bytes"], MIDB: ["text", "start_num", "num_bytes"],
+  FINDB: ["find_text", "within_text", "start_num"], SEARCHB: ["find_text", "within_text", "start_num"],
+  REPLACEB: ["old_text", "start_num", "num_bytes", "new_text"],
+  REGEXTEST: ["text", "pattern", "case_sensitivity"],
+  REGEXEXTRACT: ["text", "pattern", "return_mode", "case_sensitivity"],
+  REGEXREPLACE: ["text", "pattern", "replacement", "occurrence", "case_sensitivity"],
+  RANDARRAY: ["rows", "columns", "min", "max", "whole_number"],
+  TRIMRANGE: ["range", "trim_rows", "trim_cols"],
+  GROUPBY: ["row_fields", "values", "function", "field_headers", "total_depth", "sort_order", "filter_array", "field_relationship"],
+  PIVOTBY: ["row_fields", "col_fields", "values", "function", "field_headers", "row_total_depth", "row_sort_order", "col_total_depth", "col_sort_order", "filter_array", "relative_to"],
   TEXTSPLIT: ["text", "col_delimiter", "row_delimiter", "ignore_empty", "match_mode", "pad_with"],
   TEXTBEFORE: ["text", "delimiter", "instance_num", "match_mode", "match_end", "if_not_found"],
   TEXTAFTER: ["text", "delimiter", "instance_num", "match_mode", "match_end", "if_not_found"],
@@ -7006,7 +7029,7 @@ const SAVE_AS_LOCATIONS = [
 
 
 initializeLocale(document);
-init();
+void regexReady.then(() => init());
 
 export {
   $,

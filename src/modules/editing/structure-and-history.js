@@ -2193,6 +2193,8 @@ function cloneCellModel(cell) {
     quickAnalysisIcon: cloneJsonLikeValue(cell.quickAnalysisIcon),
     quickAnalysisStyle: cloneJsonLikeValue(cell.quickAnalysisStyle),
     dataTableFormula: cell.dataTableFormula || "",
+    ...(cell.excelFontName ? { excelFontName: cell.excelFontName } : {}),
+    ...(cell.excelTextAlignment ? { excelTextAlignment: cloneJsonLikeValue(cell.excelTextAlignment) } : {}),
     richText: cloneJsonLikeValue(cell.richText),
     phonetics: cloneJsonLikeValue(cell.phonetics),
     phoneticProperties: cloneJsonLikeValue(cell.phoneticProperties),
@@ -2279,6 +2281,7 @@ function cloneInkStrokes(strokes) {
 function cloneTables(tables) {
   return (tables || []).map((table) => ({
     ...table,
+    ...(table.pivotSource ? { pivotSource: cloneJsonLikeValue(table.pivotSource), pivotLayout: cloneJsonLikeValue(table.pivotLayout) } : {}),
     range: table.range ? { ...table.range } : null,
     styleInfo: table.styleInfo ? { ...table.styleInfo } : table.styleInfo,
     columns: Array.isArray(table.columns) ? table.columns.map((column) => ({ ...column })) : table.columns,
@@ -2734,6 +2737,8 @@ function compactCellModelForStorage(cell) {
   if (cell.quickAnalysisIcon) compact.quickAnalysisIcon = cloneJsonLikeValue(cell.quickAnalysisIcon);
   if (cell.quickAnalysisStyle) compact.quickAnalysisStyle = cloneJsonLikeValue(cell.quickAnalysisStyle);
   if (cell.dataTableFormula) compact.dataTableFormula = String(cell.dataTableFormula);
+  if (cell.excelFontName) compact.excelFontName = cell.excelFontName;
+  if (cell.excelTextAlignment) compact.excelTextAlignment = cloneJsonLikeValue(cell.excelTextAlignment);
   if (cell.richText?.length) compact.richText = cloneJsonLikeValue(cell.richText);
   if (cell.phonetics?.length) compact.phonetics = cloneJsonLikeValue(cell.phonetics);
   if (cell.phonetics?.length && cell.phoneticProperties) compact.phoneticProperties = cloneJsonLikeValue(cell.phoneticProperties);

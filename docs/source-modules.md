@@ -21,6 +21,15 @@ Feature modules contain function declarations, imports and exports only. Shared 
 
 This is a source-organization change, not yet a complete elimination of shared application state. Future state isolation should be performed feature by feature with behavior tests.
 
+## Excel compatibility and tests
+
+- `src/modules/formula/excel-functions.js` registers the extra Excel functions and translates formula names. `excel-text.js` handles Japanese character widths and phonetic runs. `excel-regex.js` owns the embedded PCRE2 engine.
+- `src/modules/formula/excel-arrays.js` keeps calculated matrices and derived engine cells scoped to the active calculation. `src/modules/workbook/excel-arrays.js` handles Excel dynamic-array metadata.
+- `src/modules/workbook/excel-compatibility.js` coordinates import, export and loss warnings. `excel-pivots.js` retains local pivot and slicer parts. `excel-pivot-writer.js` generates native PivotTables for eligible summaries.
+- `src/modules/formula/group-arguments.js` reads the aggregation and optional arguments from the formula tree. `grouping.js` calculates groups, totals, percentages and sort order for formulas and pivot reports.
+- `src/modules/ui/pivot-panel.js` handles drag, click and slicer controls. `src/modules/workbook/pivot-layout.js` maintains field assignments and report matrices. `pivot-update.js` checks all linked destinations and applies the changes together. `excel-pivot-layout.js` restores editable layouts and separates changed reports from preserved native parts.
+- [Excel round-trip tests](excel-roundtrip.md) cover saved files, reopened workbooks, actual editor rendering and live formula results. Run `npm run test:excel-roundtrip` after changes.
+
 ## CWS Agent
 
 - `cws-agent/src/agent.js`: bundle entry.

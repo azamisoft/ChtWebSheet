@@ -1,3 +1,4 @@
+import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2675,13 +2676,17 @@ function rejectInvalidCellInput(row, col) {
 function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
+  beforeArrayEdit(sheet,row,col,content);
   try {
     state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(content, formulaEngineSheetIndex(sheet), { row, col })]]);
   } catch (error) {
     formulaEngineError = error;
     console.warn("Formula engine rejected cell content; keeping workbook text model in sync.", error);
+  } finally {
+    afterArrayEdit(sheet);
   }
   updateCellModel(sheet, row, col, content, options);
+  if (!formulaEngineError) syncArrayDependents(state.hf, state.model, { sheet, row, col });
   if (formulaEngineError) {
     const cell = sheet.cells[cellKey(row, col)];
     if (cell) cell.formulaEngineError = formulaEngineError.message || String(formulaEngineError);
@@ -2694,7 +2699,7 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   const key = cellKey(row, col);
   const cell = sheet.cells[key] || ensureCellModel(sheet, row, col);
   const previousText = cell.raw == null ? cellDisplayText(cell) : cell.raw;
-  const isFormula = typeof content === "string" && content.startsWith("=");
+  const isFormula = !options.literal && typeof content === "string" && content.startsWith("=");
   // The store sees this same object after mutation. Invalidate while the old
   // formula is still available, including edits that create or remove an anchor.
   const nextFormula = isFormula ? content : null;
@@ -3031,7 +3036,7 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     }
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
-  const formulaSpill = evaluateExcelArraySpillFormula(sheet, state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, cell.formula);
+  const formulaSpill = evaluateExcelArraySpillFormula(sheet, state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, cell.formula, {row, col});
   if (formulaSpill.supported) {
     const value = formulaSpill.data[0]?.[0] ?? "";
     return shouldHideZeroValueForSheet(sheet, cell, value) ? "" : displayValue(value, cell?.numFmt);
@@ -3153,9 +3158,9 @@ function formulaSpillAnchorEntries(sheet) {
 
 function evaluateExcelArraySpillFormulaCached(sheet, sheetIndex, anchor) {
   const cache = formulaSpillRenderCacheForSheet(sheet);
-  if (!cache) return evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula);
+  if (!cache) return evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula, anchor);
   if (cache.anchorSpills.has(anchor.key)) return cache.anchorSpills.get(anchor.key);
-  const spill = evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula);
+  const spill = evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula, anchor);
   cache.anchorSpills.set(anchor.key, spill);
   return spill;
 }
@@ -3167,6 +3172,9 @@ function excelCompatibleFormulaSpillValueAt(sheet, row, col) {
   const targetKey = cache ? cellKey(row, col) : "";
   if (cache?.targetSpills.has(targetKey)) return cache.targetSpills.get(targetKey);
   const sheetIndex = state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex;
+  const extended = arrayCell(sheet,row,col);
+  if (extended) return { supported: true, value: extended.data[row-extended.top][col-extended.left],
+    numFmt: sheet.cells[cellKey(extended.top,extended.left)]?.numFmt };
   const maxLookbackRows = 200;
   const maxLookbackCols = 100;
   const minAnchorRow = Math.max(1, row - maxLookbackRows);
@@ -3189,7 +3197,11 @@ function excelCompatibleFormulaSpillValueAt(sheet, row, col) {
 
 
 
-function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
+function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
+  if (anchor) {
+    const data = spillFor(sheet, anchor.row, anchor.col, formula);
+    if (data) return { supported: true, data };
+  }
   const expression = String(formula || "").trim().replace(/^=/, "").trim();
   const directRange = decodeFormulaRangeForSheet(expression, sheet, sheetIndex);
   if (directRange) {
@@ -3416,6 +3428,10 @@ function formulaRangeValueMatrix(range) {
 
 function formulaScalarValueForCell(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
+  if (!cell?.formula && cell?.raw == null) {
+    const spill = arrayCell(sheet,row,col);
+    if (spill) return spill.data[row-spill.top][col-spill.left];
+  }
   if (cell?.formula && state.hf && sheetId != null) {
     try {
       const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });

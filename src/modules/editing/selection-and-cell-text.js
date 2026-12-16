@@ -1,3 +1,4 @@
+import { arrayCell } from "../formula/excel-arrays.js";
 import { measuredLineRanges } from "../rendering/text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -497,6 +498,7 @@ function cellNeedsDomOverlay(sheet, mergeMaps, row, col, cell, merge = null) {
   if (hasValidationInvalidMark(state.activeSheetIndex, row, col)) return true;
   if (activeFormulaReferenceEntryForCell(row, col)) return true;
   if (formulaAuditClassForCell(sheet, row, col).length) return true;
+  if (arrayCell(sheet,row,col)) return true;
   if (!cell) return false;
   if (cellHasDomContent(cell)) return true;
   if (cell.hyperlink) return true;

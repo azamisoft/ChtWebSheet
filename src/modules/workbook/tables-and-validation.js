@@ -1,3 +1,4 @@
+import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -644,6 +645,7 @@ function worksheetToModel(
   const pageLayout = worksheetPageLayoutToModel(worksheet, { rowCount, colCount }, sheetViewDetails);
   const headerFooter = excelHeaderFooterToModel(worksheet.headerFooter, pageLayout);
 
+  const arrayRanges = [];
   const defaultColWidth = worksheet.properties?.defaultColWidth || 8.43;
   const defaultColumnWidthPixels = columnWidthToPixels(defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
   const columns = [];
@@ -658,6 +660,7 @@ function worksheetToModel(
     const width = columnWidthToPixels(column.width ?? defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
     columns.push({
       width,
+      ...(column.width > 0 ? { excelWidth: column.width, excelWidthPixels: width } : {}),
       hidden,
       outlineLevel,
       outlineHidden: Boolean((outlineDetail?.outlineHidden || hidden) && outlineLevel),
@@ -686,6 +689,7 @@ function worksheetToModel(
     const height = rowHeightToPixels(row.height ?? defaultRowHeight, displayScale);
     rows.push({
       height,
+      ...(row.height > 0 ? { excelHeight: row.height, excelHeightPixels: height } : {}),
       hidden,
       outlineLevel,
       outlineHidden: Boolean((outlineDetail?.outlineHidden || hidden) && outlineLevel),
@@ -696,6 +700,10 @@ function worksheetToModel(
     for (let colNumber = 1; colNumber <= colCount; colNumber += 1) {
       const cell = worksheet.getCell(rowNumber, colNumber);
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
+      if (dynamicCall.test(cellModel.formula) && cell.value?.shareType === "array") {
+        const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
+        if (bounds?.top === rowNumber && bounds.left === colNumber) arrayRanges.push(bounds);
+      }
       const reading = phoneticsByCell[cellKey(rowNumber, colNumber)];
       if (reading) {
         cellModel.phonetics = reading.phonetics;
@@ -732,8 +740,21 @@ function worksheetToModel(
   const sortState = importedAutoFilter?.sortState ? cloneJsonLikeValue(importedAutoFilter.sortState) : null;
   const protection = worksheetProtectionToModel(worksheet);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:sheet-model:start`);
+  // Dynamic arrays store cached follower values as normal cells in OOXML.
+  // Retain each cell's style, notes and validation without treating the old
+  // result as user input that would block recalculation.
+  if (arrayRanges.length) {
+    for (const entry of Object.values(cells)) {
+      if (entry.formula || !arrayRanges.some(r => entry.row >= r.top && entry.row <= r.bottom &&
+          entry.col >= r.left && entry.col <= r.right)) continue;
+      entry.raw = entry.cached = null;
+      entry.display = "";
+    }
+  }
   const sheetModel = {
     name: worksheet.name,
+    excelDefaultSizes: { width: worksheet.properties?.defaultColWidth, height: worksheet.properties?.defaultRowHeight,
+      widthPixels: defaultColumnWidthPixels, heightPixels: defaultRowHeightPixels },
     state: worksheet.state || "visible",
     tabColor: colorToCss(worksheet.properties?.tabColor, themeColors) || "",
     rowCount,
@@ -2509,6 +2530,10 @@ function cellToModel(cell, row, col, themeColors, workbookProperties = {}, sheet
     col,
     raw: valueInfo.raw,
     formula: valueInfo.formula,
+    ...(cell.font?.name && valueInfo.raw != null ? { excelFontName: cell.font.name } : {}),
+    ...(cell.alignment && (cell.alignment.shrinkToFit || cell.alignment.indent || cell.alignment.readingOrder ||
+      ["centerContinuous","distributed","fill"].includes(cell.alignment.horizontal))
+      ? { excelTextAlignment: { ...cell.alignment } } : {}),
     cached: valueInfo.cached,
     display: valueInfo.display,
     hyperlink: valueInfo.hyperlink,

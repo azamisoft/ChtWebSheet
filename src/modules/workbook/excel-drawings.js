@@ -24,6 +24,8 @@ import {
   shapeTextPlainValue,
 } from "../editing/selection-and-cell-text.js";
 
+import { isPivotAnchor } from "./excel-pivots.js";
+
 function drawingKey(image) {
   // The SVG preview and the live data caches are derived, never use either as
   // evidence that a user changed the original drawing or the chart design.
@@ -80,6 +82,12 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
   const saved = [];
   for (const [index, anchor] of anchors.entries()) {
     const items = sheet.images.filter((i) => i.excelAnchor === index);
+    if (isPivotAnchor(anchor) && !relationshipAttributes(anchor).length) {
+      (sheet.excelSlicerAnchors ||= []).push(serialize(anchor));
+      // A slicer's fallback drawing must not also be exported as a textbox.
+      sheet.images = sheet.images.filter(i=>i.excelAnchor!==index);
+      continue;
+    }
     if (!items.length) {
       warnings.push("drawing");
       continue;
@@ -323,13 +331,14 @@ async function drawingTarget(zip, sheetPath, root, types, index) {
   };
 }
 
-export async function writeDrawings(zip, sheet, sheetPath, root, types, index, warn) {
+export async function writeDrawings(zip, sheet, sheetPath, root, types, index, warn, hasPivots = false) {
+  const slicers = hasPivots ? sheet.excelSlicerAnchors || [] : [];
   const objects = [...(sheet.images || [])];
   for (const [i, stroke] of (sheet.inkStrokes || []).entries()) {
     if (stroke.points?.length > 1) objects.push(inkDrawing(sheet, stroke, i));
   }
   const images = objects.filter(nativeObject);
-  if (!images.length && (!child(root, "drawing") || !objects.some((i) => i.excelPicture))) return;
+  if (!slicers.length && !images.length && (!child(root, "drawing") || !objects.some((i) => i.excelPicture))) return;
   const { path, doc } = await drawingTarget(zip, sheetPath, root, types, index);
   const rels = await relationships(zip, path);
   const originals = new Map();
@@ -337,6 +346,15 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
   const byId = new Map(images.map((image) => [image.id, image]));
   const ids = new Map();
   let id = Math.max(0, ...descendants(doc, "cNvPr").map((el) => Number(el.getAttribute("id")) || 0));
+  for (const source of slicers) {
+    const anchor = xml(source);
+    if (!isPivotAnchor(anchor) || relationshipAttributes(anchor).length) {
+      warn("pivot",sheet.name);
+      continue;
+    }
+    for (const nv of descendants(anchor,"cNvPr")) nv.setAttribute("id",String(++id));
+    doc.appendChild(anchor);
+  }
   for (const image of images) ids.set(image.id, ++id);
   for (const saved of sheet.excelAnchors || []) {
     for (const item of saved.members)

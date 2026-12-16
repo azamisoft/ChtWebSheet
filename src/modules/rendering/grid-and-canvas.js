@@ -1,3 +1,5 @@
+import { renderPivotPanel } from "../ui/pivot-panel.js";
+import { arrayCell } from "../formula/excel-arrays.js";
 import { conditionalPainter } from "../workbook/excel-conditions.js";
 import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1469,6 +1471,7 @@ function ensureCellModel(sheet, row, col) {
 
 
 function renderSheet(scrollOverride = null, options = {}) {
+  renderPivotPanel();
   if (!state.model) {
     removeLineConnectionPreviewOverlay();
     return;
@@ -2978,7 +2981,7 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
 
   if (phase === "base" || cell.hideConditionalValue) return;
   if (editedCellKey && editedCellKey === key) return;
-  if (cellHasCanvasTextCandidate(cell) || (sourceCell && getCellFormula(sheetId, row, col))) {
+  if (cellHasCanvasTextCandidate(cell) || arrayCell(sheet,row,col) || (sourceCell && getCellFormula(sheetId, row, col))) {
     paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect);
   }
 }
