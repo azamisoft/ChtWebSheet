@@ -1,4 +1,5 @@
 import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-pivot-layout.js";
+import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
 import { writeNewPivots } from "./excel-pivot-writer.js";
 import { capturePivots, restorePivots } from "./excel-pivots.js";
 import { markDynamicArrays } from "./excel-arrays.js";
@@ -8,7 +9,7 @@ import { add, child, children, serialize, signature, xml, descendants } from "./
 import { workbookSheetPaths } from "./ooxml-drawings.js";
 import { readConditions, restoreConditions } from "./excel-conditions.js";
 import { readDrawings, writeDrawings } from "./excel-drawings.js";
-import { excelCompatibleFormulaValue } from "./saving-and-export.js";
+import { excelCompatibleFormulaValue, getSheetId } from "./saving-and-export.js";
 import { evaluateExcelArraySpillFormula } from "../editing/pointers-and-formula-evaluation.js";
 
 function printSignature(sheet) {
@@ -138,7 +139,7 @@ export async function captureExcelParts(buffer, model, theme) {
     .map(([key]) => key);
   await capturePivots(zip, model, bookXml, pivotOwners);
   for (const { name, root } of pivotOwners) readPivotLayouts(root, sheets.get(name), model);
-  try { adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
+  try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
 }
 
 function printNameSignature(sheet) {
@@ -230,15 +231,32 @@ function restorePrint(sheet, root) {
   }
 }
 
+// ExcelJS emits font properties in mapping order. Preserve font indexes and
+// every property value, but serialize CT_Font children in SDK schema order.
+function orderFontProperties(styles) {
+  const names = "b i strike condense extend outline shadow u vertAlign sz color name family charset scheme".split(" ");
+  let changed = false;
+  for (const font of children(child(styles, "fonts"), "font")) {
+    const nodes = children(font);
+    if (nodes.some(n => !names.includes(n.localName))) continue;
+    const sorted = [...nodes].sort((a, b) => names.indexOf(a.localName) - names.indexOf(b.localName));
+    if (nodes.every((node, i) => node === sorted[i])) continue;
+    for (const node of sorted) font.appendChild(node);
+    changed = true;
+  }
+  return changed;
+}
+
 export async function writeExcelParts(zip, model, report, newPivots) {
   await restorePrintNames(zip, model);
   const types = xml(await zip.file("[Content_Types].xml").async("text"));
   const styles = xml(await zip.file("xl/styles.xml").async("text"));
-  const pivots = await restorePivots(zip, model, types, report);
+  const pivots = await restorePivots(zip, model, types, report, (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {report}));
   const styleIds = new Map();
   for (const [index, sheet] of model.sheets.entries()) {
     if (
       !sheet.tables?.some(t => t.pivotSource) &&
+      !sheet.excelSlicerAnchors?.length &&
       !sheet.excelPrint &&
       !sheet.excelConditions?.length &&
       !sheet.images?.length &&
@@ -250,7 +268,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     // Do not reserialize cell data, phonetic runs or ExcelJS's inline XML.
     const data = text.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
     const root = xml(data ? text.replace(data, "<sheetData/>") : text);
-    writePivotLayouts(root, sheet, newPivots);
+    writePivotLayouts(root, sheet, newPivots, model);
     restorePrint(sheet, root);
     restoreConditions(sheet, root, styles, styleIds);
     await writeDrawings(zip, sheet, path, root, types, index, (key, object) =>
@@ -263,8 +281,9 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     zip.file(path, result);
   }
   await writeNewPivots(zip, model, newPivots, types);
+  await writeTableSlicers(zip,model,types,report);
   await markDynamicArrays(zip,model,types);
-  if (styleIds.size) zip.file("xl/styles.xml", serialize(styles));
+  if (orderFontProperties(styles) || styleIds.size) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
 }
 

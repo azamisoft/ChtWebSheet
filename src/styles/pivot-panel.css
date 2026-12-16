@@ -111,6 +111,25 @@
 #pivotPanel .pivot-row {
   margin: 4px 0;
 }
+#pivotPanel details {
+  margin: 6px 0;
+  font-size: 12px;
+}
+#pivotPanel summary,
+#pivotPanel label {
+  cursor: pointer;
+}
+#pivotPanel .pivot-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#pivotPanel [data-pivot-address] {
+  width: 66px;
+  min-width: 0;
+  border: 1px solid #bbccd7;
+  border-radius: 5px;
+  padding: 4px;
+}
 #pivotPanel .pivot-row .pivot-chip {
   flex: auto;
 }

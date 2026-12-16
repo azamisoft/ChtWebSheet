@@ -445,23 +445,10 @@ function insertOfficeAddinObject(addinId) {
 
 function insertSlicerObject() {
   if (openPivotSlicer()) return;
-  insertPresetTextObject("スライサー", {
-    type: "rect",
-    text: "スライサー\n(すべて)\n項目 1\n項目 2",
-    width: 180,
-    height: 150,
-    fillColor: "#ffffff",
-    outlineColor: "#5b9bd5",
-    outlineWidth: 1.2,
-    textColor: "#1f2937",
-    textFontSize: 12,
-    textFontFamily: "Yu Gothic UI, Meiryo, sans-serif",
-    textBold: false,
-    textAlign: "left",
-    textVAlign: "top",
-    textMargin: { left: 12, right: 10, top: 10, bottom: 8 },
-    objectKind: "slicer",
-  });
+  const lang = document.documentElement.lang;
+  setStatus(lang.startsWith("zh") ? "请选择表格或透视表中的单元格，再插入切片器。" :
+    lang.startsWith("en") ? "Select a cell in a table or PivotTable to insert a slicer." :
+    "スライサーを挿入するには、テーブルまたはピボットテーブル内のセルを選択してください。");
 }
 
 

@@ -35,20 +35,50 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 `scripts/tests/excel-pivots.test.mjs` creates a summary from the Insert ribbon and inspects the PivotTable, its worksheet source and the record cache. The test adds synthetic slicer parts with nonsequential relationship IDs. After an unrelated edit it checks the original parts, relationship destinations and drawing offsets through an HTML save and a second Excel open.
 
-- CWS can export a native pivot from a local range with a text group field and a numeric measure when the summary still matches the source counts and sums. Other CWS summaries keep their cells and use the ordinary table fallback with a compatibility warning.
+- Native export covers local, rectangular sources with unique text headings. Data cells can contain literals or formulas with verified scalar results. Formulas stay in the source cells and the cache stores the current values. A change to a formula precedent can invalidate a preserved cache even if the formula text stays the same. It supports multiple row and column fields and measures, including repeated measures, with SUM, COUNT, COUNTA, AVERAGE, MIN, MAX and PRODUCT. The report body must match a fresh calculation. The writer keeps unselected records in the shared cache. Unsupported aggregations such as MEDIAN, unresolved or erroneous formulas, unresolvable selections and manually changed reports retain their visible cells and trigger a compatibility warning.
 - For an imported local pivot, keep the cache, report, associated slicers and supported timeline parts together. Changing a source value requests an Excel refresh on opening and triggers the save warning. External or unresolved sources keep the warning. Preserve a copy of the original workbook.
-- A local native count-and-sum report is editable when its worksheet source and current results match the supported layout. Reports with native slicer bindings, external data or unsupported settings are preserved where possible. Desktop Excel interactivity requires separate testing.
+- A local native report can be edited when CWS can reproduce the report body and trace the entire cache group. Import reads the standard axis fields, measures, cache items and tabular slicer selection. When a linked report changes, CWS replaces its cache group together. Unchanged reports retain their XML parts with relationship and sheet IDs rebound as needed. Complex filters, calculated fields, OLAP and timelines are outside the editable subset.
 
 ### Interactive reports
 
 Insert a PivotTable from a range with a header row. Drag fields into Rows, Columns, Values or Slicers. Alternatively, select a field and click the destination heading. Move assigned chips to change their order, or change a measure's aggregation in its list. A source column may play more than one role.
 
-Selecting several values in one slicer includes their union. Different slicers intersect. Clear a slicer to restore all its values. CWS links reports that use the same source sheet and cell rectangle. The report layouts remain independent. After editing a source value, use Refresh. A protected report, a manual edit in generated cells or a collision at a destination blocks the linked operation. Undo and redo apply to the whole update.
+Selecting several values in one slicer includes their union. Different slicers intersect. Clear a slicer to restore all its values. By default a new slicer connects reports that use the same source sheet and cell rectangle. Expand Report connections for a slicer to remove or restore one report. Disconnecting removes that field's restriction from that report only. Other slicers and field layouts stay independent. When rebuilding a local cache, CWS keeps the original control sheet, caption, style, dimensions and drawing offsets for existing slicers. After editing a source value, use Refresh. A protected report, a manual edit in generated cells or a collision at a destination blocks the linked operation. Undo and redo apply to the whole update.
+
+Use Copy to source sheet with a starting cell such as G1 to create a separate report alongside the source data. The original report stays in place. The destination must be empty and clear of merges, spills, tables and the source range. Use the three checkboxes to show totals below the report, on its right, or under nested groups. Subtotals and grand totals use the matching source records so an average remains weighted by the actual number of records.
+
+For a structured Excel table, select a table cell and use Insert → Slicer. Choose one or more columns in the panel. The table uses its AutoFilter criteria and the workbook stores a native slicer cache for each chosen column. Reopening matches the cache to the table and column IDs in the workbook. Selecting a cell outside a table or pivot source shows guidance when no report is active.
 
 HTML retains the report configuration. For layouts that require the Excel table fallback, the workbook contains the visible table and a worksheet extension for CWS. The save warning allows cancellation before download. Other spreadsheet applications may remove that extension. In that case only the visible table is available to CWS. Keep the HTML if further editing in CWS is important.
 
 - `scripts/tests/excel-pivot-interactions.test.mjs` drives the ribbon, field panel, multi-select filters, undo, redo, source refresh and failure cases. It checks unchanged native report XML, repeated Excel saves, duplicate measures, column captions and continued filtering after HTML and XLSX reopen.
 - `scripts/tests/excel-group-arguments.test.mjs` covers signed totals, flat and hierarchical sorting, relative denominators, vector reducers, omitted arguments, lambda expressions, invalid filters and recalculation when the output shrinks.
+
+### Native Excel checks
+
+The browser tests follow relationships from workbook to cache, each worksheet to its report and each slicer to its drawing. They check the cache records, filter selections, nonsequential sheet IDs, unchanged XML, second export and cancellation of an unsupported export. To also check the generated packages with Microsoft's Open XML SDK, use .NET 8 and run the following from the repository root.
+
+```sh
+export CWS_NATIVE_FIXTURE_DIR="$(mktemp -d)"
+npm run test:excel-roundtrip
+dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
+```
+
+The SDK checks eleven exported fixtures in read-only mode. The linked report set contains five files. The other six cover a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, and a filtered and cleared ordinary table. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+
+For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
+
+1. Verify that both reports have field lists and that the Year slicer connects to both reports. The initial 2024 source total is 80. The first report shows 30 for North/Web and 50 for South/Office.
+2. Select 2025 in Excel. Both reports should now show North/Shop at 30 and South/Web at 90. Clear the filter. The total across the five sales records is 200.
+3. Refresh all, move Channel from columns to rows on the first report, and check that the second report keeps its own measures. Return Channel to columns, select 2025 and save the workbook under another name.
+4. Close and reopen the saved copy in desktop Excel. Check the filter, both native PivotTables and their field assignments. Open the same copy in CWS, clear the filter, export and check the resulting copy again in Excel. Record any repair log or difference in row and column order before accepting.
+
+Additional desktop tests use the following exported workbooks.
+
+- In `formula-copy.xlsx`, verify the source formula in B2 evaluates to 28 and the same-sheet report in G1 shows 78 for North. Change E2 and refresh both reports.
+- In `totals.xlsx`, check that the overall average is 40 across five records and that North and South show 20 and 70. Toggle subtotals and both grand totals.
+- In `connections.xlsx`, verify that Channel controls one report and Year controls two. In `styled.xlsx`, check the custom caption, dark slicer style and position after a filter change.
+- In `table.xlsx`, the two slicers leave only row 5 visible in the body. Clear both and compare with `table-cleared.xlsx`. Save, close and reopen each file before confirming the result.
 
 Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com/ja-jp/excel/functions/phonetic-function), [REGEXEXTRACT](https://support.microsoft.com/en-us/excel/functions/regexextract-function), [GROUPBY](https://support.microsoft.com/en-us/excel/functions/groupby-function) and [PIVOTBY](https://support.microsoft.com/en-us/excel/functions/pivotby-function) documentation.
 

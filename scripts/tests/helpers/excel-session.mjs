@@ -29,6 +29,9 @@ export async function session(t) {
   );
   await p.goto(origin);
   async function open(name, buffer) {
+    // Save As can already have set the target title. Require the previous
+    // grid to be replaced before interacting with a reopened file.
+    const previous = await p.locator(".sheet-cell[data-address]").first().elementHandles();
     await p.setInputFiles("#fileInput", {
       name,
       mimeType: name.endsWith(".html")
@@ -37,8 +40,11 @@ export async function session(t) {
       buffer,
     });
     await p.waitForFunction(
-      (n) => document.title === n && document.querySelector(".sheet-tab.is-active")?.textContent === "Sales",
-      name,
+      ([n, old]) =>
+        !old?.isConnected &&
+        document.title === n &&
+        document.querySelector(".sheet-tab.is-active")?.textContent === "Sales",
+      [name, previous[0] || null],
     );
   }
   async function edit(addr, text) {

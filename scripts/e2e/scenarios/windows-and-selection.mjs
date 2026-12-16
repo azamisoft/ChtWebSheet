@@ -3795,6 +3795,12 @@ async function runWindowsAndSelection(scenarioState) {
       await page.click('[data-data-dialog-action="object-insert-ok"]');
       await page.waitForSelector('[data-data-dialog="insert-object"]', { state: "detached", timeout: 5000 });
     }
+    if (command === "insert-slicer") {
+      await page.waitForFunction(() => document.querySelector("#statusText")?.textContent.includes("テーブルまたはピボットテーブル"), null, {timeout:5000});
+      if (await page.locator(".sheet-image, .sheet-image-link").count() !== expectedInsertedObjectCount)
+        throw Error("A slicer outside a table must not add a placeholder drawing.");
+      continue;
+    }
     expectedInsertedObjectCount += 1;
     await page.waitForFunction(
       ({ expected }) => {
@@ -3884,7 +3890,11 @@ async function runWindowsAndSelection(scenarioState) {
   }, textObjectStartCount);
 
 
-  for (let index = 0; index < insertTextObjectCommands.length + 2; index += 1) {
+  // A rejected insertion has no history entry. Undo exactly the objects
+  // inserted by this scenario, including the two Office add-ins.
+  if (insertTextObjects.countDelta !== expectedInsertedObjectCount - textObjectStartCount + 2)
+    throw Error("Unexpected number of inserted objects");
+  for (let index = 0; index < insertTextObjects.countDelta; index += 1) {
     await page.keyboard.press("Control+Z");
     await page.waitForTimeout(60);
   }

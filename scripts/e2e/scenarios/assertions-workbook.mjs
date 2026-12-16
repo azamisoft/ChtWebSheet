@@ -345,8 +345,8 @@ async function runAssertionsWorkbook(scenarioState) {
 
 
   if (
-    insertTextObjects.countDelta < 12 ||
-    !["アイコン", "3D モデル", "SmartArt", "スクリーンショット", "ワードアート", "署名欄", "オブジェクト", "数式", "スライサー", "タイムライン", "Mini Dashboard", "Bing Maps"].every((name) => insertTextObjects.names.includes(name)) ||
+    insertTextObjects.countDelta !== 11 ||
+    !["アイコン", "3D モデル", "SmartArt", "スクリーンショット", "ワードアート", "署名欄", "オブジェクト", "数式", "タイムライン", "Mini Dashboard", "Bing Maps"].every((name) => insertTextObjects.names.includes(name)) ||
     insertTextObjects.icon?.objectKind !== "icon" ||
     insertTextObjects.icon?.iconKind !== "check" ||
     insertTextObjects.model3d?.objectKind !== "3dModel" ||
@@ -365,8 +365,7 @@ async function runAssertionsWorkbook(scenarioState) {
     insertTextObjects.object?.objectMetadata?.displayAsIcon !== true ||
     insertTextObjects.equation?.text !== "y = mx + b" ||
     !String(insertTextObjects.equation?.textFontFamily || "").includes("Cambria") ||
-    insertTextObjects.slicer?.objectKind !== "slicer" ||
-    !String(insertTextObjects.slicer?.text || "").includes("スライサー") ||
+    insertTextObjects.slicer != null ||
     insertTextObjects.timeline?.objectKind !== "timeline" ||
     !String(insertTextObjects.timeline?.text || "").includes("タイムライン") ||
     insertTextObjects.miniDashboardAddin?.objectKind !== "officeAddin" ||

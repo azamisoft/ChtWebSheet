@@ -48,7 +48,7 @@ function vector(order, levels, count) {
   return items;
 }
 
-function groups(data, axis, levels, depth, order, measure, flat) {
+function groups(data, axis, levels, depth, order, measure, flat, totals) {
   function walk(items, level, prefix, parent) {
     if (level === levels) return [{ items, labels: prefix, parent }];
     const buckets = new Map();
@@ -75,11 +75,14 @@ function groups(data, axis, levels, depth, order, measure, flat) {
     const entries = list.flatMap((e) =>
       walk(e.items, flat ? levels : level + 1, [...prefix, ...e.labels], items),
     );
-    if (level < Math.abs(depth)) {
+    if (totals ? (level ? totals.subtotals : totals.grand) : level < Math.abs(depth)) {
       const total = {
         items,
         parent,
-        labels: [...prefix, level ? "Total" : "Grand Total", ...Array(levels - level - 1).fill("")],
+        totalLevel: level,
+        labels: totals
+          ? totals.labels(prefix, levels)
+          : [...prefix, level ? "Total" : "Grand Total", ...Array(levels - level - 1).fill("")],
       };
       if (depth < 0) entries.unshift(total);
       else entries.push(total);
@@ -105,6 +108,9 @@ export function groupedMatrix(
     relative = 0,
     vertical = false,
     measures,
+    rowTotals,
+    colTotals,
+    onGroups,
   },
   invalid,
 ) {
@@ -188,10 +194,11 @@ export function groupedMatrix(
       op === "PERCENTOF" || op?.binary ? base.map((r) => r.val[index]) : undefined,
     );
   const measure = (items, i) => compute(items, fields[i], data);
-  const rg = groups(data, "row", n, rowDepth, ro, measure, relationship === 1);
+  const rg = groups(data, "row", n, rowDepth, ro, measure, relationship === 1, rowTotals);
   const cg = m
-    ? groups(data, "col", m, colDepth, co, measure, false)
+    ? groups(data, "col", m, colDepth, co, measure, false, colTotals)
     : [{ items: data, parent: data, labels: [] }];
+  onGroups?.(rg, cg);
   const cols = n + width * cg.length;
   if (cols > 16384 || cols * (rg.length * variants.length + m + 1) > 1048576) return invalid;
   const result = [];

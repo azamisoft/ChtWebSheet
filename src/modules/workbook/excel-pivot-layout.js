@@ -1,5 +1,5 @@
-import { add, child, children, xml, relativePart } from "./excel-xml.js";
-import { bounded, intersects, reportStamp, validLayout, initialLayout } from "./pivot-layout.js";
+import { add, child, children, xml, relativePart, descendants, relId, serialize } from "./excel-xml.js";
+import { bounded, intersects, reportStamp, itemKey, validLayout, initialLayout } from "./pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { decodeRange } from "../ui/help-and-utilities.js";
 
@@ -8,12 +8,12 @@ const uri = "{939AC294-8328-4F28-ABB7-005F133E9D72}";
 
 // Ordinary Excel tables cannot store linked CWS filters. Keep their visible
 // cells portable, with an ignorable extension for reopening in CWS.
-export function writePivotLayouts(root, sheet, plans) {
+export function writePivotLayouts(root, sheet, plans, model) {
   const saved = [];
   for (const table of sheet.tables || []) {
     if (
       !table.pivotSource ||
-      (table.pivotNative && !table.pivotLayout) ||
+      (table.pivotNative && !rebuildNative(model, table)) ||
       plans?.some((p) => p.destination === sheet.name && p.tableId === table.id)
     )
       continue;
@@ -44,7 +44,7 @@ export function readPivotLayouts(root, sheet, model) {
       if (
         !table ||
         !source ||
-        source === sheet ||
+        (source === sheet && intersects(range, pivotSource.range)) ||
         !bounded(range, sheet) ||
         !bounded(pivotSource.range, source) ||
         !validLayout(pivotLayout, pivotSource.range.right - pivotSource.range.left + 1) ||
@@ -58,95 +58,275 @@ export function readPivotLayouts(root, sheet, model) {
   }
 }
 
-// Only adopt a local native report when we can reproduce its displayed
-// values and grouping. Other caches and native slicers remain opaque.
+// Translate only relational worksheet caches with a reproducible body.
+// OLAP, grouping, custom totals, timelines and unknown filters stay opaque.
+const ops = {
+  sum: "SUM",
+  count: "COUNTA",
+  countNums: "COUNT",
+  average: "AVERAGE",
+  min: "MIN",
+  max: "MAX",
+  product: "PRODUCT",
+};
+const flag = (el, attr) => ["1", "true"].includes(el.getAttribute(attr));
+const indexOfField = (el) => Number(el.getAttribute("x"));
+function sharedValue(node) {
+  const text = node?.getAttribute("v");
+  switch (node?.localName) {
+    case "s":
+      return text;
+    case "n":
+      return Number(text);
+    case "b":
+      return flag(node, "v");
+    case "m":
+      return null;
+    default:
+      throw Error("Unsupported shared item");
+  }
+}
+function targetPart(parts, part, kind) {
+  if (!part?.links) return;
+  const link = children(xml(part.links)).find((el) => el.getAttribute("Type")?.endsWith("/" + kind));
+  if (link) return parts.get(relativePart(part.path, link.getAttribute("Target")));
+}
+function recoverLayout(def, cache, filters) {
+  if (
+    ["pivotFilters", "filters", "pageFields", "calculatedItems", "calculatedMembers"].some((tag) =>
+      child(def, tag),
+    ) ||
+    flag(def, "dataOnRows") ||
+    descendants(cache, "fieldGroup").length
+  )
+    return;
+  const fields = children(child(cache, "cacheFields"), "cacheField");
+  const rows = children(child(def, "rowFields")).map(indexOfField);
+  const columns = children(child(def, "colFields")).map(indexOfField);
+  if (columns.at(-1) === -2) columns.pop();
+  const measures = children(child(def, "dataFields"));
+  if (measures.some((v) => v.getAttribute("showDataAs") && v.getAttribute("showDataAs") !== "normal")) return;
+  const values = measures.map((v) => ({
+    field: Number(v.getAttribute("fld")),
+    op: ops[v.getAttribute("subtotal") || "sum"],
+  }));
+  const slicers = [],
+    selections = {};
+  for (const filter of filters) {
+    const i = fields.findIndex((n) => n.getAttribute("name") === filter.root.getAttribute("sourceName"));
+    const tabular = child(child(filter.root, "data"), "tabular");
+    const ext = descendants(cache, "pivotCacheDefinition").find((n) => n.hasAttribute("pivotCacheId"));
+    if (
+      i < 0 ||
+      !tabular ||
+      !ext ||
+      tabular.getAttribute("pivotCacheId") !== ext.getAttribute("pivotCacheId")
+    )
+      return;
+    const shared = children(child(fields[i], "sharedItems"));
+    const items = children(child(tabular, "items"));
+    if (
+      !shared.length ||
+      items.length !== shared.length ||
+      new Set(items.map(indexOfField)).size !== items.length ||
+      items.some((n) => !n.hasAttribute("x") || !shared[indexOfField(n)])
+    )
+      return;
+    const active = items
+      .filter((node) => flag(node, "s"))
+      .map((node) => itemKey(sharedValue(shared[indexOfField(node)])));
+    if (!active.length) return;
+    if (active.length !== shared.length) selections[i] = active;
+    slicers.push(i);
+  }
+  for (const [i, f] of children(child(def, "pivotFields")).entries()) {
+    if (!slicers.includes(i) && children(child(f, "items")).some((n) => flag(n, "h"))) return;
+  }
+  const enabled = (el, attr) => !!el && (!el.hasAttribute(attr) || flag(el, attr));
+  const pivotFields = children(child(def, "pivotFields"));
+  const totals = {
+    bottom: enabled(def, "colGrandTotals"),
+    right: enabled(def, "rowGrandTotals"),
+    subtotals: [...rows.slice(0, -1), ...columns.slice(0, -1)].some((i) =>
+      enabled(pivotFields[i], "defaultSubtotal"),
+    ),
+  };
+  const layout = { rows, columns, values, slicers, selections, totals };
+  return validLayout(layout, fields.length) ? layout : null;
+}
+
 export function adoptLocalPivots(model) {
   const saved = model.excelPivots;
   if (!saved) return;
   const parts = new Map(saved.parts.map((p) => [p.path, p]));
-  const linked = new Set();
+  const caches = new Map(),
+    filters = [],
+    views = [];
   for (const part of saved.parts) {
-    if (!/\/(?:slicer|timeline)Caches\//.test(part.path)) continue;
-    const tables = child(xml(part.source), "pivotTables");
-    if (!tables) return;
-    for (const item of children(tables)) linked.add(item.getAttribute("name"));
+    if (part.path.startsWith("xl/slicerCaches/")) {
+      const root = xml(part.source);
+      filters.push({ path: part.path, root, refs: children(child(root, "pivotTables")) });
+    }
+    if (part.path.startsWith("xl/slicers/")) {
+      views.push({ path: part.path, items: children(xml(part.source), "slicer") });
+    }
   }
   for (const owner of saved.owners) {
     const sheet = model.sheets.find((s) => s.name === owner.name);
     if (!sheet) continue;
-    for (const binding of owner.links.filter((b) => b.type.endsWith("/pivotTable"))) {
-      const part = parts.get(binding.target);
-      if (!part?.links) continue;
-      const def = xml(part.source);
-      if (linked.has(def.getAttribute("name")) || child(def, "pivotFilters") || child(def, "pageFields"))
-        continue;
-      const cache = children(xml(part.links)).find((x) =>
-        x.getAttribute("Type")?.endsWith("/pivotCacheDefinition"),
-      );
+    for (const b of owner.links.filter((b) => b.type.endsWith("/pivotTable"))) {
+      const part = parts.get(b.target),
+        cache = targetPart(parts, part, "pivotCacheDefinition");
       if (!cache) continue;
-      const src = child(
-        child(xml(parts.get(relativePart(part.path, cache.getAttribute("Target"))).source), "cacheSource"),
-        "worksheetSource",
-      );
-      const from = decodeRange(src?.getAttribute("ref")?.replaceAll("$", ""));
+      const def = xml(part.source);
+      if (!caches.has(cache)) caches.set(cache, []);
+      caches.get(cache).push({ sheet, part, def, name: def.getAttribute("name"), tabId: owner.tabId });
+    }
+  }
+  saved.groups = [];
+  for (const [cache, members] of caches) {
+    const records = targetPart(parts, cache, "pivotCacheRecords");
+    if (!records) continue;
+    const root = xml(cache.source);
+    const src = child(child(root, "cacheSource"), "worksheetSource");
+    const from = decodeRange(src?.getAttribute("ref")?.replaceAll("$", ""));
+    if (!from || !src || relId(src)) continue;
+    if (saved.parts.some((p) => /\/timelineCaches\//.test(p.path))) continue;
+    const linked = filters.filter((f) =>
+      f.refs.some((n) =>
+        members.some((m) => m.name === n.getAttribute("name") && m.tabId === n.getAttribute("tabId")),
+      ),
+    );
+    // Never detach another cache's controls, even when view names repeat.
+    if (
+      linked.some((f) =>
+        f.refs.some(
+          (n) =>
+            !members.some((m) => m.name === n.getAttribute("name") && m.tabId === n.getAttribute("tabId")),
+        ),
+      )
+    )
+      continue;
+    const names = linked.map((f) => f.root.getAttribute("name"));
+    const files = views.filter((v) => v.items.some((item) => names.includes(item.getAttribute("cache"))));
+    if (files.some((v) => v.items.some((item) => !names.includes(item.getAttribute("cache"))))) continue;
+    if (names.some((name) => !files.some((file) => file.items.some((n) => n.getAttribute("cache") === name))))
+      continue;
+    const attached = [];
+    for (const { sheet, part, def, name, tabId } of members) {
       const range = decodeRange(child(def, "location")?.getAttribute("ref")?.replaceAll("$", ""));
-      const measures = children(child(def, "dataFields"));
-      const fields = children(child(def, "rowFields"));
       if (
-        !src ||
-        !from ||
         !range ||
-        fields.length !== 1 ||
-        fields[0].getAttribute("x") !== "0" ||
-        measures.length !== 2 ||
-        measures[0].getAttribute("fld") !== "0" ||
-        measures[0].getAttribute("subtotal") !== "count" ||
-        (measures[1].getAttribute("subtotal") || "sum") !== "sum" ||
         !bounded(range, sheet) ||
         sheet.tables?.some((t) => t.range && intersects(t.range, range))
       )
-        continue;
+        break;
+      const applicable = linked.filter((f) =>
+        f.refs.some((n) => n.getAttribute("tabId") === tabId && n.getAttribute("name") === name),
+      );
+      const layout = recoverLayout(def, root, applicable);
+      if (!layout) break;
+      // A cache can have controls on unrelated dashboard sheets. Keep
+      // their actual owner and geometry independently of report locations.
+      const slicerViews = {};
+      for (const [i, filter] of applicable.entries()) {
+        const field = layout.slicers[i];
+        const controls = [];
+        for (const file of files) {
+          const owner = saved.owners.find((o) => o.links.some((l) => l.target === file.path));
+          const tab = model.sheets.find((s) => s.name === owner?.name);
+          for (const node of file.items) {
+            if (node.getAttribute("cache") !== filter.root.getAttribute("name")) continue;
+            const name = node.getAttribute("name");
+            const anchor = tab?.excelSlicerAnchors?.find((s) =>
+              descendants(xml(s), "slicer").some((el) => el.getAttribute("name") === name),
+            );
+            if (tab) controls.push({ sheet: tab.name, name, anchor, view: serialize(node) });
+          }
+        }
+        if (controls.length) slicerViews[field] = controls;
+      }
       const pivotSource = {
+        slicerViews,
         sheet: src.getAttribute("sheet"),
         range: from,
-        valueIndex: Number(measures[1].getAttribute("fld")),
+        layout,
+        valueIndex: layout.values[0].field,
       };
       const table = {
         pivotSource,
         range,
-        name: def.getAttribute("name"),
+        name,
         id: part.path,
         pivotNative: part.path,
+        pivotStamp: reportStamp(sheet, range),
+        pivotHeaderDepth: Number(child(def, "location").getAttribute("firstDataRow") || 1),
         showHeaderRow: true,
         showFilterButton: false,
         style: "PivotStyleMedium9",
       };
-      if (!nativePivotPlan(model, sheet, table)) continue;
-      table.pivotStamp = reportStamp(sheet, range);
-      (sheet.tables ??= []).push(table);
+      if (!nativePivotPlan(model, sheet, table)) break;
+      attached.push({ sheet, table });
     }
+    if (attached.length !== members.length) continue;
+    const tables = members.map((m) => m.part.path);
+    const anchors = files.flatMap((f) => f.items.map((n) => n.getAttribute("name")));
+    const paths = [
+      ...tables,
+      cache.path,
+      records.path,
+      ...linked.map((f) => f.path),
+      ...files.map((f) => f.path),
+    ];
+    saved.groups.push({ tables, paths, anchors, names });
+    for (const { sheet, table } of attached) (sheet.tables ??= []).push(table);
   }
 }
 
-// Edited native reports are written once, either by the native writer or
-// as a table with a CWS extension. Never restore a stale second report over
-// the new cells. Keep the original workbook cache (it may be shared).
+function changedGroups(model) {
+  const touched = new Set(
+    model.sheets.flatMap((s) =>
+      (s.tables || []).filter((t) => t.pivotNative && t.pivotLayout).map((t) => t.pivotNative),
+    ),
+  );
+  return (model.excelPivots?.groups || []).filter((group) => group.tables.some((p) => touched.has(p)));
+}
+export function rebuildNative(model, table) {
+  return (
+    !!table.pivotLayout || changedGroups(model).some((group) => group.tables.includes(table.pivotNative))
+  );
+}
+
+function withoutReferences(text, removed) {
+  if (!text || !removed.size) return text;
+  const root = xml(text);
+  for (const node of [...root.getElementsByTagName("*")]) if (removed.has(relId(node))) node.remove();
+  return [root, ...root.getElementsByTagName("*")].some((n) => relId(n)) ? serialize(root) : null;
+}
+
+// Replace the complete linked graph once. The stored snapshot is immutable,
+// so cancelling an export or undoing an edit restores the original graph.
 export function retainedPivots(model) {
   const saved = model.excelPivots;
   if (!saved) return saved;
-  const replaced = new Set(
-    model.sheets.flatMap((s) =>
-      (s.tables || [])
-        .filter(
-          (t) =>
-            t.pivotLayout && t.pivotNative && /^xl\/pivotTables\/pivotTable\d+\.xml$/.test(t.pivotNative),
-        )
-        .map((t) => t.pivotNative),
-    ),
-  );
+  const groups = changedGroups(model);
+  const replaced = new Set(groups.flatMap((g) => g.paths));
+  for (const sheet of model.sheets) {
+    for (const t of sheet.tables || []) if (t.pivotLayout && t.pivotNative) replaced.add(t.pivotNative);
+  }
   if (!replaced.size) return saved;
   return {
+    removedNames: groups.flatMap((g) => g.names),
+    removedAnchors: new Set(groups.flatMap((g) => g.anchors)),
     parts: saved.parts.filter((p) => !replaced.has(p.path)),
-    owners: saved.owners.map((o) => ({ ...o, links: o.links.filter((link) => !replaced.has(link.target)) })),
+    owners: saved.owners.map((o) => {
+      const ids = new Set(o.links.filter((link) => replaced.has(link.target)).map((l) => l.id));
+      return {
+        ...o,
+        links: o.links.filter((l) => !ids.has(l.id)),
+        caches: withoutReferences(o.caches, ids),
+        ext: o.ext.map((text) => withoutReferences(text, ids)).filter(Boolean),
+      };
+    }),
   };
 }

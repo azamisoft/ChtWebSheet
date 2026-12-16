@@ -1,8 +1,12 @@
+import { selectCellByKeyboard } from "../editing/selection-and-cell-text.js";
 import { state } from "../../app-core.js";
 import { setActiveSheet } from "../workbook/formulas-and-sheet-tabs.js";
 import { activeSheet } from "../workbook/saving-and-export.js";
-import { readPivotSource, updateReport } from "../workbook/pivot-update.js";
+import { autoFilterCellValue, normalizeAutoFilterCriterion } from "../data/filter-and-text-tools.js";
+import { tableAutoFilterRange } from "../workbook/tables-and-validation.js";
+import { readPivotSource, updateReport, copyToSource, updateTableSlicer } from "../workbook/pivot-update.js";
 import {
+  sourceKey,
   zones,
   summaries,
   initialLayout,
@@ -25,13 +29,18 @@ const messages = {
     "Drag a field or select it and choose a zone",
     "拖动字段，或点选字段再选择目标区域",
   ],
+  bottom: ["下端に総計", "Grand total below", "底部总计"],
+  right: ["右端に総計", "Grand total on right", "右侧总计"],
+  subtotals: ["小計", "Subtotals", "分类汇总"],
+  copy: ["元のシートにコピー", "Copy to source sheet", "复制到源工作表"],
+  connections: ["レポート接続", "Report connections", "报表连接"],
   clear: ["解除", "Clear", "清除"],
   remove: ["削除", "Remove", "移除"],
   empty: ["該当なし", "No matches", "无匹配数据"],
   link: [
-    "同じデータ範囲のレポートに連動",
-    "Filters apply to reports with the same source range",
-    "筛选联动同一数据范围的报表",
+    "スライサーごとにレポート接続を設定",
+    "Choose connected reports for each slicer",
+    "可为每个切片器选择联动的报表",
   ],
   invalid: [
     "元データと値の設定を確認してください。",
@@ -105,7 +114,9 @@ function mount() {
 function target() {
   const tables = activeSheet()?.tables;
   if (!tables?.length) return;
-  const first = tables.find((t) => t.pivotSource);
+  const first = tables.find((t) => t.pivotSource) || tables.find((t) => t.tableSlicers?.length);
+  const selected = selectedTable(tables);
+  if (selected && (selected.tableSlicers?.length || (chooser && !selected.pivotSource))) return selected;
   if (!first || !state.selected || tables.length === 1) return first;
   const { row, col } = state.selected;
   return (
@@ -115,7 +126,65 @@ function target() {
     ) || first
   );
 }
+function selectedTable(tables) {
+  if (!state.selected) return;
+  const { row, col } = state.selected;
+  return tables?.find(
+    ({ range: r }) => r && row >= r.top && row <= r.bottom && col >= r.left && col <= r.right,
+  );
+}
+
+function renderTableSlicers(table, alert) {
+  const sheet = activeSheet();
+  const r = tableAutoFilterRange(table);
+  const change = (field, selection) => {
+    try {
+      updateTableSlicer(table, field, selection, label);
+      renderPivotPanel(true);
+    } catch (error) {
+      alert.textContent = error.message;
+    }
+  };
+  const fields = element(panel, "div", null, "pivot-fields");
+  const header = (i) =>
+    autoFilterCellValue(sheet, r.top, r.left + i) || table.columns?.[i]?.name || String(i + 1);
+  for (let i = 0; i <= r.right - r.left; i++) {
+    const b = button(fields, header(i), () => change(i), "pivot-chip");
+    b.dataset.tableField = i;
+    b.disabled = table.tableSlicers?.some((s) => s.field === i) || table.showHeaderRow === false;
+  }
+  for (const { field } of table.tableSlicers || []) {
+    const col = r.left + field;
+    if (col > r.right) continue;
+    const box = element(panel, "section");
+    const row = element(box, "div", null, "pivot-row");
+    element(row, "strong", header(field));
+    button(row, label("clear"), () => change(field, []), "pivot-clear");
+    const values = new Set();
+    for (let i = r.top + 1; i <= r.bottom; i++) values.add(autoFilterCellValue(sheet, i, col));
+    const filter = normalizeAutoFilterCriterion(table.autoFilterState?.criteria?.[col]);
+    const active = new Set(filter.kind === "values" ? filter.values : []);
+    const options = element(box, "div", null, "pivot-options");
+    options.dataset.tableSlicer = field;
+    for (const value of values) {
+      const b = button(options, value || label("blank"), () => {
+        const next = new Set(active);
+        if (next.has(value)) next.delete(value);
+        else next.add(value);
+        change(field, next.size === values.size ? [] : [...next]);
+      });
+      b.setAttribute("aria-pressed", String(active.has(value)));
+    }
+  }
+}
 export function openPivotSlicer() {
+  const selected = selectedTable(activeSheet()?.tables);
+  if (selected && !selected.pivotSource) {
+    collapsed = false;
+    chooser = true;
+    renderPivotPanel(true);
+    return true;
+  }
   if (!target() && state.selected) {
     const { row, col } = state.selected;
     const source = activeSheet();
@@ -142,13 +211,14 @@ export function openPivotSlicer() {
 }
 export function renderPivotPanel(force = false) {
   const table = target();
-  if (!force && current === table && table?.pivotLayout === version) return;
+  const revision = table?.pivotSource ? table.pivotLayout : table?.autoFilterState;
+  if (!force && current === table && revision === version) return;
   if (table !== current && !force) {
     collapsed = false;
     chooser = false;
   }
   current = table;
-  version = table?.pivotLayout;
+  version = revision;
   const host = document.getElementById("sheetHost");
   if (!table) {
     if (panel) panel.hidden = true;
@@ -169,7 +239,7 @@ export function renderPivotPanel(force = false) {
     return;
   }
   const head = element(panel, "header");
-  element(head, "strong", label("title"));
+  element(head, "strong", label(table.pivotSource ? "title" : "slicers"));
   const refresh = button(head, label("refresh"), () => commit(layout, true));
   refresh.dataset.pivotRefresh = "";
   const close = button(head, "×", () => {
@@ -179,6 +249,11 @@ export function renderPivotPanel(force = false) {
   close.title = label("close");
   const alert = element(panel, "div", null, "pivot-alert");
   alert.setAttribute("role", "alert");
+  if (!table.pivotSource) {
+    refresh.onclick = () => renderPivotPanel(true);
+    renderTableSlicers(table, alert);
+    return;
+  }
   const layout = table.pivotLayout || initialLayout(table.pivotSource);
   const data = readPivotSource(table.pivotSource);
   if (!data || !validLayout(layout, data.headers.length)) {
@@ -215,7 +290,7 @@ export function renderPivotPanel(force = false) {
     const numeric = records.some((row) => typeof row[field] === "number");
     commit(
       moveField(layout, from, index, zone, at, field, numeric),
-      zone === "slicers" || from === "slicers",
+      zone === "slicers" || from === "slicers" ? { field } : false,
     );
   };
   function chip(parent, field, from, index) {
@@ -289,7 +364,7 @@ export function renderPivotPanel(force = false) {
           commit(next, false);
         };
       }
-      const filter = (next) => commit(next, true);
+      const filter = (next) => commit(next, { field });
       if (zone === "slicers") {
         button(
           row,
@@ -305,6 +380,26 @@ export function renderPivotPanel(force = false) {
       button(row, "×", () => place({ from: zone, index, field }, null, 0), "pivot-remove").title =
         label("remove");
       if (zone !== "slicers") return;
+      const related = state.model.sheets.flatMap((sheet) =>
+        (sheet.tables || [])
+          .filter((t) => t.pivotSource && sourceKey(t.pivotSource) === sourceKey(table.pivotSource))
+          .map((t) => ({ sheet, t })),
+      );
+      if (related.length > 1) {
+        const details = element(box, "details");
+        details.dataset.connections = field;
+        element(details, "summary", label("connections"));
+        for (const { sheet, t } of related) {
+          const el = element(details, "label", null, "pivot-row");
+          const input = element(el, "input");
+          input.type = "checkbox";
+          input.checked = (t.pivotLayout || initialLayout(t.pivotSource)).slicers.includes(field);
+          input.disabled = t === table;
+          input.onchange = () =>
+            commit(structuredClone(layout), { field, report: t, enabled: input.checked });
+          element(el, "span", sheet.name + " · " + (t.displayName || t.name));
+        }
+      }
       const options = element(box, "div", null, "pivot-options");
       options.dataset.slicer = field;
       const items = new Map(records.map((r) => [itemKey(r[field]), r[field]]));
@@ -322,6 +417,37 @@ export function renderPivotPanel(force = false) {
       }
     });
   }
+  const settings = element(panel, "section");
+  for (const key of ["bottom", "right", "subtotals"]) {
+    const el = element(settings, "label", null, "pivot-row");
+    const input = element(el, "input");
+    input.type = "checkbox";
+    input.dataset.pivotTotal = key;
+    input.checked = !!layout.totals?.[key];
+    input.onchange = () => commit({ ...layout, totals: { ...layout.totals, [key]: input.checked } }, false);
+    element(el, "span", label(key));
+  }
+  const row = element(settings, "div", null, "pivot-row");
+  const address = element(row, "input");
+  address.dataset.pivotAddress = "";
+  address.setAttribute("aria-label", label("copy"));
+  address.placeholder = "G1";
+  address.size = 6;
+  button(
+    row,
+    label("copy"),
+    () => {
+      try {
+        const { index, row, col } = copyToSource(table, address.value, label);
+        setActiveSheet(index);
+        if (state.activeSheetIndex === index) selectCellByKeyboard(row, col);
+      } catch (error) {
+        alert.textContent = error.message;
+        panel.scrollTop = 0;
+      }
+    },
+    "pivot-add",
+  ).dataset.pivotCopy = "";
   element(panel, "p", label("link"), "pivot-hint");
   panel.scrollTop = chooser ? 0 : top;
 }

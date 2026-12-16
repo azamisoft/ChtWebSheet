@@ -13,6 +13,7 @@ import {
   add,
   contentType,
 } from "./excel-xml.js";
+import { ensureSlicerName } from "./excel-slicer-writer.js";
 import { retainedPivots } from "./excel-pivot-layout.js";
 import { decodeRange } from "../ui/help-and-utilities.js";
 
@@ -37,7 +38,7 @@ const isPivotAnchor = (n) =>
   );
 export { isPivotAnchor };
 
-function sourceSignature(doc, model) {
+function sourceSignature(doc, model, resolve) {
   const source = child(doc, "cacheSource");
   const ref = child(source, "worksheetSource");
   if (source?.getAttribute("type") !== "worksheet" || !ref || relId(ref))
@@ -57,7 +58,7 @@ function sourceSignature(doc, model) {
   for (const c of Object.values(sheet.cells)) {
     if (c.row < top || c.row > bottom || c.col < left || c.col > right || (!c.formula && c.raw == null))
       continue;
-    values.push([c.row, c.col, c.formula || c.raw]);
+    values.push([c.row, c.col, c.formula ? [c.formula, resolve ? resolve(sheet, c) : c.cached] : c.raw]);
   }
   values.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   return signature([top, left, bottom, right, values]);
@@ -118,9 +119,12 @@ export async function capturePivots(zip, model, bookXml, sheets) {
     const paths = checkParts(parts);
     if (!parts.length || files.some((p) => !paths.has(p) && !parts.some((item) => relsPath(item.path) === p)))
       throw new Error("Unknown pivot part");
-    const owners = [await captureOwner(zip, book, xml(bookXml), paths, null)];
+    const bookRoot = xml(bookXml);
+    const sourceTabs = children(child(bookRoot, "sheets"), "sheet");
+    const owners = [await captureOwner(zip, book, bookRoot, paths, null)];
     for (const { path, name, root } of sheets) {
       const owner = await captureOwner(zip, path, root, paths, name);
+      owner.tabId = sourceTabs.find((s) => s.getAttribute("name") === name)?.getAttribute("sheetId");
       if (owner.links.length || owner.ext.length) owners.push(owner);
     }
     const reached = new Set(owners.flatMap((o) => o.links.map((l) => l.target)));
@@ -186,16 +190,41 @@ async function prepareOwner(zip, owner, model, paths) {
   };
 }
 
-export async function restorePivots(zip, model, types, report) {
+export async function restorePivots(zip, model, types, report, resolve) {
   const saved = retainedPivots(model);
   if (!saved) return false;
   try {
     const paths = checkParts(saved.parts);
     const owners = await Promise.all(saved.owners.map((o) => prepareOwner(zip, o, model, paths)));
+    // Excel's tabId is a sheetId, not the position in the workbook.
+    // Rebind after a reorder or whenever ExcelJS renumbers sheet IDs.
+    const doc = xml(owners.find((o) => o.path === book)?.text || (await zip.file(book).async("text")));
+    const sheets = children(child(doc, "sheets"), "sheet");
+    const tabs = new Map(
+      saved.owners
+        .filter((o) => o.tabId)
+        .map((o) => [
+          o.tabId,
+          sheets.find((s) => s.getAttribute("name") === o.name)?.getAttribute("sheetId"),
+        ]),
+    );
     const parts = saved.parts.map((part) => {
+      if (part.path.startsWith("xl/slicerCaches/")) {
+        const cache = xml(part.source);
+        let changed = false;
+        for (const node of children(child(cache, "pivotTables"), "pivotTable")) {
+          const old = node.getAttribute("tabId");
+          const id = tabs.get(old);
+          if (id && id !== old) {
+            node.setAttribute("tabId", id);
+            changed = true;
+          }
+        }
+        return changed ? { ...part, source: serialize(cache) } : part;
+      }
       if (!part.path.includes("pivotCacheDefinition")) return part;
       const source = xml(part.source);
-      if (part.key === sourceSignature(source, model)) return part;
+      if (part.key === sourceSignature(source, model, resolve)) return part;
       // Never present cached numbers as refreshed after the source changed.
       source.setAttribute("refreshOnLoad", "1");
       report?.("pivotRefresh");
@@ -210,7 +239,18 @@ export async function restorePivots(zip, model, types, report) {
       if (p.links) zip.file(relsPath(p.path), p.links);
       contentType(types, p.path, p.mime);
     }
-    return true;
+    const defined = child(doc, "definedNames");
+    for (const node of children(defined, "definedName")) {
+      if (saved.removedNames?.includes(node.getAttribute("name")) && node.textContent === "#N/A")
+        node.remove();
+    }
+    if (defined && !children(defined).length) defined.remove();
+    for (const p of parts.filter((part) => part.path.startsWith("xl/slicerCaches/"))) {
+      const name = xml(p.source).getAttribute("name");
+      if (name) ensureSlicerName(doc, name);
+    }
+    zip.file(book, serialize(doc));
+    return saved.removedAnchors || new Set();
   } catch {
     report?.("pivot");
     return false;

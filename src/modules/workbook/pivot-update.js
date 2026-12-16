@@ -1,3 +1,9 @@
+import {
+  activateAutoFilterTable,
+  reapplyVisibleTableAutoFilters,
+  syncAutoFilterStateToMatchingTable,
+} from "../data/sort-and-autofilter.js";
+import { decodeCell } from "../ui/help-and-utilities.js";
 import { state } from "../../app-core.js";
 import { getSheetId } from "./saving-and-export.js";
 import {
@@ -45,11 +51,13 @@ export function readPivotSource(spec) {
   return { headers, records, source };
 }
 
-function prepare(sheet, table, index, layout, data, label) {
+function prepare(sheet, table, index, layout, data, label, create = false) {
   if (isSheetProtected(sheet)) throw Error(label("locked"));
   const old = table.range;
-  if (!bounded(old, sheet) || !validLayout(layout, data.headers.length)) throw Error(label("invalid"));
-  if (!table.pivotStamp || reportStamp(sheet, old) !== table.pivotStamp) throw Error(label("changed"));
+  if ((!create && !bounded(old, sheet)) || !validLayout(layout, data.headers.length))
+    throw Error(label("invalid"));
+  if (!create && (!table.pivotStamp || reportStamp(sheet, old) !== table.pivotStamp))
+    throw Error(label("changed"));
   const output = reportMatrix(layout, data.headers, data.records, label);
   if (!output) throw Error(label("invalid"));
   const range = {
@@ -62,7 +70,7 @@ function prepare(sheet, table, index, layout, data, label) {
     range.bottom > 1048576 ||
     range.right > 16384 ||
     (data.source === sheet && intersects(range, table.pivotSource.range)) ||
-    sheet.tables.some((t) => t !== table && t.range && intersects(range, t.range)) ||
+    sheet.tables?.some((t) => t !== table && t.range && intersects(range, t.range)) ||
     sheet.merges?.some((m) => intersects(range, m))
   )
     throw Error(label("occupied"));
@@ -73,9 +81,10 @@ function prepare(sheet, table, index, layout, data, label) {
       if (cell?.formula || (cell?.raw != null && cell.raw !== "") || arrayCell(sheet, i, j))
         throw Error(label("occupied"));
     }
-  return { sheet, table, index, layout, range, output };
+  return { sheet, table, index, layout, range, output, create };
 }
-function writeReport({ sheet, table, layout, range, output }) {
+function writeReport({ sheet, table, layout, range, output, create }) {
+  if (create) (sheet.tables ??= []).push(table);
   const old = table.range;
   ensureSheetSize(sheet, range.bottom, range.right);
   for (let i = old.top; i <= old.bottom; i++)
@@ -112,14 +121,25 @@ export function updateReport(target, next, link, label) {
         (!link || !table.pivotSource || sourceKey(table.pivotSource) !== sourceKey(target.pivotSource))
       )
         continue;
-      const layout =
-        table === target
-          ? next
-          : {
-              ...(table.pivotLayout || initialLayout(table.pivotSource)),
-              slicers: [...next.slicers],
-              selections: structuredClone(next.selections),
-            };
+      let layout = next;
+      if (table !== target) {
+        layout = structuredClone(table.pivotLayout || initialLayout(table.pivotSource));
+        if (link !== true) {
+          const { field, report, enabled } = link;
+          if (report && report !== table) continue;
+          const connected = layout.slicers.includes(field);
+          const existing = (target.pivotLayout || initialLayout(target.pivotSource)).slicers.includes(field);
+          if (!report && !connected && existing) continue;
+          if (enabled === false || !next.slicers.includes(field)) {
+            layout.slicers = layout.slicers.filter((i) => i !== field);
+            delete layout.selections[field];
+          } else {
+            if (!connected) layout.slicers.push(field);
+            if (next.selections[field]) layout.selections[field] = [...next.selections[field]];
+            else delete layout.selections[field];
+          }
+        }
+      }
       const plan = prepare(sheet, table, index, layout, data, label);
       if (plans.some((p) => p.sheet === sheet && intersects(plan.range, p.range)))
         throw Error(label("occupied"));
@@ -127,12 +147,75 @@ export function updateReport(target, next, link, label) {
     }
   });
   if (!plans.some((p) => p.table === target)) throw Error(label("invalid"));
-  const indexes = plans.map((p) => p.index);
+  applyPlans(plans, label);
+}
+
+export function copyToSource(target, address, label) {
+  const pos = decodeCell(address.trim());
+  const data = readPivotSource(target.pivotSource);
+  if (
+    !pos ||
+    !data ||
+    !Number.isSafeInteger(pos.row) ||
+    !Number.isSafeInteger(pos.col) ||
+    pos.row < 1 ||
+    pos.col < 1
+  )
+    throw Error(label("invalid"));
+  const sheet = data.source;
+  const index = state.model.sheets.indexOf(sheet);
+  const { sheet: name, range, valueIndex } = target.pivotSource;
+  const layout = structuredClone(target.pivotLayout || initialLayout(target.pivotSource));
+  const table = {
+    pivotSource: { sheet: name, range: { ...range }, valueIndex },
+    name: "Pivot_" + crypto.randomUUID().replaceAll("-", ""),
+    id: crypto.randomUUID(),
+    range: { top: pos.row, left: pos.col, bottom: pos.row - 1, right: pos.col - 1 },
+    showHeaderRow: true,
+    showFilterButton: false,
+    style: "PivotStyleMedium9",
+  };
+  applyPlans([prepare(sheet, table, index, layout, data, label, true)], label);
+  return { index, ...pos };
+}
+
+function applyPlans(plans, label) {
+  const indexes = [...new Set(plans.map((p) => p.index))];
+  changeSheets(indexes, label, () => plans.forEach(writeReport));
+}
+
+export function updateTableSlicer(table, field, selected, label) {
+  const sheet = state.model.sheets[state.activeSheetIndex];
+  if (isSheetProtected(sheet)) throw Error(label("locked"));
+  if (
+    !sheet.tables?.includes(table) ||
+    table.pivotSource ||
+    !Number.isInteger(field) ||
+    field < 0 ||
+    field > table.range.right - table.range.left ||
+    table.showHeaderRow === false
+  )
+    throw Error(label("invalid"));
+  changeSheets([state.activeSheetIndex], label, () => {
+    const controls = (table.tableSlicers ??= []);
+    if (!controls.some((s) => s.field === field)) controls.push({ field });
+    if (selected !== undefined) {
+      const filter = activateAutoFilterTable(sheet, table);
+      const col = table.range.left + field;
+      if (selected.length) filter.criteria[col] = selected;
+      else delete filter.criteria[col];
+      syncAutoFilterStateToMatchingTable(sheet);
+      reapplyVisibleTableAutoFilters(sheet);
+    }
+  });
+}
+
+function changeSheets(indexes, label, change) {
   const sheetsBefore = captureSheetsForHistory(indexes);
   const range = activeSelectionRange(),
     ranges = activeSelectionRanges();
   try {
-    plans.forEach(writeReport);
+    change();
     state.hf = buildFormulaEngine(state.model);
     refreshWorkbookChartsFromSources();
     pushHistory({

@@ -33,6 +33,7 @@ export function reportStamp(sheet, r) {
 }
 
 export function initialLayout(source) {
+  if (source.layout) return structuredClone(source.layout);
   return {
     rows: [0],
     columns: [],
@@ -110,7 +111,7 @@ function uniqueNames(names) {
   });
 }
 
-export function reportMatrix(layout, headers, records, label) {
+export function reportMatrix(layout, headers, records, label, onGroups) {
   const { rows, columns, values, selections } = layout;
   const filters = Object.entries(selections).map(([i, list]) => [i, new Set(list)]);
   const selected = records.filter((row) => filters.every(([i, set]) => set.has(itemKey(row[i]))));
@@ -122,13 +123,24 @@ export function reportMatrix(layout, headers, records, label) {
       [label("empty"), ...Array(labels.length + values.length - 1).fill("")],
     ];
   const keys = (fields) => selected.map((row) => fields.map((i) => row[i] ?? label("blank")));
+  const totals = (grand) => ({
+    grand,
+    subtotals: !!layout.totals?.subtotals,
+    labels(prefix, levels) {
+      const text = prefix.length ? prefix.at(-1) + " Total" : "Grand Total";
+      return [...prefix.slice(0, -1), text, ...Array(levels - Math.max(1, prefix.length)).fill("")];
+    },
+  });
   const matrix = groupedMatrix(
     {
       rows: keys(rows),
       columns: columns.length ? keys(columns) : undefined,
       values: selected,
+      onGroups,
       measures: values.map((v) => ({ index: v.field, op: v.op })),
       headers: 0,
+      rowTotals: totals(layout.totals?.bottom),
+      colTotals: totals(layout.totals?.right),
       rowDepth: 0,
       colDepth: 0,
     },

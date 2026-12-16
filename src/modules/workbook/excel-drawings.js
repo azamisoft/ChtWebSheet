@@ -58,7 +58,7 @@ function drawingKey(image) {
   });
 }
 
-function relationshipAttributes(node) {
+export function relationshipAttributes(node) {
   return [node, ...node.getElementsByTagName("*")].flatMap((el) =>
     Array.from(el.attributes).filter(
       (a) => a.namespaceURI === "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
@@ -305,7 +305,7 @@ export function nativeObject(image) {
   return !!(image.chart?.series?.length || image.shape);
 }
 
-async function drawingTarget(zip, sheetPath, root, types, index) {
+export async function drawingTarget(zip, sheetPath, root, types, index) {
   const links = await relationships(zip, sheetPath);
   const drawing = child(root, "drawing");
   if (drawing) {
@@ -348,6 +348,7 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
   let id = Math.max(0, ...descendants(doc, "cNvPr").map((el) => Number(el.getAttribute("id")) || 0));
   for (const source of slicers) {
     const anchor = xml(source);
+    if (descendants(anchor,"slicer").some(n=>hasPivots.has?.(n.getAttribute("name")))) continue;
     if (!isPivotAnchor(anchor) || relationshipAttributes(anchor).length) {
       warn("pivot",sheet.name);
       continue;

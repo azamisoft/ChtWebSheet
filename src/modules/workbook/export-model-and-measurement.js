@@ -1,3 +1,4 @@
+import { rebuildNative } from "./excel-pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
 import { spillFor } from "../formula/excel-arrays.js";
@@ -1944,9 +1945,9 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
 function exportSheetTablesToExcel(sheet, worksheet, tableNames = new Set(), options = {}) {
   (sheet.tables || []).forEach((table, index) => {
     if (!table?.range) return;
-    if (table.pivotNative && !table.pivotLayout && options.model?.excelPivots) return;
+    if (table.pivotNative && options.model?.excelPivots && !rebuildNative(options.model, table)) return;
     if (table.pivotSource && options.pivots) {
-      const plan = nativePivotPlan(options.model, sheet, table);
+      const plan = nativePivotPlan(options.model, sheet, table, (source,cell) => liveFormulaResult(source, getSheetId(source.name), cell, options));
       if (plan) { options.pivots.push(plan); return; }
       options.report?.("pivot",sheet.name);
     }

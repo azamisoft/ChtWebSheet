@@ -9,140 +9,230 @@ import {
   relsPath,
   serialize,
   xml,
+  descendants,
 } from "./excel-xml.js";
 import { columnName } from "../ui/help-and-utilities.js";
+import {
+  bounded,
+  intersects,
+  initialLayout,
+  itemKey,
+  reportMatrix,
+  reportStamp,
+  sourceKey,
+  validLayout,
+} from "./pivot-layout.js";
+import { writeSlicers } from "./excel-slicer-writer.js";
 
 const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
 const ref = (r) => columnName(r.left) + r.top + ":" + columnName(r.right) + r.bottom;
-const at = (sheet, row, col) => sheet.cells[row + ":" + col]?.raw;
+const at = (s, i, j) => s.cells[i + ":" + j]?.raw;
+const opNames = {
+  SUM: "sum",
+  COUNT: "countNums",
+  COUNTA: "count",
+  AVERAGE: "average",
+  MIN: "min",
+  MAX: "max",
+  PRODUCT: "product",
+};
+const list = (name, entries) =>
+  "<" + name + ' count="' + entries.length + '">' + entries.join("") + "</" + name + ">";
 
-// Only promote a CWS summary if both the source and the output still describe
-// the same grouping. Otherwise the ordinary table exporter keeps user edits.
-export function nativePivotPlan(model, sheet, table) {
+// A PivotField item indexes a cache sharedItem. A row/column item indexes
+// the PivotField item instead. Use one dictionary per source column and
+// retain every record, including records hidden by the current slicers.
+function dictionary(records, field) {
+  const keys = new Map(),
+    values = [];
+  for (const row of records) {
+    const k = itemKey(row[field]);
+    if (!keys.has(k)) {
+      keys.set(k, values.length);
+      values.push(row[field]);
+    }
+  }
+  return { keys, values };
+}
+
+export function nativePivotPlan(model, sheet, table, resolve) {
   const spec = table.pivotSource;
-  const layout = table.pivotLayout;
-  if (
-    layout &&
-    (layout.rows.length !== 1 ||
-      layout.rows[0] !== 0 ||
-      layout.columns.length ||
-      layout.slicers.length ||
-      layout.values.length !== 2 ||
-      layout.values[0].field !== 0 ||
-      layout.values[0].op !== "COUNTA" ||
-      layout.values[1].op !== "SUM" ||
-      layout.values[1].field !== spec.valueIndex)
-  )
-    return null;
   const source = model.sheets.find((s) => s.name === spec.sheet);
   const r = spec.range,
     t = table.range;
   if (
     !source ||
-    !r ||
-    !t ||
-    t.right - t.left !== 2 ||
-    !(spec.valueIndex > 0 && spec.valueIndex <= r.right - r.left) ||
-    ![r.top, r.bottom, r.left, r.right, t.top, t.bottom, t.left, t.right].every(
-      (n) => Number.isInteger(n) && n > 0,
-    ) ||
-    r.bottom > source.rowCount ||
-    r.right > source.colCount ||
-    r.bottom <= r.top ||
-    r.right <= r.left
+    (source === sheet && intersects(r, t)) ||
+    !bounded(r, source) ||
+    !bounded(t, sheet) ||
+    r.top === r.bottom ||
+    (table.pivotStamp && table.pivotStamp !== reportStamp(sheet, t))
   )
     return null;
+  const layout = table.pivotLayout || initialLayout(spec);
   const fields = [];
   for (let c = r.left; c <= r.right; c++) {
     const v = at(source, r.top, c);
-    if (
-      typeof v !== "string" ||
-      !v.trim() ||
-      v.startsWith("=") ||
-      fields.some((f) => f.toLowerCase() === v.toLowerCase())
-    )
-      return null;
+    if (typeof v !== "string" || !v.trim() || v.length > 255 || v.startsWith("=")) return null;
     fields.push(v);
   }
-  const groups = new Map(),
-    records = [];
-  for (let row = r.top + 1; row <= r.bottom; row++) {
-    const label = at(source, row, r.left);
-    if (typeof label !== "string" || !label.trim() || label.startsWith("=")) return null;
-    if (!groups.has(label)) groups.set(label, { i: groups.size, n: 0, sum: 0 });
-    const group = groups.get(label);
-    group.n++;
-    const line = ['<x v="' + group.i + '"/>'];
-    for (let c = r.left + 1; c <= r.right; c++) {
-      const v = at(source, row, c);
-      if (c === r.left + spec.valueIndex) {
-        if (typeof v !== "number" || !Number.isFinite(v)) return null;
-        group.sum += v;
-      }
-      if (typeof v === "string" && v.startsWith("=")) return null;
-      if (v == null) line.push("<m/>");
-      else if (typeof v === "number" && Number.isFinite(v)) line.push('<n v="' + v + '"/>');
-      else if (typeof v === "string") line.push('<s v="' + escapeXml(v) + '"/>');
-      else if (typeof v === "boolean") line.push('<b v="' + Number(v) + '"/>');
-      else return null;
+  if (
+    new Set(fields.map(itemKey)).size !== fields.length ||
+    !validLayout(layout, fields.length) ||
+    layout.values.some((v) => !Object.hasOwn(opNames, v.op))
+  )
+    return null;
+  const records = [];
+  for (let i = r.top + 1; i <= r.bottom; i++) {
+    const record = [];
+    for (let c = r.left; c <= r.right; c++) {
+      const cell = source.cells[i + ":" + c];
+      const value = cell?.formula ? (resolve ? resolve(source, cell) : cell.cached) : cell?.raw;
+      if (
+        (cell?.formula && value == null) ||
+        (value != null && typeof value !== "boolean" && typeof value !== "string" && !Number.isFinite(value))
+      )
+        return null;
+      record.push(value === "" ? null : (value ?? null));
     }
-    records.push("<r>" + line.join("") + "</r>");
+    records.push(record);
   }
-  if (
-    groups.size !== t.bottom - t.top ||
-    new Set([...groups.keys()].map((v) => v.toLowerCase())).size !== groups.size
-  )
-    return null;
-  const order = [];
-  for (let row = t.top + 1; row <= t.bottom; row++) {
-    const item = groups.get(at(sheet, row, t.left));
-    if (!item || item.n !== at(sheet, row, t.left + 1) || item.sum !== at(sheet, row, t.left + 2))
-      return null;
-    order.push(item.i);
+  const dictionaries = fields.map((_, i) => dictionary(records, i));
+  for (const i of layout.slicers) {
+    if (layout.selections[i]?.some((k) => !dictionaries[i].keys.has(k))) return null;
   }
-  if (new Set(order).size !== order.length) return null;
-  const captions = [0, 1, 2].map((i) => at(sheet, t.top, t.left + i));
-  if (
-    captions.some((v) => typeof v !== "string" || !v.trim()) ||
-    captions[0] !== fields[0] ||
-    captions[1] === captions[2]
-  )
-    return null;
-  return {
-    tableId: table.id,
-    source: source.name,
-    range: ref(r),
-    destination: sheet.name,
-    target: ref(t),
+  // Compare the computed body to what the user can see. The group engine
+  // supplies its actual sorted members; never split localized captions.
+  let rowItems, colItems;
+  const axis = (groups, ids) =>
+    groups.map((g) => ({
+      level: g.totalLevel,
+      indexes: ids
+        .slice(0, g.totalLevel ?? ids.length)
+        .map((i) => dictionaries[i].keys.get(itemKey(g.items[0].val[i]))),
+    }));
+  const matrix = reportMatrix(
+    layout,
     fields,
-    labels: [...groups.keys()],
     records,
-    order,
-    measure: spec.valueIndex,
+    (key) => (key === "blank" ? "(空白)" : key),
+    (rg, cg) => {
+      rowItems = axis(rg, layout.rows);
+      colItems = axis(cg, layout.columns);
+    },
+  );
+  // Excel may expand a column hierarchy to several header rows on
+  // refresh, and may suppress repeating labels in tabular layout.
+  const depth = table.pivotLayout ? 1 : (table.pivotHeaderDepth ?? 1);
+  if (
+    !matrix ||
+    !rowItems ||
+    !colItems ||
+    !Number.isInteger(depth) ||
+    depth < 1 ||
+    matrix.length + depth - 1 !== t.bottom - t.top + 1 ||
+    matrix[0].length !== t.right - t.left + 1
+  )
+    return null;
+  for (let i = 1; i < matrix.length; i++)
+    for (let j = 0; j < matrix[i].length; j++) {
+      const expected = matrix[i][j],
+        actual = at(sheet, t.top + depth + i - 1, t.left + j);
+      if ((expected ?? "") === (actual ?? "")) continue;
+      if (
+        table.pivotNative &&
+        !table.pivotLayout &&
+        i > 1 &&
+        j < layout.rows.length &&
+        (actual == null || actual === "") &&
+        matrix[i].slice(0, j + 1).every((v, k) => v === matrix[i - 1][k])
+      )
+        continue;
+      return null;
+    }
+  const used = new Set(fields.map(itemKey));
+  const captions = layout.values.map(({ field, op }, i) => {
+    const original = layout.columns.length ? null : at(sheet, t.top, t.left + layout.rows.length + i);
+    const base = String(original || op + " / " + fields[field]);
+    let name = base,
+      suffix = 2;
+    while (used.has(itemKey(name))) name = base + " (" + suffix++ + ")";
+    used.add(itemKey(name));
+    return name;
+  });
+  if (captions.some((x) => x.length > 255)) return null;
+  return {
+    source: spec.sheet,
+    range: ref(r),
+    target: ref(t),
+    destination: sheet.name,
+    tableId: table.id,
+    key: sourceKey(spec),
+    depth,
+    layout,
+    fields,
+    dictionaries,
+    records,
     captions,
+    rowItems,
+    colItems,
+    slicerViews: spec.slicerViews,
+    preferredName: table.pivotNative ? table.name : null,
   };
 }
 
-function pivotXml(plan, cache, name) {
-  const { source, range, fields, records, order, labels, target, captions, measure } = plan;
-  const count = fields.length;
-  const cacheFields = fields
-    .map((field, i) => {
-      const shared =
-        i === 0
-          ? '<sharedItems count="' +
-            labels.length +
-            '">' +
-            labels.map((v) => '<s v="' + escapeXml(v) + '"/>').join("") +
-            "</sharedItems>"
-          : i === measure
-            ? '<sharedItems containsSemiMixedTypes="0" containsNonDate="1" containsString="0" containsNumber="1"/>'
-            : "<sharedItems/>";
-      return '<cacheField name="' + escapeXml(field) + '" numFmtId="0">' + shared + "</cacheField>";
-    })
-    .join("");
+function sharedXml({ values }) {
+  const types = new Set();
+  const items = values.map((value) => {
+    if (value == null) {
+      types.add("m");
+      return "<m/>";
+    }
+    const tag = { boolean: "b", number: "n", string: "s" }[typeof value];
+    types.add(tag);
+    return "<" + tag + ' v="' + (tag === "b" ? Number(value) : escapeXml(value)) + '"/>';
+  });
+  const flags = {
+    containsBlank: types.delete("m"),
+    containsNumber: types.has("n"),
+    containsString: types.has("s") || types.has("b"),
+    containsMixedTypes: types.size > 1,
+    containsSemiMixedTypes: types.has("s") || types.has("b") || types.size === 0,
+    containsInteger: types.has("n") && values.every((v) => typeof v !== "number" || Number.isInteger(v)),
+    longText: values.some((v) => v?.length > 255),
+  };
+  return (
+    '<sharedItems count="' +
+    values.length +
+    '" ' +
+    Object.entries(flags)
+      .map(([k, v]) => k + '="' + Number(v) + '"')
+      .join(" ") +
+    ">" +
+    items.join("") +
+    "</sharedItems>"
+  );
+}
+
+function cacheXml({ fields, dictionaries, records, source, range }, xid) {
+  const fieldXml = fields.map(
+    (name, i) =>
+      '<cacheField name="' +
+      escapeXml(name) +
+      '" numFmtId="0">' +
+      sharedXml(dictionaries[i]) +
+      "</cacheField>",
+  );
+  const ext = xid
+    ? '<extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="' +
+      x14 +
+      '"><x14:pivotCacheDefinition pivotCacheId="' +
+      xid +
+      '"/></ext></extLst>'
+    : "";
   const def =
     '<pivotCacheDefinition xmlns="' +
     main +
@@ -156,73 +246,124 @@ function pivotXml(plan, cache, name) {
     '" sheet="' +
     escapeXml(source) +
     '"/></cacheSource>' +
-    '<cacheFields count="' +
-    count +
-    '">' +
-    cacheFields +
-    "</cacheFields></pivotCacheDefinition>";
+    list("cacheFields", fieldXml) +
+    ext +
+    "</pivotCacheDefinition>";
+  const data = records.map(
+    (row) =>
+      "<r>" +
+      row.map((value, i) => '<x v="' + dictionaries[i].keys.get(itemKey(value)) + '"/>').join("") +
+      "</r>",
+  );
   const rows =
     '<pivotCacheRecords xmlns="' +
     main +
     '" count="' +
     records.length +
     '">' +
-    records.join("") +
+    data.join("") +
     "</pivotCacheRecords>";
-  const pivotFields = fields
-    .map((_, i) => {
-      if (i) return '<pivotField showAll="0"' + (i === measure ? ' dataField="1"' : "") + "/>";
+  return { def, rows };
+}
+
+function axisXml(axis, ids, tuples, measures) {
+  const multi = measures > 1;
+  const fields = multi ? [...ids, -2] : ids;
+  const entries = tuples.flatMap((tuple) =>
+    Array.from({ length: measures }, (_, i) => {
+      const indexes = multi ? [...tuple.indexes, i] : tuple.indexes;
+      const type = tuple.level == null ? "" : tuple.level === 0 ? ' t="grand"' : ' t="default"';
       return (
-        '<pivotField axis="axisRow" dataField="1" showAll="0" defaultSubtotal="0"><items count="' +
-        order.length +
-        '">' +
-        order.map((j) => '<item x="' + j + '"/>').join("") +
-        "</items></pivotField>"
+        "<i" +
+        type +
+        (i ? ' i="' + i + '"' : "") +
+        ">" +
+        indexes.map((x) => '<x v="' + x + '"/>').join("") +
+        "</i>"
       );
-    })
-    .join("");
-  const table =
+    }),
+  );
+  return (
+    (fields.length
+      ? list(
+          axis + "Fields",
+          fields.map((i) => '<field x="' + i + '"/>'),
+        )
+      : "") + list(axis + "Items", entries)
+  );
+}
+
+function reportXml(plan, cache, name) {
+  const { layout, fields, dictionaries, captions, target, rowItems, colItems } = plan;
+  const { rows, columns, values, slicers, selections } = layout;
+  const pf = fields.map((_, i) => {
+    const axis = rows.includes(i) ? "axisRow" : columns.includes(i) ? "axisCol" : null;
+    const subtotal =
+      !!layout.totals?.subtotals && (rows.slice(0, -1).includes(i) || columns.slice(0, -1).includes(i));
+    const keys = selections[i] && new Set(selections[i]);
+    const items =
+      axis || slicers.includes(i)
+        ? list(
+            "items",
+            dictionaries[i].values
+              .map((v, j) => '<item x="' + j + '"' + (keys && !keys.has(itemKey(v)) ? ' h="1"' : "") + "/>")
+              .concat(subtotal ? ['<item t="default"/>'] : []),
+          )
+        : "";
+    return (
+      '<pivotField showAll="0" defaultSubtotal="' +
+      Number(subtotal) +
+      '" subtotalTop="0" outline="0" compact="0"' +
+      (axis ? ' axis="' + axis + '"' : "") +
+      (values.some((v) => v.field === i) ? ' dataField="1"' : "") +
+      ">" +
+      items +
+      "</pivotField>"
+    );
+  });
+  const data = values.map(
+    ({ field, op }, i) =>
+      '<dataField name="' + escapeXml(captions[i]) + '" fld="' + field + '" subtotal="' + opNames[op] + '"/>',
+  );
+  return (
     '<pivotTableDefinition xmlns="' +
     main +
     '" name="' +
-    name +
+    escapeXml(name) +
     '" cacheId="' +
     cache +
-    '" dataCaption="Values" rowGrandTotals="0" colGrandTotals="0" compact="0" compactData="0" createdVersion="6" updatedVersion="6" minRefreshableVersion="3">' +
+    '" dataCaption="Values" rowGrandTotals="' +
+    Number(!!layout.totals?.right) +
+    '" colGrandTotals="' +
+    Number(!!layout.totals?.bottom) +
+    '" compact="0" compactData="0" outline="0" createdVersion="6" updatedVersion="6" minRefreshableVersion="3">' +
     '<location ref="' +
     target +
-    '" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="' +
-    count +
-    '">' +
-    pivotFields +
-    "</pivotFields>" +
-    '<rowFields count="1"><field x="0"/></rowFields><rowItems count="' +
-    order.length +
-    '">' +
-    order.map((_, i) => '<i><x v="' + i + '"/></i>').join("") +
-    "</rowItems>" +
-    '<colFields count="1"><field x="-2"/></colFields><colItems count="2"><i><x/></i><i i="1"><x v="1"/></i></colItems>' +
-    '<dataFields count="2"><dataField name="' +
-    escapeXml(captions[1]) +
-    '" fld="0" subtotal="count"/><dataField name="' +
-    escapeXml(captions[2]) +
-    '" fld="' +
-    measure +
-    '" subtotal="sum"/></dataFields>' +
-    '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/></pivotTableDefinition>';
-  return { def, rows, table };
+    '" firstHeaderRow="1" firstDataRow="' +
+    plan.depth +
+    '" firstDataCol="' +
+    rows.length +
+    '"/>' +
+    list("pivotFields", pf) +
+    axisXml("row", rows, rowItems, 1) +
+    axisXml("col", columns, colItems, values.length) +
+    list("dataFields", data) +
+    '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/></pivotTableDefinition>'
+  );
 }
 
 export async function writeNewPivots(zip, model, plans, types) {
   if (!plans?.length) return;
-  const book = "xl/workbook.xml";
-  const doc = xml(await zip.file(book).async("text")),
+  const book = "xl/workbook.xml",
+    doc = xml(await zip.file(book).async("text")),
     rels = await relationships(zip, book);
   const before = children(doc).find((n) =>
     /^(smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishItems|extLst)$/.test(n.localName),
   );
   const caches = child(doc, "pivotCaches") || add(doc, "pivotCaches", {}, before);
-  const names = new Set();
+  const names = new Set(),
+    shared = new Map();
+  let maxXid = 0;
   for (const file of zip.file(/^xl\/pivotTables\/pivotTable\d+\.xml$/)) {
     names.add(
       xml(await file.async("text"))
@@ -230,41 +371,75 @@ export async function writeNewPivots(zip, model, plans, types) {
         ?.toLowerCase(),
     );
   }
-  let id = Math.max(0, ...children(caches, "pivotCache").map((c) => Number(c.getAttribute("cacheId")) || 0));
-  for (const plan of plans) {
-    do {
-      id++;
-    } while (
-      zip.file("xl/pivotTables/pivotTable" + id + ".xml") ||
-      zip.file("xl/pivotCache/pivotCacheDefinition" + id + ".xml") ||
-      names.has("pivottable" + id)
-    );
-    const part = "xl/pivotTables/pivotTable" + id + ".xml";
-    const def = "xl/pivotCache/pivotCacheDefinition" + id + ".xml",
-      records = "xl/pivotCache/pivotCacheRecords" + id + ".xml";
-    const data = pivotXml(plan, id, "PivotTable" + id);
-    for (const [path, kind, text] of [
-      [part, "pivotTable", data.table],
-      [def, "pivotCacheDefinition", data.def],
-      [records, "pivotCacheRecords", data.rows],
-    ]) {
-      zip.file(path, text);
-      contentType(types, path, mime + kind + "+xml");
-    }
-    const cache = add(caches, "pivotCache", { cacheId: id });
-    cache.setAttributeNS(rel, "r:id", relation(rels, "pivotCacheDefinition", def.slice(3)));
-    const index = model.sheets.findIndex((s) => s.name === plan.destination);
-    const sheet = "xl/worksheets/sheet" + (index + 1) + ".xml";
-    for (const [path, kind, target] of [
-      [sheet, "pivotTable", "../" + part.slice(3)],
-      [part, "pivotCacheDefinition", "../" + def.slice(3)],
-      [def, "pivotCacheRecords", "pivotCacheRecords" + id + ".xml"],
-    ]) {
-      const links = await relationships(zip, path);
-      relation(links, kind, target);
-      zip.file(relsPath(path), serialize(links));
+  for (const file of zip.file(/^xl\/pivotCache\/pivotCacheDefinition\d+\.xml$/)) {
+    for (const ext of descendants(xml(await file.async("text")), "pivotCacheDefinition")) {
+      maxXid = Math.max(maxXid, Number(ext.getAttribute("pivotCacheId")) || 0);
     }
   }
+  let cacheId = Math.max(
+    0,
+    ...children(caches, "pivotCache").map((c) => Number(c.getAttribute("cacheId")) || 0),
+  );
+  let partId = 0;
+  const write = (path, kind, text) => {
+    zip.file(path, text);
+    contentType(types, path, mime + kind + "+xml");
+  };
+  async function connect(path, kind, target) {
+    const links = await relationships(zip, path);
+    relation(links, kind, target);
+    zip.file(relsPath(path), serialize(links));
+  }
+  for (const plan of plans) {
+    const index = model.sheets.findIndex((s) => s.name === plan.destination);
+    const sheet = children(child(doc, "sheets"), "sheet")[index];
+    const sheetPath = "xl/worksheets/sheet" + (index + 1) + ".xml";
+    if (!sheet) throw Error("Invalid pivot destination");
+    let cache = shared.get(plan.key);
+    if (!cache) {
+      do {
+        cacheId++;
+      } while (
+        zip.file("xl/pivotCache/pivotCacheDefinition" + cacheId + ".xml") ||
+        zip.file("xl/pivotCache/pivotCacheRecords" + cacheId + ".xml")
+      );
+      const path = "xl/pivotCache/pivotCacheDefinition" + cacheId + ".xml",
+        file = "pivotCacheRecords" + cacheId + ".xml";
+      const xid = plans.some((p) => p.key === plan.key && p.layout.slicers.length) ? ++maxXid : 0;
+      const { def, rows } = cacheXml(plan, xid);
+      write(path, "pivotCacheDefinition", def);
+      write("xl/pivotCache/" + file, "pivotCacheRecords", rows);
+      add(caches, "pivotCache", { cacheId }).setAttributeNS(
+        rel,
+        "r:id",
+        relation(rels, "pivotCacheDefinition", path.slice(3)),
+      );
+      await connect(path, "pivotCacheRecords", file);
+      cache = { id: cacheId, xid, path, views: [] };
+      shared.set(plan.key, cache);
+    }
+    let part;
+    do {
+      part = "xl/pivotTables/pivotTable" + ++partId + ".xml";
+    } while (zip.file(part) || names.has("pivottable" + partId));
+    const name =
+      plan.preferredName && !names.has(plan.preferredName.toLowerCase())
+        ? plan.preferredName
+        : "PivotTable" + partId;
+    names.add(name.toLowerCase());
+    write(part, "pivotTable", reportXml(plan, cache.id, name));
+    await connect(sheetPath, "pivotTable", "../" + part.slice(3));
+    await connect(part, "pivotCacheDefinition", "../" + cache.path.slice(3));
+    cache.views.push({ name, tabId: sheet.getAttribute("sheetId"), index, sheetPath, plan });
+  }
+  await writeSlicers(
+    zip,
+    doc,
+    rels,
+    types,
+    [...shared.values()].filter((c) => c.xid),
+    model,
+  );
   zip.file(book, serialize(doc));
   zip.file(relsPath(book), serialize(rels));
 }
