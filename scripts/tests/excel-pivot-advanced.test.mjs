@@ -209,6 +209,17 @@ test("Advanced panel edits calculations, filtered percentages, grouping, report 
   await option("subtotals-0").selectOption("below");
   await option("op-0").selectOption("AVERAGE");
   await check({ D4: 15 });
+  await tab(0);
+  const subtotalFile = await save();
+  await capture("subtotal-field", subtotalFile);
+  const subtotalZip = await JSZip.loadAsync(subtotalFile);
+  assert.match(await subtotalZip.file("xl/pivotTables/pivotTable1.xml").async("text"), /avgSubtotal="1"/);
+  await open("subtotal-field.xlsx", subtotalFile);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ D4: 15 });
+  await tool("display");
+  assert.equal(await option("op-0").inputValue(), "AVERAGE");
   await option("display").selectOption("compact");
   await check({ A2: "North", C3: 10 });
   await tab(0);
@@ -253,7 +264,30 @@ test("Timeline filters update a bound chart, sibling reports and saved Excel dat
   await capture("timeline", file);
   const xml = await z.file(/^xl\/charts\/chart.*xml$/)[0].async("text");
   assert.match(xml, /\$C\$2:\$C\$2|\$C\$2</);
-  await open("timeline.xlsx", file);
+  assert.equal(z.file(/^xl\/pivotTables\/pivotTable\d+.xml$/).length, 2);
+  assert.equal(z.file(/^xl\/timelines\/timeline\d+.xml$/).length, 2);
+  assert.equal(z.file(/^xl\/timelineCaches\/timelineCache\d+.xml$/).length, 1);
+  const time = await z.file("xl/timelineCaches/timelineCache1.xml").async("text");
+  assert.match(time, /selection startDate="2025-01-01T00:00:00" endDate="2025-02-01T00:00:00"/);
+  assert.equal((time.match(/<pivotTable /g) || []).length, 2);
+  assert.match(xml, /<c:pivotSource><c:name>\[[^\]]+\.xlsx\]PivotTable2!PivotTable2<\/c:name>/);
+  for (const flag of [
+    "dropZoneFilter",
+    "dropZoneCategories",
+    "dropZoneSeries",
+    "dropZoneData",
+    "dropZonesVisible",
+  ])
+    assert.ok(xml.includes("c14:" + flag + ' val="1"'), flag);
+  // A third-party save can discard CWS metadata. Native parts must be sufficient.
+  for (const f of z.file(/^xl\/worksheets\/sheet\d+.xml$/)) {
+    const source = await f.async("text");
+    z.file(
+      f.name,
+      source.replace(/<ext uri="\{939AC294-8328-4F28-ABB7-005F133E9D72\}"[^>]*>[\s\S]*?<\/ext>/g, ""),
+    );
+  }
+  await open("timeline.xlsx", await z.generateAsync({ type: "nodebuffer" }));
   await tab(2);
   await check({ C2: 20 });
   const reopened = await chart();
@@ -263,6 +297,16 @@ test("Timeline filters update a bound chart, sibling reports and saved Excel dat
   assert.notEqual(await chart(), reopened);
   await tab(1);
   await check({ C4: 40 });
+  await tab(0);
+  const again = await save();
+  await capture("timeline-again", again);
+  const saved = await JSZip.loadAsync(again);
+  assert.doesNotMatch(await saved.file("xl/timelineCaches/timelineCache1.xml").async("text"), /<selection /);
+  assert.equal(saved.file(/^xl\/timelineCaches\/timelineCache\d+.xml$/).length, 1);
+  for (const f of saved.file(/^xl\/drawings\/drawing\d+.xml$/)) {
+    const text = await f.async("text");
+    assert.equal((text.match(/<tsle:timeslicer /g) || []).length, 1);
+  }
   assert.deepEqual(errors, []);
 });
 test("Structured source follows appended rows and keeps Excel name binding", async (t) => {
@@ -371,6 +415,19 @@ test("Native percent measures survive reload and numeric and manual groups can b
   await box.locator("[data-pivot-input=step]").fill("50");
   await box.locator('[data-group-field="1"]').getByText("適用", { exact: true }).click();
   await check({ B2: "0 – <50", D2: 70, B3: "0 – <50", B4: "50 – <100" });
+  await tab(0);
+  const grouped = await save();
+  await capture("grouped", grouped);
+  const groupedZip = await JSZip.loadAsync(grouped);
+  const cache = await groupedZip.file("xl/pivotCache/pivotCacheDefinition1.xml").async("text");
+  assert.match(cache, /<discretePr count="3">/);
+  assert.match(cache, /<rangePr [^>]+groupInterval="50"/);
+  await open("grouped.xlsx", grouped);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ B2: "0 – <50", D2: 70, B3: "0 – <50", B4: "50 – <100" });
+  assert.equal(await option("group-0").inputValue(), "custom");
+  assert.equal(await option("group-1").inputValue(), "number");
   assert.deepEqual(errors, []);
 });
 test("Real Excel dates honor 1904 epochs, whole quarters and invalid intervals without modifying the result", async (t) => {
@@ -445,5 +502,111 @@ test("Inserted source columns preserve calculated operands, timelines and field 
   await tool("timeline");
   await panel.locator('[data-timeline="3"]').getByText("2025-04", { exact: true }).click();
   await check({ A2: "South", D2: 13, C2: 50 });
+  assert.deepEqual(errors, []);
+});
+test("Native calculated fields and items keep their field identities and formulas on refresh", async (t) => {
+  const { panel, check, tool, option, save, tab, open, errors, edit } = await book(t);
+  const form = await tool("formulas");
+  async function add(name, formula) {
+    await form.locator("[data-pivot-input=name]").fill(name);
+    await form.locator("[data-pivot-input=formula]").fill(formula);
+    await form.getByText("適用", { exact: true }).click();
+  }
+  await add("Profit", "[Sales]-[Cost]");
+  await option("formulas").selectOption("calcItem");
+  await add("Delta", "[South]-[North]");
+  await check({ A5: "Delta", C5: 50, D5: 13, D2: 13 });
+  await tab(0);
+  async function inspect(name) {
+    const file = await save();
+    await capture(name, file);
+    const z = await JSZip.loadAsync(file);
+    const cache = await z.file("xl/pivotCache/pivotCacheDefinition1.xml").async("text");
+    assert.match(cache, /<cacheField name="Profit"[^>]+databaseField="0" formula="\(Sales-Cost\)"/);
+    assert.match(cache, /<calculatedItem formula="\(Region\[South\]-Region\[North\]\)"/);
+    assert.match(cache, /<s f="1" v="Delta"\/>/);
+    const pivot = await z.file("xl/pivotTables/pivotTable1.xml").async("text");
+    assert.match(pivot, /<item x="3" f="1"\/>/);
+    assert.match(pivot, /<dataField [^>]*fld="4"/);
+    return file;
+  }
+  await open("members.xlsx", await inspect("members"));
+  await tab(1);
+  await check({ A5: "Delta", D5: 13 });
+  await tab(0);
+  await edit("B2", "12");
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ C5: 48, D5: 11, D2: 15 });
+  await tab(0);
+  await inspect("members-again");
+  assert.deepEqual(errors, []);
+});
+test("Native date grouping and 1904 timeline preserve date types, calendar selection and editability", async (t) => {
+  const { tab, check, add, tool, option, save, open, panel, errors } = await book(t, false, true);
+  await add(2, "rows");
+  await tool("group");
+  await option("group-2").selectOption("year");
+  const d = await tool("timeline");
+  await d.getByText("+", { exact: true }).click();
+  await option("timeline-2").selectOption("quarter");
+  await d.getByText("2025 Q1").click();
+  await check({ B2: 2025, D2: 20, D3: 40 });
+  await tab(0);
+  const file = await save();
+  await capture("calendar", file);
+  const z = await JSZip.loadAsync(file);
+  const xml = await z.file("xl/pivotCache/pivotCacheDefinition1.xml").async("text");
+  assert.match(xml, /<rangePr [^>]+groupBy="years"/);
+  assert.match(xml, /<d v="2024-01-10T11:00:00"/);
+  const pivot = await z.file("xl/pivotTables/pivotTable1.xml").async("text");
+  const epoch = (Date.UTC(2025, 0, 1) - Date.UTC(1904, 0, 1)) / 86400000;
+  assert.ok(pivot.includes('operator="greaterThanOrEqual" val="' + epoch + '"'));
+  await open("calendar.xlsx", file);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ B2: 2025, D2: 20, D3: 40 });
+  await tool("timeline");
+  await d.getByText("2024 Q2").click();
+  await check({ B2: 2024, D2: 30 });
+  assert.deepEqual(errors, []);
+});
+test("Excel-native group caches stay separate, chart field button choices and unsupported formulas survive", async (t) => {
+  const { check, tool, option, insert, tab, panel, save, open, errors } = await book(t);
+  const form = await tool("formulas");
+  await form.locator("[data-pivot-input=name]").fill("Profit");
+  await form.locator("[data-pivot-input=formula]").fill("[Sales]-[Cost]");
+  await form.getByText("適用", { exact: true }).click();
+  await tab(0);
+  await insert();
+  await tool("group");
+  await option("group-0").selectOption("custom");
+  const box = panel.locator('[data-group-field="0"]');
+  await box.getByText("North", { exact: true }).click();
+  await box.getByText("West", { exact: true }).click();
+  await box.locator("[data-pivot-input=name]").fill("NW");
+  await box.getByText("適用", { exact: true }).click();
+  await panel.locator("[data-pivot-chart]").click();
+  await tab(0);
+  const z = await JSZip.loadAsync(await save());
+  const caches = z.file(/^xl\/pivotCache\/pivotCacheDefinition\d+.xml$/);
+  assert.equal(caches.length, 2);
+  const orig = await caches[0].async("text");
+  assert.match(orig, /formula="\(Sales-Cost\)"/);
+  const unsupported = orig.replace("(Sales-Cost)", "ROUND(Sales-Cost,0)");
+  z.file(caches[0].name, unsupported);
+  const chart = z.file(/^xl\/charts\/chart.*xml$/)[0];
+  const actual = await chart.async("text");
+  assert.match(actual, /dropZoneData val="1"/);
+  z.file(chart.name, actual.replace('dropZoneData val="1"', 'dropZoneData val="0"'));
+  await open("external.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await tab(2);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ A2: "NW", C2: 70 });
+  await tab(0);
+  const out = await JSZip.loadAsync(await save());
+  assert.equal(await out.file(caches[0].name).async("text"), unsupported);
+  assert.match(await out.file(/^xl\/charts\/chart.*xml$/)[0].async("text"), /dropZoneData val="0"/);
+  assert.equal(out.file(/^xl\/pivotCache\/pivotCacheDefinition\d+.xml$/).length, 2);
   assert.deepEqual(errors, []);
 });

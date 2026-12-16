@@ -1,3 +1,4 @@
+import {prepareChartNames,readPivotCharts} from "./excel-pivot-charts.js";
 import {overlappingHiddenRows,readHiddenRows,writeHiddenRows} from "./excel-row-visibility.js";
 import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-pivot-layout.js";
 import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
@@ -141,7 +142,7 @@ export async function captureExcelParts(buffer, model, theme) {
     .map(([key]) => key);
   await capturePivots(zip, model, bookXml, pivotOwners);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
-  for (const { name, root } of pivotOwners) readPivotLayouts(root, sheets.get(name), model);
+  for (const { name, root } of pivotOwners) {readPivotLayouts(root, sheets.get(name), model);readPivotCharts(sheets.get(name))}
 }
 
 function printNameSignature(sheet) {
@@ -254,6 +255,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   const types = xml(await zip.file("[Content_Types].xml").async("text"));
   const styles = xml(await zip.file("xl/styles.xml").async("text"));
   const pivots = await restorePivots(zip, model, types, report, (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {report}));
+  await prepareChartNames(zip,newPivots);
   const styleIds = new Map();
   for (const [index, sheet] of model.sheets.entries()) {
     const overlapping = overlappingHiddenRows(sheet);
@@ -278,7 +280,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     restoreConditions(sheet, root, styles, styleIds);
     await writeDrawings(zip, sheet, path, root, types, index, (key, object) =>
       report?.(key, sheet.name + " / " + object),
-      pivots,
+      pivots,newPivots,
     );
     let result = serialize(root);
     if (data) result = result.replace(/<sheetData\s*\/>/, () => data);

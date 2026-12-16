@@ -209,7 +209,7 @@ export async function restorePivots(zip, model, types, report, resolve) {
         ]),
     );
     const parts = saved.parts.map((part) => {
-      if (part.path.startsWith("xl/slicerCaches/")) {
+      if (part.path.startsWith("xl/slicerCaches/")||part.path.startsWith("xl/timelineCaches/")) {
         const cache = xml(part.source);
         let changed = false;
         for (const node of children(child(cache, "pivotTables"), "pivotTable")) {

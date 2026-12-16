@@ -1,3 +1,5 @@
+import { readNativeFields } from "./excel-pivot-fields.js";
+import { readTimelines } from "./excel-timelines.js";
 import { validStyle } from "./pivot-analytics.js";
 import { bindPivotSource, tableDataRange, rebindNativeOwners } from "./pivot-dependencies.js";
 import { add, child, children, xml, relativePart, descendants, relId, serialize } from "./excel-xml.js";
@@ -140,13 +142,10 @@ function targetPart(parts, part, kind) {
   const link = children(xml(part.links)).find((el) => el.getAttribute("Type")?.endsWith("/" + kind));
   if (link) return parts.get(relativePart(part.path, link.getAttribute("Target")));
 }
-function recoverLayout(def, cache, filters) {
+function recoverLayout(def, cache, filters, times, files, width) {
   if (
-    ["pivotFilters", "filters", "pageFields", "calculatedItems", "calculatedMembers"].some((tag) =>
-      child(def, tag),
-    ) ||
-    flag(def, "dataOnRows") ||
-    descendants(cache, "fieldGroup").length
+    ["pivotFilters", "pageFields", "calculatedItems", "calculatedMembers"].some((tag) => child(def, tag)) ||
+    flag(def, "dataOnRows")
   )
     return;
   const fields = children(child(cache, "cacheFields"), "cacheField");
@@ -210,7 +209,31 @@ function recoverLayout(def, cache, filters) {
     ),
   };
   const layout = { rows, columns, values, slicers, selections, totals };
-  return validLayout(layout, fields.length) ? layout : null;
+  const parents = [...rows.slice(0, -1), ...columns.slice(0, -1)];
+  if (!readNativeFields(cache, layout, width) || !readTimelines(def, cache, times, files, layout)) return;
+  const aggregateNames = {
+    sum: "SUM",
+    avg: "AVERAGE",
+    countA: "COUNTA",
+    count: "COUNT",
+    min: "MIN",
+    max: "MAX",
+    product: "PRODUCT",
+  };
+  for (const id of parents) {
+    const field = pivotFields[id];
+    if (!field) return;
+    const ops = Object.keys(aggregateNames).filter((k) => flag(field, k + "Subtotal"));
+    if (ops.length > 1) return;
+    const enabledHere = enabled(field, "defaultSubtotal") || ops.length;
+    if (!ops.length && enabledHere === totals.subtotals && !flag(field, "subtotalTop")) continue;
+    const key = rows.includes(id) ? layout.rows[rows.indexOf(id)] : layout.columns[columns.indexOf(id)];
+    (layout.subtotals ??= {})[key] = {
+      op: aggregateNames[ops[0]] || "auto",
+      position: enabledHere ? (flag(field, "subtotalTop") ? "above" : "below") : "none",
+    };
+  }
+  return validLayout(layout, width) ? layout : null;
 }
 
 export function adoptLocalPivots(model) {
@@ -221,12 +244,20 @@ export function adoptLocalPivots(model) {
     filters = [],
     views = [];
   for (const part of saved.parts) {
-    if (part.path.startsWith("xl/slicerCaches/")) {
+    if (/^xl\/(slicerCaches|timelineCaches)\//.test(part.path)) {
       const root = xml(part.source);
-      filters.push({ path: part.path, root, refs: children(child(root, "pivotTables")) });
+      filters.push({
+        path: part.path,
+        root,
+        time: part.path.startsWith("xl/timelineCaches/"),
+        refs: children(child(root, "pivotTables")),
+      });
     }
-    if (part.path.startsWith("xl/slicers/")) {
-      views.push({ path: part.path, items: children(xml(part.source), "slicer") });
+    if (/^xl\/(slicers|timelines)\//.test(part.path)) {
+      views.push({
+        path: part.path,
+        items: children(xml(part.source), part.path.startsWith("xl/timelines/") ? "timeline" : "slicer"),
+      });
     }
   }
   for (const owner of saved.owners) {
@@ -258,7 +289,6 @@ export function adoptLocalPivots(model) {
       ? tableDataRange(named)
       : decodeRange(src?.getAttribute("ref")?.replaceAll("$", ""));
     if (!from || !src || relId(src)) continue;
-    if (saved.parts.some((p) => /\/timelineCaches\//.test(p.path))) continue;
     const linked = filters.filter((f) =>
       f.refs.some((n) =>
         members.some((m) => m.name === n.getAttribute("name") && m.tabId === n.getAttribute("tabId")),
@@ -291,13 +321,27 @@ export function adoptLocalPivots(model) {
       const applicable = linked.filter((f) =>
         f.refs.some((n) => n.getAttribute("tabId") === tabId && n.getAttribute("name") === name),
       );
-      const layout = recoverLayout(def, root, applicable);
+      let layout;
+      try {
+        layout = recoverLayout(
+          def,
+          root,
+          applicable.filter((f) => !f.time),
+          applicable.filter((f) => f.time),
+          files,
+          from.right - from.left + 1,
+        );
+      } catch {
+        break;
+      }
       if (!layout) break;
       // A cache can have controls on unrelated dashboard sheets. Keep
       // their actual owner and geometry independently of report locations.
-      const slicerViews = {};
-      for (const [i, filter] of applicable.entries()) {
-        const field = layout.slicers[i];
+      const slicerViews = {},
+        timelineViews = {};
+      let slicerIndex = 0;
+      for (const filter of applicable) {
+        const field = filter.time ? filter.field : layout.slicers[slicerIndex++];
         const controls = [];
         for (const file of files) {
           const owner = saved.owners.find((o) => o.links.some((l) => l.target === file.path));
@@ -306,17 +350,20 @@ export function adoptLocalPivots(model) {
             if (node.getAttribute("cache") !== filter.root.getAttribute("name")) continue;
             const name = node.getAttribute("name");
             const anchor = tab?.excelSlicerAnchors?.find((s) =>
-              descendants(xml(s), "slicer").some((el) => el.getAttribute("name") === name),
+              descendants(xml(s), filter.time ? "timeslicer" : "slicer").some(
+                (el) => el.getAttribute("name") === name,
+              ),
             );
             if (tab) controls.push({ sheet: tab.name, name, anchor, view: serialize(node) });
           }
         }
-        if (controls.length) slicerViews[field] = controls;
+        if (controls.length) (filter.time ? timelineViews : slicerViews)[field] = controls;
       }
       const sourceSheet = owner || model.sheets.find((s) => s.name === src.getAttribute("sheet"));
       if (!sourceSheet) break;
       const pivotSource = bindPivotSource(sourceSheet, {
         slicerViews,
+        timelineViews,
         sheet: src.getAttribute("sheet"),
         range: from,
         layout,

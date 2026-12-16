@@ -1,3 +1,4 @@
+import {connectChart} from "./excel-pivot-charts.js";
 import {
   add,
   child,
@@ -331,7 +332,7 @@ export async function drawingTarget(zip, sheetPath, root, types, index) {
   };
 }
 
-export async function writeDrawings(zip, sheet, sheetPath, root, types, index, warn, hasPivots = false) {
+export async function writeDrawings(zip, sheet, sheetPath, root, types, index, warn, hasPivots = false,plans=[]) {
   const slicers = hasPivots ? sheet.excelSlicerAnchors || [] : [];
   const objects = [...(sheet.images || [])];
   for (const [i, stroke] of (sheet.inkStrokes || []).entries()) {
@@ -348,7 +349,7 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
   let id = Math.max(0, ...descendants(doc, "cNvPr").map((el) => Number(el.getAttribute("id")) || 0));
   for (const source of slicers) {
     const anchor = xml(source);
-    if (descendants(anchor,"slicer").some(n=>hasPivots.has?.(n.getAttribute("name")))) continue;
+    if ([...descendants(anchor,"slicer"),...descendants(anchor,"timeslicer")].some(n=>hasPivots.has?.(n.getAttribute("name")))) continue;
     if (!isPivotAnchor(anchor) || relationshipAttributes(anchor).length) {
       warn("pivot",sheet.name);
       continue;
@@ -399,7 +400,8 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
       const chartName = "chart" + (index + 1) + "_" + ids.get(image.id) + ".xml";
       if (!saved && !["bar", "column", "line", "pie", "scatter"].includes(image.chart.type))
         warn("chartExtras", image.name);
-      const source = saved?.chartXml && !image.chart?.pivotId ? refreshChartPart(saved.chartXml, index) : nativeChart(image.chart);
+      const rebuilt = image.chart?.pivotId && sheet.tables?.some(t=>t.id===image.chart.pivotId&&t.pivotLayout)
+      const source = connectChart(saved?.chartXml && !rebuilt ? refreshChartPart(saved.chartXml, index) : nativeChart(image.chart),sheet,image.chart,plans);
       zip.file("xl/charts/" + chartName, source);
       contentType(
         types,

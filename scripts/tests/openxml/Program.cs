@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
@@ -14,6 +15,7 @@ var names = new[] { "linked-2024", "rebound", "unchanged", "linked-2025", "clear
 names = [.. names, "formula-copy", "connections", "totals", "styled", "table", "table-cleared"];
 names = [.. names, "shifted", "renamed", "empty", "table-shifted", "single-control", "hidden"];
 names = [.. names, "timeline", "dynamic", "floating","percent"];
+names = [.. names, "timeline-again", "members", "members-again", "grouped", "calendar", "subtotal-field"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -28,10 +30,23 @@ foreach (var path in paths)
     bool SharesCache(int count) => pivots.Count == count && book.PivotTableCacheDefinitionParts.Count() == 1 &&
         pivots.All(part => part.PivotTableCacheDefinitionPart?.Uri == book.PivotTableCacheDefinitionParts.Single().Uri);
     var controls = sheets.SelectMany(sheet => sheet.SlicersParts).ToList();
+    static int Nodes(OpenXmlPart p, string tag) {
+        using var stream = p.GetStream(FileMode.Open, FileAccess.Read);
+        return XDocument.Load(stream).Descendants().Count(x=>x.Name.LocalName==tag);
+    }
+    bool HasCache(string tag) => book.PivotTableCacheDefinitionParts.Any(c=>Nodes(c,tag)>0);
+    bool HasButtons() => sheets.Any(s => s.DrawingsPart?.ChartParts.Any(c=>Nodes(c,"pivotSource")==1 && Nodes(c,"dropZonesVisible")==1) == true);
+    bool Timeline(int reports) => SharesCache(reports) &&
+        book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
+        sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
     var linked = fixture switch {
       "dynamic" => SharesCache(1) && sheets.SelectMany(s => s.TableDefinitionParts).Count() == 1,
-      "floating" => SharesCache(1) && controls.Count == 1 && sheets.Any(s => s.DrawingsPart?.ChartParts.Any() == true),
-      "timeline" => pivots.Count == 0 && sheets.SelectMany(s=>s.TableDefinitionParts).Count()==2 && sheets.Any(s=>s.DrawingsPart?.ChartParts.Any()==true),
+      "floating" => SharesCache(1) && controls.Count == 1 && HasButtons(),
+      "timeline" or "timeline-again" => Timeline(2) && HasButtons(),
+      "subtotal-field" => SharesCache(1) && HasCache("rangePr"),
+      "calendar" => Timeline(1) && HasCache("rangePr"),
+      "members" or "members-again" => SharesCache(1) && HasCache("calculatedItem"),
+      "grouped" => SharesCache(1) && HasCache("discretePr") && HasCache("rangePr"),
       "formula-copy" => SharesCache(2) && book.SlicerCacheParts.Count() == 0,
       "connections" or "empty" => SharesCache(2) && book.SlicerCacheParts.Count() == 2 && controls.Count == 2,
       "totals" or "percent" => SharesCache(1) && book.SlicerCacheParts.Count() == 0,

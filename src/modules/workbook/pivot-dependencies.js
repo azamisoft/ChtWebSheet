@@ -51,7 +51,9 @@ export function dependentSheetIndexes(model, source) {
       ({ pivotSource: spec }) =>
         spec &&
         (resolvePivotSheet(model, spec) === source ||
-          Object.values(spec.slicerViews || {}).some((views) => views.some((v) => v.sheet === source.name))),
+          [...Object.values(spec.slicerViews || {}), ...Object.values(spec.timelineViews || {})].some(
+            (views) => views.some((v) => v.sheet === source.name),
+          )),
     );
     return related ? [index] : [];
   });
@@ -67,7 +69,10 @@ export function renameDependencies(model, source, name) {
         spec.sheet = name;
         spec.sheetId = binding.id;
       }
-      for (const views of Object.values(spec.slicerViews || {}))
+      for (const views of [
+        ...Object.values(spec.slicerViews || {}),
+        ...Object.values(spec.timelineViews || {}),
+      ])
         for (const view of views) if (view.sheet === source.name) view.sheet = name;
     }
   }
@@ -86,6 +91,7 @@ export function detachCopiedSheet(copy, source) {
     delete table.pivotNative;
     const spec = table.pivotSource;
     delete spec.slicerViews;
+    delete spec.timelineViews;
     if (spec.sheet === source.name) table.pivotSource = bindPivotSource(copy, spec);
   }
 }
@@ -202,14 +208,16 @@ export function shiftPivotSources(model, ctx, shiftRange, shiftIndex) {
         table.pivotLayout = remapLayout(layout, field);
         if (action === "insert" && start > old.left && start <= old.right)
           nameInsertedFields(source, next, start, amount);
-        if (spec.slicerViews) {
-          const views = {};
-          for (const [key, controls] of Object.entries(spec.slicerViews)) {
-            const col = shiftIndex(old.left + Number(key), start, amount, action);
-            if (col != null) views[col - next.left] = controls;
+        for (const key of ["slicerViews", "timelineViews"])
+          if (spec[key]) {
+            const previous = spec[key];
+            const views = {};
+            for (const [key, controls] of Object.entries(previous)) {
+              const col = shiftIndex(old.left + Number(key), start, amount, action);
+              if (col != null) views[col - next.left] = controls;
+            }
+            spec[key] = views;
           }
-          spec.slicerViews = views;
-        }
         spec.valueIndex = table.pivotLayout.values.find((v) => v.op === "SUM")?.field ?? -1;
       } else table.pivotLayout = layout;
       if (spec.layout) spec.layout = structuredClone(table.pivotLayout);

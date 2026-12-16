@@ -1,3 +1,6 @@
+import { compileNativeFields, cacheFieldXml } from "./excel-pivot-fields.js";
+import { timelineFilters, writeTimelines } from "./excel-timelines.js";
+
 import { needsAnalysis } from "./pivot-analytics.js";
 import { resolvePivotSheet, livePivotRange } from "./pivot-dependencies.js";
 import {
@@ -81,14 +84,20 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   if (!validLayout(layout, r.right - r.left + 1)) return null;
   // Never publish an editable native report whose refresh would use a
   // different grain or denominator than the cells displayed in CWS.
-  const structural = {
-    ...layout,
-    values: layout.values.map((v) => (Object.hasOwn(showAs, v.show) ? { ...v, show: "normal" } : v)),
-  };
   if (
-    needsAnalysis(structural) ||
+    needsAnalysis({
+      ...layout,
+      items: [],
+      groups: {},
+      subtotals: {},
+      values: layout.values.map((v) => ({
+        ...v,
+        calc: null,
+        show: Object.hasOwn(showAs, v.show) ? "normal" : v.show,
+      })),
+    }) ||
     Object.keys(layout.filters || {}).length ||
-    Object.keys(layout.timelines || {}).length
+    Object.values(layout.subtotals || {}).some((t) => t.op !== "auto" && !Object.hasOwn(opNames, t.op))
   )
     return null;
   const fields = [];
@@ -124,21 +133,16 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   // Compare the computed body to what the user can see. The group engine
   // supplies its actual sorted members; never split localized captions.
   let rowItems, colItems;
-  const axis = (groups, ids) =>
-    groups.map((g) => ({
-      level: g.totalLevel,
-      indexes: ids
-        .slice(0, g.totalLevel ?? ids.length)
-        .map((i) => dictionaries[i].keys.get(itemKey(g.items[0].val[i]))),
-    }));
+  const native = compileNativeFields(layout, fields, dictionaries);
+  if (!native) return null;
   const matrix = reportMatrix(
     layout,
     fields,
     records,
     (key) => pivotLabels[key]?.[0] ?? key,
     (rg, cg) => {
-      rowItems = axis(rg, layout.rows);
-      colItems = axis(cg, layout.columns);
+      rowItems = native.indexes(native.rows, rg);
+      colItems = native.indexes(native.columnsAxis, cg);
     },
   );
   // Excel may expand a column hierarchy to several header rows on
@@ -148,6 +152,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     !matrix ||
     !rowItems ||
     !colItems ||
+    [...rowItems, ...colItems].some((g) => g.indexes.some((i) => !Number.isSafeInteger(i))) ||
     !Number.isInteger(depth) ||
     depth < 1 ||
     matrix.length + depth - 1 !== t.bottom - t.top + 1 ||
@@ -171,7 +176,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
         continue;
       return null;
     }
-  const used = new Set(fields.map(itemKey));
+  const used = new Set(native.columns.map((c) => itemKey(c.name)));
   const captions = layout.values.map(({ field, op }, i) => {
     const original = layout.columns.length ? null : at(sheet, t.top, t.left + layout.rows.length + i);
     const base = String(original || op + " / " + fields[field]);
@@ -189,7 +194,12 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     target: ref(t),
     destination: sheet.name,
     tableId: table.id,
-    key: sourceKey(spec),
+    key: JSON.stringify([
+      sourceKey(spec),
+      native.signature,
+      Object.entries(layout.timelines || {}).map(([k, t]) => [k, t.start, t.end]),
+    ]),
+    native,
     depth,
     layout,
     fields,
@@ -199,20 +209,29 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     rowItems,
     colItems,
     slicerViews: spec.slicerViews,
+    timelineViews: spec.timelineViews,
+    mac: !!model.workbookProperties?.date1904,
     preferredName: table.pivotNative ? table.name : null,
   };
 }
 
-function sharedXml({ values }) {
+function sharedXml({ values }, extraStart) {
   const types = new Set();
-  const items = values.map((value) => {
+  const items = values.map((value, i) => {
     if (value == null) {
       types.add("m");
       return "<m/>";
     }
     const tag = { boolean: "b", number: "n", string: "s" }[typeof value];
     types.add(tag);
-    return "<" + tag + ' v="' + (tag === "b" ? Number(value) : escapeXml(value)) + '"/>';
+    return (
+      "<" +
+      tag +
+      (i >= extraStart ? ' f="1"' : "") +
+      ' v="' +
+      (tag === "b" ? Number(value) : escapeXml(value)) +
+      '"/>'
+    );
   });
   const flags = {
     containsBlank: types.delete("m"),
@@ -236,15 +255,8 @@ function sharedXml({ values }) {
   );
 }
 
-function cacheXml({ fields, dictionaries, records, source, range, sourceTable }, xid) {
-  const fieldXml = fields.map(
-    (name, i) =>
-      '<cacheField name="' +
-      escapeXml(name) +
-      '" numFmtId="0">' +
-      sharedXml(dictionaries[i]) +
-      "</cacheField>",
-  );
+function cacheXml({ dictionaries, records, source, range, sourceTable, native }, xid) {
+  const fieldXml = native.columns.map((c) => cacheFieldXml(c, sharedXml));
   const ext = xid
     ? '<extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="' +
       x14 +
@@ -266,6 +278,7 @@ function cacheXml({ fields, dictionaries, records, source, range, sourceTable },
     escapeXml(source) +
     '"/></cacheSource>' +
     list("cacheFields", fieldXml) +
+    (native.items.length ? list("calculatedItems", native.items) : "") +
     ext +
     "</pivotCacheDefinition>";
   const data = records.map(
@@ -285,13 +298,28 @@ function cacheXml({ fields, dictionaries, records, source, range, sourceTable },
   return { def, rows };
 }
 
+// Pivot item tokens use avg/countA, whereas data fields use average/count.
+const subtotalType = {
+  SUM: "sum",
+  AVERAGE: "avg",
+  COUNTA: "countA",
+  COUNT: "count",
+  MAX: "max",
+  MIN: "min",
+  PRODUCT: "product",
+};
 function axisXml(axis, ids, tuples, measures) {
   const multi = measures > 1;
   const fields = multi ? [...ids, -2] : ids;
   const entries = tuples.flatMap((tuple) =>
     Array.from({ length: measures }, (_, i) => {
       const indexes = multi ? [...tuple.indexes, i] : tuple.indexes;
-      const type = tuple.level == null ? "" : tuple.level === 0 ? ' t="grand"' : ' t="default"';
+      const type =
+        tuple.level == null
+          ? ""
+          : tuple.level === 0
+            ? ' t="grand"'
+            : ' t="' + (subtotalType[tuple.op] || "default") + '"';
       return (
         "<i" +
         type +
@@ -313,26 +341,41 @@ function axisXml(axis, ids, tuples, measures) {
 }
 
 function reportXml(plan, cache, name) {
-  const { layout, fields, dictionaries, captions, target, rowItems, colItems } = plan;
-  const { rows, columns, values, slicers, selections } = layout;
-  const pf = fields.map((_, i) => {
+  const { layout, native, captions, target, rowItems, colItems } = plan;
+  const { rows, columnsAxis: columns, measures: values } = native;
+  const { slicers, selections } = layout;
+  const pf = native.columns.map((c, i) => {
     const axis = rows.includes(i) ? "axisRow" : columns.includes(i) ? "axisCol" : null;
+    const opt = layout.subtotals?.[c.source];
     const subtotal =
-      !!layout.totals?.subtotals && (rows.slice(0, -1).includes(i) || columns.slice(0, -1).includes(i));
+      (opt ? opt.position !== "none" : !!layout.totals?.subtotals) &&
+      (rows.slice(0, -1).includes(i) || columns.slice(0, -1).includes(i));
+    const op = subtotal && subtotalType[opt?.op];
     const keys = selections[i] && new Set(selections[i]);
     const items =
       axis || slicers.includes(i)
         ? list(
             "items",
-            dictionaries[i].values
-              .map((v, j) => '<item x="' + j + '"' + (keys && !keys.has(itemKey(v)) ? ' h="1"' : "") + "/>")
-              .concat(subtotal ? ['<item t="default"/>'] : []),
+            c.members.values
+              .map(
+                (v, j) =>
+                  '<item x="' +
+                  j +
+                  '"' +
+                  (c.extras?.length && j >= c.dict.values.length ? ' f="1"' : "") +
+                  (keys && !keys.has(itemKey(v)) ? ' h="1"' : "") +
+                  "/>",
+              )
+              .concat(subtotal ? ['<item t="' + (op || "default") + '"/>'] : []),
           )
         : "";
     return (
       '<pivotField showAll="0" defaultSubtotal="' +
-      Number(subtotal) +
-      '" subtotalTop="0" outline="0" compact="0"' +
+      Number(subtotal && !op) +
+      '" subtotalTop="' +
+      Number(opt?.position === "above") +
+      '" outline="0" compact="0"' +
+      (op ? " " + op + 'Subtotal="1"' : "") +
       (axis ? ' axis="' + axis + '"' : "") +
       (values.some((v) => v.field === i) ? ' dataField="1"' : "") +
       ">" +
@@ -375,7 +418,9 @@ function reportXml(plan, cache, name) {
     axisXml("row", rows, rowItems, 1) +
     axisXml("col", columns, colItems, values.length) +
     list("dataFields", data) +
-    '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/></pivotTableDefinition>'
+    '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/>' +
+    timelineFilters(plan) +
+    "</pivotTableDefinition>"
   );
 }
 
@@ -388,16 +433,8 @@ export async function writeNewPivots(zip, model, plans, types) {
     /^(smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishItems|extLst)$/.test(n.localName),
   );
   const caches = child(doc, "pivotCaches") || add(doc, "pivotCaches", {}, before);
-  const names = new Set(),
-    shared = new Map();
+  const shared = new Map();
   let maxXid = 0;
-  for (const file of zip.file(/^xl\/pivotTables\/pivotTable\d+\.xml$/)) {
-    names.add(
-      xml(await file.async("text"))
-        .getAttribute("name")
-        ?.toLowerCase(),
-    );
-  }
   for (const file of zip.file(/^xl\/pivotCache\/pivotCacheDefinition\d+\.xml$/)) {
     for (const ext of descendants(xml(await file.async("text")), "pivotCacheDefinition")) {
       maxXid = Math.max(maxXid, Number(ext.getAttribute("pivotCacheId")) || 0);
@@ -432,7 +469,12 @@ export async function writeNewPivots(zip, model, plans, types) {
       );
       const path = "xl/pivotCache/pivotCacheDefinition" + cacheId + ".xml",
         file = "pivotCacheRecords" + cacheId + ".xml";
-      const xid = plans.some((p) => p.key === plan.key && p.layout.slicers.length) ? ++maxXid : 0;
+      const xid = plans.some(
+        (p) =>
+          p.key === plan.key && (p.layout.slicers.length || Object.keys(p.layout.timelines || {}).length),
+      )
+        ? ++maxXid
+        : 0;
       const { def, rows } = cacheXml(plan, xid);
       write(path, "pivotCacheDefinition", def);
       write("xl/pivotCache/" + file, "pivotCacheRecords", rows);
@@ -448,12 +490,8 @@ export async function writeNewPivots(zip, model, plans, types) {
     let part;
     do {
       part = "xl/pivotTables/pivotTable" + ++partId + ".xml";
-    } while (zip.file(part) || names.has("pivottable" + partId));
-    const name =
-      plan.preferredName && !names.has(plan.preferredName.toLowerCase())
-        ? plan.preferredName
-        : "PivotTable" + partId;
-    names.add(name.toLowerCase());
+    } while (zip.file(part));
+    const name = plan.nativeName;
     write(part, "pivotTable", reportXml(plan, cache.id, name));
     await connect(sheetPath, "pivotTable", "../" + part.slice(3));
     await connect(part, "pivotCacheDefinition", "../" + cache.path.slice(3));
@@ -467,6 +505,7 @@ export async function writeNewPivots(zip, model, plans, types) {
     [...shared.values()].filter((c) => c.xid),
     model,
   );
+  await writeTimelines(zip, doc, rels, types, [...shared.values()], model);
   zip.file(book, serialize(doc));
   zip.file(relsPath(book), serialize(rels));
 }

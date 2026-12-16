@@ -2701,6 +2701,7 @@ async function workbookBlobForSaveType(type, options = {}) {
   refreshWorkbookChartsFromSources();
   const pivots = [];
   const workbook = await buildExcelWorkbookFromModel(model, report.record, pivots);
+  for (const plan of pivots) plan.workbookName = options.fileName;
   const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type, report.record, pivots);
   if (model !== state.model || !report.check(model,type)) return null;
   return new Blob([buffer], { type: type.mime });

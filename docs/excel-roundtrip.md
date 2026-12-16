@@ -37,7 +37,7 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 - Native export covers local, rectangular sources with unique text headings. Data cells can contain literals or formulas with verified scalar results. Formulas stay in the source cells and the cache stores the current values. A change to a formula precedent can invalidate a preserved cache even if the formula text stays the same. It supports multiple row and column fields and measures, including repeated measures, with SUM, COUNT, COUNTA, AVERAGE, MIN, MAX and PRODUCT. The report body must match a fresh calculation. The writer keeps unselected records in the shared cache. Unsupported aggregations such as MEDIAN, unresolved or erroneous formulas, unresolvable selections and manually changed reports retain their visible cells and trigger a compatibility warning.
 - For an imported local pivot, keep the cache, report, associated slicers and supported timeline parts together. Changing a source value requests an Excel refresh on opening and triggers the save warning. External or unresolved sources keep the warning. Preserve a copy of the original workbook.
-- A local native report can be edited when CWS can reproduce the report body and trace the entire cache group. Import reads the standard axis fields, measures, cache items and tabular slicer selection. When a linked report changes, CWS replaces its cache group together. Unchanged reports retain their XML parts with relationship and sheet IDs rebound as needed. Complex filters, calculated fields, OLAP and timelines are outside the editable subset.
+- A local native report can be edited when CWS can reproduce the report body and trace the entire cache group. Import reads the standard axis fields, measures, cache items and tabular slicer selection. When a linked report changes, CWS replaces its cache group together. Unchanged reports retain their XML parts with relationship and sheet IDs rebound as needed. CWS reads compatible field groups, arithmetic calculated fields and items, timeline filters and PivotChart links from native parts. Unsupported formulas, external caches and OLAP reports stay in the preservation path when unchanged.
 
 ### Interactive reports
 
@@ -60,7 +60,9 @@ For a structured Excel table, select a table cell and use Insert → Slicer. Cho
 - Use the arrow on a slicer to show it over the worksheet. Drag the title or lower corner to move or resize the control. Use the palette to change its color. The return arrow docks it again.
 - Insert a PivotChart from the panel or ribbon. A chart on the report sheet tracks the current member rows and measures when the layout or filters change. Creating a PivotChart from a data selection first creates the report.
 
-Reports that match the header and data rows of a structured table follow that table as it grows. Refresh to read appended records. Compatible native caches reference the table by name. Excel export supports native percentages of row, column and grand totals. CWS stores grouped layouts, calculated fields and items, report filters, timelines and other advanced comparisons as visible tables with CWS metadata when a native refresh would change the result. Linked charts export as Excel charts with CWS binding metadata. Other applications may discard that metadata. These files do not provide native Excel timeline controls or the Excel PivotChart field buttons.
+Reports that match the header and data rows of a structured table follow that table as it grows. Refresh to read appended records. Compatible native caches reference the table by name. Excel export supports native percentages of row, column and grand totals. Numeric intervals and compatible calendar periods use range groups. Manual groups and composite periods such as months spanning several years use discrete member mappings. Reports with different groups or calculations get separate caches. Arithmetic calculated fields use SUM measures. Calculated items refer to named members of an ungrouped field. CWS writes field-specific subtotals, linked timeline caches and controls, the native chart source and the PivotChart field button settings.
+
+When the workbook cannot reproduce the visible result with a supported native layout, CWS offers a visible table with CWS metadata. Examples include report filters, compact or outline layouts, non-SUM calculated fields and a slicer on the same field as a group. Other applications may discard that metadata.
 
 ### Source edits and visibility
 
@@ -86,7 +88,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks twenty-one exported fixtures in read-only mode. These cover structured sources, timeline fallback, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks twenty-seven exported fixtures in read-only mode. These cover structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -105,6 +107,17 @@ Additional desktop tests use the following exported workbooks.
 - In `shifted.xlsx`, confirm both reports use B1:E7 and the filtered North and South values still add up to 80. In `renamed.xlsx` refresh after the source and one report have changed names.
 - In `empty.xlsx`, clear the Channel filter and verify both reports recover their rows. In `table-shifted.xlsx`, confirm Product still filters the correct column after insertion.
 - In `single-control.xlsx`, only the first slicer should remain after undo. In `hidden.xlsx`, reopen in CWS and clear both filters. Rows 4 and 5 should remain hidden.
+
+### Desktop acceptance for grouped reports and PivotCharts
+
+Use fresh copies of the following synthetic exports. For each case record the operating system and Microsoft 365 Excel version and build. Check the opening state, use the native controls, run Refresh All, save under a new name, close Excel and reopen the copy. Open that copy in CWS, change a filter or source value, export and reopen in desktop Excel. Check the report values, field identities, chart source, selection state and number of controls on each pass. A repair dialog, a removed object or a filter that no longer updates its linked reports fails acceptance. Keep the original and any repair log.
+
+- In `grouped.xlsx`, verify that North and West form Combined and that the numeric grouping uses steps of 50. The three sales values are 70, 30 and 50. Ungroup the numeric axis and regroup it. Combined should stay intact.
+- In `subtotal-field.xlsx`, check the year grouping and average subtotal of 15 at D4. Change the subtotal function and restore Average.
+- In `members.xlsx`, inspect the Profit field (Sales minus Cost) and the Delta item (South minus North). Before editing, C5 and D5 are 50 and 13. Change Sales!B2 from 10 to 12 and refresh. C5 and D5 should be 48 and 11, with 15 at D2. Compare with `members-again.xlsx`.
+- In `calendar.xlsx`, confirm the 1904 date system and select 2025 Q1 on the timeline. Check 20 and 40 in D2 and D3. Select 2024 Q2 and check 30 in D2, including the final day of April.
+- Copy `timeline.xlsx` as `sales.xlsx` in its own folder to match the original export name in the chart binding. Both reports initially show 20 for January 2025. Clear the timeline and check 40 at C4 in each report and a chart update on the second. Reselect January and verify both controls. This case uses ISO text in the original source cells. Check that Excel refresh retains date filtering without converting those cells. Compare with the typed dates in `calendar.xlsx`.
+- In `floating.xlsx`, clear the West slicer and use the chart category field button to filter Region. Verify that the linked PivotTable and chart agree. Hide the field buttons, save and check their visibility again after the round trip.
 
 Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com/ja-jp/excel/functions/phonetic-function), [REGEXEXTRACT](https://support.microsoft.com/en-us/excel/functions/regexextract-function), [GROUPBY](https://support.microsoft.com/en-us/excel/functions/groupby-function) and [PIVOTBY](https://support.microsoft.com/en-us/excel/functions/pivotby-function) documentation.
 
