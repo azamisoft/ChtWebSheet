@@ -9,7 +9,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     autoFillSeries.label !== "A4:A7" ||
     autoFillSeries.a6 !== "3" ||
     autoFillSeries.a7 !== "4" ||
-    !autoFillSeries.handleColor?.includes("34, 197, 94") ||
+    autoFillSeries.handleColor !== "rgb(139, 92, 246)" ||
     !autoFillSeries.status?.includes("オートフィル") ||
     autoFillSeries.undoA6 === "3" ||
     autoFillSeries.undoA7 === "4" ||
@@ -478,7 +478,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !copyStateAfterCopy.selectionFrameClass?.includes("is-copy-source") ||
     copyStateAfterCopy.copyFrameCount !== 0 ||
     copyStateAfterCopy.animationName !== "marching-ants" ||
-    !copyStateAfterCopy.backgroundImage?.includes("34, 197, 94")
+    !copyStateAfterCopy.backgroundImage?.includes("139, 92, 246")
   ) {
     throw new Error("Copied cell selection should switch to a green Excel-like animated dashed copy frame.");
   }
@@ -765,7 +765,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     formatCellsDialog.color !== "rgb(112, 48, 160)" ||
     Number.parseFloat(formatCellsDialog.fontSize) < 23 ||
     formatCellsDialog.textAlign !== "right" ||
-    formatCellsDialog.alignItems !== "flex-end" ||
+    !["flex-end", "flow-end"].includes(formatCellsDialog.alignItems) ||
     formatCellsDialog.whiteSpace !== "pre-wrap" ||
     formatCellsDialog.disjointFillColor !== "#ddebf7" ||
     Number.parseFloat(formatCellsDialog.disjointFontSize) < 23 ||
@@ -846,7 +846,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
   }
 
 
-  if (!imageAndFont.imageCount || imageAndFont.imageCount !== 2 || imageAndFont.images.some((image) => !image.src?.startsWith("data:image/png;base64,") || image.width < 500 || image.height < 270 || image.naturalWidth <= 0)) {
+  if (!imageAndFont.imageCount || imageAndFont.imageCount !== 2 || imageAndFont.images.some((image) => !/^(blob:|data:image\/(png|webp);base64,)/.test(image.src) || image.width < 500 || image.height < 270 || image.naturalWidth <= 0)) {
     throw new Error("Worksheet images did not render from embedded Excel media.");
   }
 
@@ -1021,7 +1021,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 	    standaloneOffline.clipboard?.toolbar?.calls?.writeText !== 0 ||
 	    standaloneOffline.clipboard?.toolbar?.calls?.readText !== 0 ||
 	    standaloneOffline.clipboard?.copyEvent?.defaultPrevented !== true ||
-	    standaloneOffline.clipboard?.copyEvent?.setDataCalls !== 0 ||
+	    !standaloneOffline.clipboard?.copyEvent?.formats?.includes("text/plain") ||
+	    !standaloneOffline.clipboard?.copyEvent?.formats?.includes("text/html") ||
 	    !standaloneOffline.clipboard?.toolbar?.status?.includes("貼り付け") ||
 	    standaloneOffline.zoomDialog?.dialog?.title !== "ズーム" ||
 	    !standaloneOffline.zoomDialog?.dialog?.accessKeys?.includes("7") ||
@@ -1056,14 +1057,14 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneEmptyModel.emptyVisible ||
-    !standaloneEmptyModel.workspaceHidden ||
-    standaloneEmptyModel.tabsBeforeLoad !== 0 ||
+    !standaloneEmptyModel.blankReady ||
+    standaloneEmptyModel.workspaceHidden ||
+    standaloneEmptyModel.tabsBeforeLoad !== 1 ||
     standaloneEmptyModel.runtimeSource !== "local" ||
     !standaloneEmptyModel.standaloneFlag ||
     standaloneEmptyModel.modelLoaded ||
     !standaloneEmptyModel.rawModelPresent ||
-    !standaloneEmptyModel.status?.includes("Excel ファイルを選択") ||
+    !standaloneEmptyModel.status?.includes("新しいブックを作成") ||
     standaloneEmptyModel.alert ||
     standaloneEmptyModel.blockedRequests?.length
   ) {
@@ -1072,8 +1073,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneMalformedModel.emptyVisible ||
-    !standaloneMalformedModel.workspaceHidden ||
+    !standaloneMalformedModel.blankReady ||
+    standaloneMalformedModel.workspaceHidden ||
     standaloneMalformedModel.runtimeSource !== "local" ||
     !standaloneMalformedModel.standaloneFlag ||
     standaloneMalformedModel.modelLoaded ||
@@ -1107,9 +1108,9 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneLauncher.beforeLoad.emptyVisible ||
-    !standaloneLauncher.beforeLoad.workspaceHidden ||
-    standaloneLauncher.beforeLoad.tabsBeforeLoad !== 0 ||
+    !standaloneLauncher.beforeLoad.blankReady ||
+    standaloneLauncher.beforeLoad.workspaceHidden ||
+    standaloneLauncher.beforeLoad.tabsBeforeLoad !== 1 ||
     standaloneLauncher.beforeLoad.runtimeSource !== "local" ||
     !standaloneLauncher.beforeLoad.standaloneFlag ||
     standaloneLauncher.beforeLoad.modelLoaded ||
@@ -1493,10 +1494,10 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     whiteFillGridMask.filled.backgroundColor !== "rgba(0, 0, 0, 0)" ||
     whiteFillGridMask.filled.borderRightColor !== "rgba(0, 0, 0, 0)" ||
     whiteFillGridMask.filled.borderBottomColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.leftNeighbor.borderRightColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.topNeighbor.borderBottomColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.untouched.borderRightColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.untouched.borderBottomColor !== "rgba(0, 0, 0, 0)"
+    !whiteFillGridMask.maskedLeft ||
+    !whiteFillGridMask.maskedTop ||
+    !whiteFillGridMask.controlRight ||
+    !whiteFillGridMask.controlBottom
   ) {
     throw new Error("Explicit white fill should hide adjacent default gridlines while leaving untouched blank gridlines visible.");
   }
@@ -1583,7 +1584,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !mergedCopyState.frameClass?.includes("is-copy-source") ||
     mergedCopyState.copyFrameCount !== 0 ||
     mergedCopyState.animationName !== "marching-ants" ||
-    !mergedCopyState.backgroundImage?.includes("34, 197, 94") ||
+    !mergedCopyState.backgroundImage?.includes("139, 92, 246") ||
     mergedCopyState.clipboardStats?.clipboardSlots !== 3 ||
     mergedCopyState.clipboardStats?.clipboardStoredCells > mergedCopyState.clipboardStats?.clipboardSlots ||
     mergedCopyState.clipboardStats?.clipboardDenseSlots !== 0

@@ -10,6 +10,7 @@ import {
 } from "../../e2e-real-upload.mjs";
 import {
   exportedStandaloneModelFromHtml,
+  stubStandaloneExtras,
   looksLikeStandaloneWorkbookHtml,
   replaceStandaloneModelPayload,
   replaceStandaloneModelScriptRaw,
@@ -145,6 +146,7 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(standalonePage);
   await standalonePage.goto(pathToFileURL(exportedHtmlFilePath).href, { waitUntil: "load" });
 
 
@@ -316,20 +318,20 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
 	  const standaloneCopyEvent = await standalonePage.evaluate(() => {
-	    let setDataCalls = 0;
+	    const formats = [];
 	    const event = new Event("copy", { bubbles: true, cancelable: true });
 	    Object.defineProperty(event, "clipboardData", {
 	      configurable: true,
 	      value: {
-	        setData: () => {
-	          setDataCalls += 1;
+	        setData: (format) => {
+	          formats.push(format);
 	        },
 	      },
 	    });
 	    document.dispatchEvent(event);
 	    return {
 	      defaultPrevented: event.defaultPrevented,
-	      setDataCalls,
+	      formats,
 	    };
 	  });
 
@@ -605,11 +607,15 @@ async function runObjectsAndFormulas(scenarioState) {
   const remoteFallbackHtmlPath = path.join(path.dirname(exportedHtmlFilePath), "remote-runtime-fallback.html");
 
 
-  const exportedLocalRuntimeBase = exportedHtml.match(/"localBaseUrl":"([^"]+)"/)?.[1] || runtimeBaseUrl;
-
-
-  await writeFile(remoteFallbackHtmlPath, exportedHtml.replaceAll(exportedLocalRuntimeBase, `file:///tmp/websheet-runtime-missing/${STANDALONE_RUNTIME_CHANNEL}`), "utf8");
-
+  // Force both local probes to miss, then load the real runtime over HTTP
+  // from the test app. This exercises fallback without depending on production.
+  const runtimeRoot = new URL("./download/runtime/", page.url()).href;
+  const fallbackHtml = exportedHtml
+    .replace(/"(localBaseUrl|versionedLocalBaseUrl)":"[^"]*"/g,
+      (_, key) => '"'+key+'":"file:///tmp/websheet-runtime-missing/'+key+'"')
+    .replace(/"(remoteBaseUrl|versionedRemoteBaseUrl)":"[^"]*"/g,
+      (_, key) => '"'+key+'":"'+runtimeRoot+STANDALONE_RUNTIME_CHANNEL+'"');
+  await writeFile(remoteFallbackHtmlPath, fallbackHtml, "utf8");
 
   const remoteFallbackPage = await context.newPage();
 
@@ -624,6 +630,7 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(remoteFallbackPage);
   await remoteFallbackPage.goto(pathToFileURL(remoteFallbackHtmlPath).href, { waitUntil: "load" });
 
 
@@ -681,14 +688,17 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(emptyModelPage);
   await emptyModelPage.goto(pathToFileURL(emptyModelHtmlPath).href, { waitUntil: "load" });
 
 
-  await emptyModelPage.waitForSelector("#emptyState:not(.hidden)", { timeout: 10000 });
+  await emptyModelPage.waitForSelector("#sheetWorkspace:not(.hidden) .sheet-grid", { timeout: 10000 });
 
 
   const standaloneEmptyModel = await emptyModelPage.evaluate(() => ({
-    emptyVisible: Boolean(document.querySelector("#emptyState:not(.hidden)")),
+    blankReady: document.querySelector(".sheet-tab.is-active")?.textContent?.trim() === "Sheet1" &&
+      document.querySelectorAll("#sheetTabs .sheet-tab").length === 1 &&
+      document.querySelector("#formulaInput")?.disabled === false && !document.querySelector("#formulaInput")?.value,
     workspaceHidden: Boolean(document.querySelector("#sheetWorkspace.hidden")),
     tabsBeforeLoad: document.querySelectorAll("#sheetTabs .sheet-tab").length,
     runtimeSource: window.__WEBSHEET_RUNTIME_SOURCE__,
@@ -740,14 +750,17 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(malformedModelPage);
   await malformedModelPage.goto(pathToFileURL(malformedModelHtmlPath).href, { waitUntil: "load" });
 
 
-  await malformedModelPage.waitForSelector("#emptyState:not(.hidden)", { timeout: 10000 });
+  await malformedModelPage.waitForSelector("#sheetWorkspace:not(.hidden) .sheet-grid", { timeout: 10000 });
 
 
   const standaloneMalformedModel = await malformedModelPage.evaluate(() => ({
-    emptyVisible: Boolean(document.querySelector("#emptyState:not(.hidden)")),
+    blankReady: document.querySelector(".sheet-tab.is-active")?.textContent?.trim() === "Sheet1" &&
+      document.querySelectorAll("#sheetTabs .sheet-tab").length === 1 &&
+      document.querySelector("#formulaInput")?.disabled === false && !document.querySelector("#formulaInput")?.value,
     workspaceHidden: Boolean(document.querySelector("#sheetWorkspace.hidden")),
     runtimeSource: window.__WEBSHEET_RUNTIME_SOURCE__,
     standaloneFlag: Boolean(window.__WEBSHEET_STANDALONE__),
@@ -799,6 +812,7 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(wrappedModelPage);
   await wrappedModelPage.goto(pathToFileURL(wrappedModelHtmlPath).href, { waitUntil: "load" });
 
 
@@ -867,10 +881,11 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
+  await stubStandaloneExtras(launcherPage);
   await launcherPage.goto(pathToFileURL(launcherHtmlPath).href, { waitUntil: "load" });
 
 
-  await launcherPage.waitForSelector("#emptyState:not(.hidden)", { timeout: 10000 });
+  await launcherPage.waitForSelector("#sheetWorkspace:not(.hidden) .sheet-grid", { timeout: 10000 });
 
 
   await launcherPage.waitForSelector("#fileInput", { timeout: 10000 });
@@ -878,7 +893,9 @@ async function runObjectsAndFormulas(scenarioState) {
 
   const launcherBeforeLoad = await launcherPage.evaluate(() => ({
     hasRibbon: Boolean(document.querySelector(".ribbon")),
-    emptyVisible: Boolean(document.querySelector("#emptyState:not(.hidden)")),
+    blankReady: document.querySelector(".sheet-tab.is-active")?.textContent?.trim() === "Sheet1" &&
+      document.querySelectorAll("#sheetTabs .sheet-tab").length === 1 &&
+      document.querySelector("#formulaInput")?.disabled === false && !document.querySelector("#formulaInput")?.value,
     workspaceHidden: Boolean(document.querySelector("#sheetWorkspace.hidden")),
     tabsBeforeLoad: document.querySelectorAll("#sheetTabs .sheet-tab").length,
     runtimeSource: window.__WEBSHEET_RUNTIME_SOURCE__,
@@ -1020,9 +1037,9 @@ async function runObjectsAndFormulas(scenarioState) {
         scrollWidth: host.scrollWidth,
         clientWidth: host.clientWidth,
         sheetColCount: window.__webSheetDevSheetModel?.("CHT")?.colCount || 0,
-        hasAR2: Boolean(document.querySelector('.sheet-cell[data-address="AR2"]')),
-        hasAQ2: Boolean(document.querySelector('.sheet-cell[data-address="AQ2"]')),
-        hasAS2: Boolean(document.querySelector('.sheet-cell[data-address="AS2"]')),
+        hasAR2: headers.includes("AR") && Boolean(document.querySelector('.row-header[data-row="2"]')),
+        hasAQ2: headers.includes("AQ") && Boolean(document.querySelector('.row-header[data-row="2"]')),
+        hasAS2: headers.includes("AS") && Boolean(document.querySelector('.row-header[data-row="2"]')),
         renderedHeadersTail: headers.slice(-12),
       };
     }, offset);
@@ -1036,22 +1053,33 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
   const ar2Gridline = await page.evaluate(() => {
-    const inspect = (address) => {
-      const cell = document.querySelector(`.sheet-cell[data-address="${address}"]`);
-      const style = cell ? getComputedStyle(cell) : null;
+    // Unselected blanks have no DOM cell. Sample the actual backing store
+    // at the center and both edges rather than guessing a default color.
+    const canvas = document.querySelector(".sheet-canvas");
+    const rect = canvas.getBoundingClientRect();
+    const ctx = canvas.getContext("2d");
+    const pixel = (x,y) => {
+      const cx = Math.floor((x-rect.left)*canvas.width/rect.width);
+      const cy = Math.floor((y-rect.top)*canvas.height/rect.height);
+      if(cx<0||cy<0||cx>=canvas.width||cy>=canvas.height) throw new Error("Gridline sample is outside the canvas");
+      const [r,g,b,a]=ctx.getImageData(cx,cy,1,1).data;
+      return `rgba(${r}, ${g}, ${b}, ${a/255})`;
+    };
+    const inspect = (col,row) => {
+      const x = document.querySelector(`.column-header[data-col="${col}"]`).getBoundingClientRect();
+      const y = document.querySelector(`.row-header[data-row="${row}"]`).getBoundingClientRect();
+      const midX=x.left+x.width/2, midY=y.top+y.height/2;
       return {
-        className: cell?.className,
-        fillColor: style?.getPropertyValue("--cell-fill-color").trim().toLowerCase(),
-        backgroundColor: style?.backgroundColor,
-        borderRightColor: style?.borderRightColor,
-        borderBottomColor: style?.borderBottomColor,
+        backgroundColor: pixel(midX,midY),
+        borderRightColor: pixel(x.right-0.5,midY),
+        borderBottomColor: pixel(midX,y.bottom-0.5),
       };
     };
     return {
       gridClassName: document.querySelector(".sheet-grid")?.className,
-      ar2: inspect("AR2"),
-      aq2: inspect("AQ2"),
-      ar1: inspect("AR1"),
+      ar2: inspect(44, 2),
+      aq2: inspect(43, 2),
+      ar1: inspect(44, 1),
     };
   });
 
@@ -1777,7 +1805,11 @@ async function runObjectsAndFormulas(scenarioState) {
 
 	  const formulaEmptyAddress = await page.evaluate(() => {
     const reserved = new Set(["B2", "B14", "D14", "G6", "H6", "I6", "J6"]);
-    return [...document.querySelectorAll('.sheet-cell[data-address]')]
+    return [...document.querySelectorAll('.sheet-cell[data-address]:not(.formula-cell)')]
+      .filter(cell => {
+        const model = window.__webSheetDevCellModel("CHT", Number(cell.dataset.row), Number(cell.dataset.col));
+        return !model?.formula && model?.raw == null && (!model?.numFmt || model.numFmt === "General");
+      })
       .map((cell) => ({
         address: cell.dataset.address,
         text: cell.querySelector(".cell-content")?.textContent || "",
@@ -3888,22 +3920,35 @@ async function runObjectsAndFormulas(scenarioState) {
   });
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="A2"]'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.column-header[data-col="1"]') &&
+    document.querySelector('.row-header[data-row="2"]'), null, { timeout: 10000 });
 
 
 
+  // Empty cells are canvas-backed. A merged anchor, a formula displaying
+  // nothing or a date-formatted blank is not a general-purpose input cell.
   const directTypingAddresses = await page.evaluate(() => {
-    const reserved = new Set(["A3", "A4", "A5", "A6", "A7", "B2", "B3", "B14", "D14", "G6", "H6", "I6", "J6"]);
-    return [...document.querySelectorAll('.sheet-cell[data-address]')]
-      .map((cell) => ({
-        address: cell.dataset.address,
-        text: cell.querySelector(".cell-content")?.textContent || "",
-      }))
-      .filter((item) => !reserved.has(item.address) && item.text === "")
-      .slice(0, 4)
-      .map((item) => item.address);
+    const sheet = window.__webSheetDevSheetModel("CHT");
+    const host = document.querySelector("#sheetHost").getBoundingClientRect();
+    const addresses = [];
+    for (const header of document.querySelectorAll(".row-header[data-row]")) {
+      const row = Number(header.dataset.row);
+      const y = header.getBoundingClientRect();
+      if (row < 13 || y.height < 8 || y.bottom > host.bottom) continue;
+      for (const column of document.querySelectorAll(".column-header[data-col]")) {
+        const col = Number(column.dataset.col);
+        const x = column.getBoundingClientRect();
+        if (col < 5 || x.width < 10 || x.right > host.right) continue;
+        const cell = sheet.cells[row + ":" + col];
+        if (cell?.formula || cell?.raw != null || cell?.numFmt || cell?.hyperlink) continue;
+        if (sheet.merges.some(m => row >= m.top && row <= m.bottom && col >= m.left && col <= m.right)) continue;
+        if (!document.elementFromPoint(x.left + x.width / 2, y.top + y.height / 2)?.closest(".sheet-grid")) continue;
+        addresses.push(column.textContent.trim() + row);
+        if (addresses.length === 4) return addresses;
+      }
+    }
+    return addresses;
   });
-
 
   if (directTypingAddresses.length < 4) throw new Error("No visible empty cells were available for direct typing, defined name, and link testing.");
 
@@ -3917,14 +3962,21 @@ async function runObjectsAndFormulas(scenarioState) {
       host.scrollLeft = 0;
       host.dispatchEvent(new Event("scroll"));
     });
-    await page.waitForFunction((targetAddress) => document.querySelector(`.sheet-cell[data-address="${targetAddress}"]`), address, { timeout: 10000 });
+    const pos = await page.evaluate((target) => {
+      const [, letters, row] = target.match(/^([A-Z]+)([0-9]+)$/);
+      const col = [...document.querySelectorAll(".column-header[data-col]")].find(c => c.textContent.trim() === letters);
+      const x = col.getBoundingClientRect();
+      const y = document.querySelector(`.row-header[data-row="${row}"]`).getBoundingClientRect();
+      return { x: x.left + x.width / 2, y: y.top + y.height / 2 };
+    }, address);
+    await page.mouse.click(pos.x, pos.y);
+    await page.waitForFunction(target => document.querySelector("#selectedCellLabel")?.textContent === target, address);
   };
 
 
 
   const typeCellByDirectKeyboard = async (address, value) => {
     await revealDirectTestCell(address);
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
     await page.keyboard.type(String(value));
     await page.keyboard.press("Enter");
     await page.waitForFunction(
@@ -3938,7 +3990,7 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
 
-  await page.locator(`.sheet-cell[data-address="${directTypingAddresses[0]}"]`).click();
+  await revealDirectTestCell(directTypingAddresses[0]);
 
 
   await page.keyboard.press("X");
@@ -4038,9 +4090,6 @@ async function runObjectsAndFormulas(scenarioState) {
   await revealDirectTestCell(formulaNameAddress);
 
 
-  await page.locator(`.sheet-cell[data-address="${formulaNameAddress}"]`).click();
-
-
   await page.keyboard.type("=E2EName+8");
 
 
@@ -4091,9 +4140,6 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
   await revealDirectTestCell(formulaNameAddress);
-
-
-  await page.locator(`.sheet-cell[data-address="${formulaNameAddress}"]`).click();
 
 
   await page.keyboard.type("=スキル値+8");
@@ -4212,9 +4258,6 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
   await revealDirectTestCell(formulaNameAddress);
-
-
-  await page.locator(`.sheet-cell[data-address="${formulaNameAddress}"]`).click();
 
 
   await page.keyboard.type("='CHT'!ローカル値+9");

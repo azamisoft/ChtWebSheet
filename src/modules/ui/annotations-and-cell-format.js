@@ -2407,6 +2407,8 @@ function handleFormatDialogAction(event) {
 
 
 function handleFormatDialogFieldChange(event) {
+  const panel = event.target?.closest?.("[data-format-panel]");
+  if (panel) panel.dataset.modified = "true";
   const fieldName = event.target?.dataset?.formatField || "";
   const dialog = event.target?.closest?.("#formatCellsDialog");
   if (dialog && event.type === "change" && (fieldName === "dateFormat" || fieldName === "numberCategory")) {
@@ -2480,6 +2482,7 @@ function collectFormatDialogValues(dialog = document.querySelector("#formatCells
   const activeTab = dialog?.querySelector("[data-format-dialog-tab].is-active")?.dataset.formatDialogTab || state.formatDialog?.activeTab || "number";
   return {
     activeTab,
+    editedTabs: Array.from(dialog?.querySelectorAll('[data-format-panel][data-modified="true"]') || [], el=>el.dataset.formatPanel),
     numberCategory: field("numberCategory")?.value || "general",
     decimals: Math.max(0, Math.min(6, Number(field("decimals")?.value || 0))),
     useSeparator: checked("useSeparator"),
@@ -2583,13 +2586,13 @@ function applyFormatDialogChangesToSheetGroup(targetRanges, activeRange, values)
 
 
 function applyFormatDialogValuesToSheetRanges(sheet, ranges, values) {
-  const activeTab = values.activeTab || "number";
-  const border = activeTab === "border" ? borderModelFromDialog(values) : null;
-  const numFmt = activeTab === "number" ? numberFormatFromDialog(values) : "";
+  const tabs = values.editedTabs?.length ? values.editedTabs : [values.activeTab || "number"];
+  const border = tabs.includes("border") ? borderModelFromDialog(values) : null;
+  const numFmt = tabs.includes("number") ? numberFormatFromDialog(values) : "";
   ranges.forEach((range) => {
     forEachCellInRange(range, (row, col) => {
       const cell = ensureCellModel(sheet, row, col);
-      switch (activeTab) {
+      for (const activeTab of tabs) switch (activeTab) {
         case "number":
           applyCellNumberFormat(cell, numFmt);
           break;

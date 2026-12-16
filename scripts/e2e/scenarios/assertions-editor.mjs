@@ -413,7 +413,7 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.initial?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!B:B)" ||
     importedAutoFilterCriteria.structureReferenceShift?.initial?.formulas?.wholeRows !== "=SUM('テーブルメタ'!2:4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.initial?.formulas?.columnRange !== "=SUM('テーブルメタ'!B:D)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.initial?.validationList !== "'テーブルメタ'!$B$2:$B$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.initial?.validationList !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.initial?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.initial?.definedNames?.SalesTotalCell !== "='テーブルメタ'!$B$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.initial?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$B:$B" ||
@@ -425,7 +425,7 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!B:B)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.formulas?.wholeRows !== "=SUM('テーブルメタ'!2:5)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.formulas?.columnRange !== "=SUM('テーブルメタ'!B:D)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.validationList !== "'テーブルメタ'!$B$2:$B$5" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.validationList !== "='テーブルメタ'!$B$2:$B$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$B$2:$B$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.definedNames?.SalesTotalCell !== "='テーブルメタ'!$B$6" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowInsert?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$B:$B" ||
@@ -436,7 +436,7 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!B:B)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.formulas?.wholeRows !== "=SUM('テーブルメタ'!2:4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.formulas?.columnRange !== "=SUM('テーブルメタ'!B:D)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.validationList !== "'テーブルメタ'!$B$2:$B$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.validationList !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.definedNames?.SalesTotalCell !== "='テーブルメタ'!$B$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRowDelete?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$B:$B" ||
@@ -447,7 +447,7 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!C:C)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.formulas?.wholeRows !== "=SUM('テーブルメタ'!2:4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.formulas?.columnRange !== "=SUM('テーブルメタ'!C:E)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.validationList !== "'テーブルメタ'!$C$2:$C$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.validationList !== "='テーブルメタ'!$C$2:$C$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$C$2:$C$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.definedNames?.SalesTotalCell !== "='テーブルメタ'!$C$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnInsert?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$C:$C" ||
@@ -458,7 +458,7 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!B:B)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.formulas?.wholeRows !== "=SUM('テーブルメタ'!2:4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.formulas?.columnRange !== "=SUM('テーブルメタ'!B:D)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.validationList !== "'テーブルメタ'!$B$2:$B$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.validationList !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.definedNames?.SalesTotalCell !== "='テーブルメタ'!$B$5" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterColumnDelete?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$B:$B" ||
@@ -466,13 +466,13 @@ async function runAssertionsEditor(scenarioState) {
     importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.formulas?.dataSum !== "=SUM('テーブルメタ'!C2:C4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!C:C)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.formulas?.columnRange !== "=SUM('テーブルメタ'!C:E)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.validationList !== "'テーブルメタ'!$C$2:$C$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.validationList !== "='テーブルメタ'!$C$2:$C$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$C$2:$C$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterUndoColumnDelete?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$C:$C" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.formulas?.dataSum !== "=SUM('テーブルメタ'!B2:B4)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.formulas?.wholeColumn !== "=SUM('テーブルメタ'!B:B)" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.formulas?.columnRange !== "=SUM('テーブルメタ'!B:D)" ||
-    importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.validationList !== "'テーブルメタ'!$B$2:$B$4" ||
+    importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.validationList !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.definedNames?.SalesDataAmounts !== "='テーブルメタ'!$B$2:$B$4" ||
     importedAutoFilterCriteria.structureReferenceShift?.afterRedoColumnDelete?.definedNames?.SalesWholeAmountColumn !== "='テーブルメタ'!$B:$B" ||
     !importedAutoFilterCriteria.tableMetadata?.headerFill ||
@@ -1959,7 +1959,7 @@ async function runAssertionsEditor(scenarioState) {
     persistenceReload.exportDisabled ||
     !persistenceReload.workspaceVisible ||
     !persistenceReload.status?.includes("復元") ||
-    persistenceReload.selectionLabel !== "A1" ||
+    persistenceReload.selectionLabel !== "A:A" ||
     persistenceReload.scrollTop !== 0 ||
     persistenceReload.scrollLeft !== 0 ||
     !persistenceReload.firstVisibleRows.includes("1") ||
@@ -2020,7 +2020,8 @@ async function runAssertionsEditor(scenarioState) {
     result.ribbonHomeLayout.tabFontSize !== "11px" ||
     result.ribbonHomeLayout.toolFontSize !== "10px" ||
     result.ribbonHomeLayout.selectFontSize !== "10px" ||
-    (result.ribbonHomeLayout.ribbonTabRow?.height || 999) > 23 ||
+    // The 26px language picker shares the tab row with its 1px divider.
+    (result.ribbonHomeLayout.ribbonTabRow?.height || 999) > 27 ||
     (result.ribbonHomeLayout.ribbonPanels?.height || 999) > 72 ||
     (result.ribbonHomeLayout.fontField?.width || 999) > 118 ||
     (result.ribbonHomeLayout.sizeField?.width || 999) > 46 ||

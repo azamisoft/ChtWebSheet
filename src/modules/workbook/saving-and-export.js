@@ -1,3 +1,4 @@
+import { excelReport } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2341,6 +2342,7 @@ async function applySaveAsDialog(dialog) {
   closeDataDialog();
   try {
     const blob = await workbookBlobForSaveType(type, { fileName });
+    if (!blob) { setStatus("保存をキャンセルしました。"); return false; }
     await saveBlobToUser(blob, fileName, handle, directoryHandle);
     setWorkbookSavedAs(fileName, type.value, { fileHandle: handle, directoryHandle });
     setStatus(`${fileName} を保存しました。`);
@@ -2363,6 +2365,7 @@ async function quickSaveWorkbook() {
     let target = await currentSaveTargetForFile(type, fileName);
     if (target.aborted) return false;
     const blob = await workbookBlobForSaveType(type, { fileName });
+    if (!blob) { setStatus("保存をキャンセルしました。"); return false; }
     try {
       await saveBlobToUser(blob, fileName, target.fileHandle, target.directoryHandle, target.localSave);
     } catch (error) {
@@ -2689,11 +2692,16 @@ async function workbookBlobForSaveType(type, options = {}) {
     });
     return new Blob([await buildStandaloneHtml(standaloneModel)], { type: type.mime });
   }
+  const report = excelReport();
   if (type.value === "xls") {
+    if (!report.check(state.model,type)) return null;
     return new Blob([buildLegacyExcelHtml(state.model)], { type: `${type.mime};charset=utf-8` });
   }
-  const workbook = await buildExcelWorkbookFromModel(state.model);
-  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), state.model, type);
+  const model = state.model;
+  refreshWorkbookChartsFromSources();
+  const workbook = await buildExcelWorkbookFromModel(model, report.record);
+  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type,report.record);
+  if (model !== state.model || !report.check(model,type)) return null;
   return new Blob([buffer], { type: type.mime });
 }
 
@@ -2808,9 +2816,9 @@ function compactStandaloneWorkbookStyleRanges(model) {
 
 
 
-function compactWorkbookStyleOnlyCellsToStyleRanges(model) {
+function compactWorkbookStyleOnlyCellsToStyleRanges(model, options) {
   (model?.sheets || []).forEach((sheet) => {
-    compactSheetStyleOnlyCellsToStyleRanges(sheet);
+    compactSheetStyleOnlyCellsToStyleRanges(sheet, options);
     normalizeSheetStyleRanges(sheet);
   });
   return model;
@@ -2827,7 +2835,7 @@ function compactStandaloneSheetStyleRanges(sheet) {
 
 
 
-function compactSheetStyleOnlyCellsToStyleRanges(sheet) {
+function compactSheetStyleOnlyCellsToStyleRanges(sheet, { keepBorders = false } = {}) {
   if (!sheet?.cells || typeof sheet.cells !== "object") {
     normalizeSheetStyleRanges(sheet);
     return sheet;
@@ -2835,6 +2843,7 @@ function compactSheetStyleOnlyCellsToStyleRanges(sheet) {
   const groups = new Map();
   let removedCells = false;
   Object.entries(sheet.cells).forEach(([key, cell]) => {
+    if (keepBorders && cell?.borders && Object.keys(cell.borders).length) return;
     const style = standaloneStyleRangePayloadForCell(cell);
     if (!style) return;
     const row = Number(cell.row);
@@ -3184,11 +3193,11 @@ function removeQueryCachedDataBeforeSave(sheet, query) {
 
 
 
-async function buildExcelWorkbookFromModel(model) {
+async function buildExcelWorkbookFromModel(model,report) {
   await loadExcelJsModule();
   const workbook = new ExcelJS.Workbook();
   exportWorkbookMetadataToExcel(model, workbook);
-  const exportOptions = { date1904: workbookUses1904DateSystem(model) };
+  const exportOptions = { date1904: workbookUses1904DateSystem(model), report };
   const tableNames = new Set();
   for (const [index, sheet] of (model?.sheets || []).entries()) {
     const view = excelWorksheetView(sheet, index);
@@ -3206,7 +3215,7 @@ async function buildExcelWorkbookFromModel(model) {
     exportSheetTablesToExcel(sheet, worksheet, tableNames, exportOptions);
     exportSheetCellsToExcel(sheet, worksheet, exportOptions);
     exportSheetMergesToExcel(sheet, worksheet);
-    await exportSheetImagesToExcel(sheet, workbook, worksheet);
+    await exportSheetImagesToExcel(sheet, workbook, worksheet,report);
     exportSheetProtectionToExcel(sheet, worksheet);
   }
   return workbook;
@@ -3461,7 +3470,8 @@ function excelHeaderFooterText(section = {}) {
 
 
 function escapeExcelHeaderFooterText(text) {
-  return String(text || "").replace(/&/g, "&&");
+  return String(text || "").replace(/&(?:&|[PNDTFAZGBIUSXYEOH]|\d+|"[^"]*"|K(?:[0-9a-fA-F]{6}|\d\d[+-]\d\d\d))|&/g,
+    token => token === "&" ? "&&" : token);
 }
 
 

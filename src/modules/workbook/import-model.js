@@ -1,3 +1,4 @@
+import { captureExcelParts } from "./excel-compatibility.js";
 // Feature module; shared bindings are imported explicitly.
 import { ungzip } from "pako/lib/inflate.js";
 import {
@@ -503,14 +504,26 @@ async function loadExcelFile(file, options = {}) {
       workbookMetadata,
     );
     applyWorkbookCellHyperlinksToModel(state.model, workbookCellHyperlinks);
+    if (!excelJsLoad.convertedFromLegacyXls) {
+      const model = state.model;
+      try {
+        await captureExcelParts(metadataBuffer,model,themeColors);
+      } catch (error) {
+        console.warn("Excel compatibility metadata unavailable",error);
+        model.excelWarnings = ["parts"];
+      }
+      if (loadVersion !== state.workbookLoadVersion) return;
+    }
     if (excelJsLoad.convertedFromLegacyXls) {
       debugWorkbookLoadTrace("legacy-xls-styles:start");
       applyLegacyXlsCellStylesToModel(state.model, buffer);
       debugWorkbookLoadTrace("legacy-xls-styles:done");
-      debugWorkbookLoadTrace("legacy-xls-style-ranges:start");
-      compactWorkbookStyleOnlyCellsToStyleRanges(state.model);
-      debugWorkbookLoadTrace("legacy-xls-style-ranges:done");
     }
+    // Excel can materialize tens of thousands of blank cells for a single
+    // style. Keep border-bearing cells addressable during live editing.
+    compactWorkbookStyleOnlyCellsToStyleRanges(state.model, {
+      keepBorders: !excelJsLoad.convertedFromLegacyXls,
+    });
     debugWorkbookLoadTrace("workbook-to-model:done");
     releaseExcelJsWorkbook(workbook);
     workbook = null;

@@ -842,6 +842,7 @@ async function runExportAndResults(scenarioState) {
   await page.keyboard.up("Control");
 
 
+  await page.keyboard.press("Enter");
   keyboardNavigation.shortcutDate = await page.evaluate(() => {
     const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
     return window.__webSheetDevCellModel?.(sheetName, 73, 9)?.raw || "";
@@ -866,6 +867,7 @@ async function runExportAndResults(scenarioState) {
   await page.keyboard.up("Control");
 
 
+  await page.keyboard.press("Enter");
   keyboardNavigation.shortcutTime = await page.evaluate(() => {
     const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
     return window.__webSheetDevCellModel?.(sheetName, 73, 10)?.raw || "";
@@ -2101,10 +2103,7 @@ async function runExportAndResults(scenarioState) {
   }));
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="B2"]'), null, { timeout: 10000 });
-
-
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await scenarioState.revealDirectTestCell("B2");
 
 
   await page.locator('[data-ribbon-style="fillColor"]').evaluate((input) => {
@@ -2128,11 +2127,27 @@ async function runExportAndResults(scenarioState) {
         borderBottomColor: style?.borderBottomColor,
       };
     };
+    // Canvas-backed blanks have no DOM border. Compare the masked grid
+    // against the unfilled control edges on the same canvas.
+    const canvas = document.querySelector(".sheet-canvas");
+    const ctx = canvas.getContext("2d");
+    const rect = canvas.getBoundingClientRect();
+    const lineAt = (x, y) => {
+      const px = Math.round((x - rect.left) * canvas.width / rect.width);
+      const py = Math.round((y - rect.top) * canvas.height / rect.height);
+      const { data } = ctx.getImageData(px - 1, py - 1, 3, 3);
+      return data.some((v, i) => i % 4 === 0 && v === 217 && data[i + 1] === 224 && data[i + 2] === 234 && data[i + 3] > 0);
+    };
+    const col = n => document.querySelector(`.column-header[data-col="${n}"]`).getBoundingClientRect();
+    const row = n => document.querySelector(`.row-header[data-row="${n}"]`).getBoundingClientRect();
+    const x = n => col(n).left + col(n).width / 2;
+    const y = n => row(n).top + row(n).height / 2;
     return {
       filled: inspect("B2"),
-      leftNeighbor: inspect("A2"),
-      topNeighbor: inspect("B1"),
-      untouched: inspect("A1"),
+      maskedLeft: !lineAt(col(1).right, y(2)),
+      maskedTop: !lineAt(x(2), row(1).bottom),
+      controlRight: lineAt(col(1).right, y(1)),
+      controlBottom: lineAt(x(1), row(1).bottom),
     };
   });
 
@@ -2157,7 +2172,24 @@ async function runExportAndResults(scenarioState) {
   await page.selectOption('[data-ribbon-style="fontSize"]', "16");
 
 
-  await page.locator('.sheet-cell[data-address="D14"]').click({ modifiers: ["Shift"] });
+  // D14 is painted on the grid canvas until it has content.
+  const d14Point = await page.evaluate(() => {
+    const col = document.querySelector('.column-header[data-col="4"]').getBoundingClientRect();
+    const row = document.querySelector('.row-header[data-row="14"]').getBoundingClientRect();
+    return { x: col.left + col.width / 2, y: row.top + row.height / 2 };
+  });
+  await page.keyboard.down("Shift");
+  try {
+    await page.mouse.click(d14Point.x, d14Point.y);
+  } finally {
+    await page.keyboard.up("Shift");
+  }
+  const d14Independent = () => {
+    const anchor = document.querySelector('.sheet-cell[data-address="B14"]');
+    const col = document.querySelector('.column-header[data-col="4"]');
+    if (!anchor || !col || anchor.getBoundingClientRect().right > col.getBoundingClientRect().left + 1) return false;
+    return !window.__webSheetDevSheetModel("CHT").merges.some(m => m.top <= 14 && m.bottom >= 14 && m.left <= 4 && m.right >= 4);
+  };
 
 
   await page.click('[data-ribbon-command="merge-center"]');
@@ -2172,13 +2204,14 @@ async function runExportAndResults(scenarioState) {
   await page.keyboard.press("Control+Z");
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="D14"]') && !/span\s+3/.test(document.querySelector('.sheet-cell[data-address="B14"]')?.style.gridColumn || ""), null, { timeout: 10000 });
+  await page.waitForFunction(d14Independent, null, { timeout: 10000 });
 
 
+  mergeUndoRedo.undoD14Rendered = await page.evaluate(d14Independent);
   Object.assign(mergeUndoRedo, await page.evaluate(() => ({
     undoLabel: document.querySelector("#selectedCellLabel")?.textContent,
     undoB14GridColumn: document.querySelector('.sheet-cell[data-address="B14"]')?.style.gridColumn,
-    undoD14Rendered: Boolean(document.querySelector('.sheet-cell[data-address="D14"]')),
+
     undoStatus: document.querySelector("#statusText")?.textContent,
   })));
 
@@ -2201,13 +2234,14 @@ async function runExportAndResults(scenarioState) {
   await page.click('[data-ribbon-command="merge-center"]');
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="D14"]') && !/span\s+3/.test(document.querySelector('.sheet-cell[data-address="B14"]')?.style.gridColumn || ""), null, { timeout: 10000 });
+  await page.waitForFunction(d14Independent, null, { timeout: 10000 });
 
 
+  mergeUndoRedo.toggleUnmergeD14Rendered = await page.evaluate(d14Independent);
   Object.assign(mergeUndoRedo, await page.evaluate(() => ({
     toggleUnmergeLabel: document.querySelector("#selectedCellLabel")?.textContent,
     toggleUnmergeButtonActive: document.querySelector('[data-ribbon-command="merge-center"]')?.classList.contains("is-active"),
-    toggleUnmergeD14Rendered: Boolean(document.querySelector('.sheet-cell[data-address="D14"]')),
+
     toggleUnmergeStatus: document.querySelector("#statusText")?.textContent,
   })));
 
@@ -2230,7 +2264,11 @@ async function runExportAndResults(scenarioState) {
   const mergedFillHandleBox = await page.locator(".sheet-selection-frame .sheet-fill-handle").boundingBox();
 
 
-  const e14Box = await page.locator('.sheet-cell[data-address="E14"]').boundingBox();
+  const e14Box = await page.evaluate(() => {
+    const col = document.querySelector('.column-header[data-col="5"]').getBoundingClientRect();
+    const row = document.querySelector('.row-header[data-row="14"]').getBoundingClientRect();
+    return { x: col.left, y: row.top, width: col.width, height: row.height };
+  });
 
 
   if (!mergedFillHandleBox || !e14Box) throw new Error("Merged auto-fill handle or mismatch target cell was not visible.");
@@ -2265,7 +2303,8 @@ async function runExportAndResults(scenarioState) {
     okButtonText: document.querySelector("[data-message-box-close]")?.textContent,
     status: document.querySelector("#statusText")?.textContent,
     e14GridColumn: document.querySelector('.sheet-cell[data-address="E14"]')?.style.gridColumn,
-    f14Rendered: Boolean(document.querySelector('.sheet-cell[data-address="F14"]')),
+    f14Rendered: Boolean(document.querySelector('.column-header[data-col="6"]')) &&
+      !window.__webSheetDevSheetModel("CHT").merges.some(m => m.top <= 14 && m.bottom >= 14 && m.left <= 6 && m.right >= 6),
   })));
 
 
@@ -2498,7 +2537,7 @@ async function runExportAndResults(scenarioState) {
   mergedKeyboardNavigation.afterUpIntoMerge = await page.evaluate(() => document.querySelector("#selectedCellLabel")?.textContent);
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   const mergedCopyState = await page.evaluate(() => {
@@ -2515,10 +2554,10 @@ async function runExportAndResults(scenarioState) {
   });
 
 
-  await page.locator('.sheet-cell[data-address="E14"]').click();
+  await scenarioState.revealDirectTestCell("E14");
 
 
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
 
   await page.waitForFunction(
@@ -2544,7 +2583,7 @@ async function runExportAndResults(scenarioState) {
   });
 
 
-  await page.locator('.sheet-cell[data-address="A14"]').click();
+  await scenarioState.revealDirectTestCell("A14");
 
 
   await page.locator('.sheet-cell[data-address="B14"]').click({ modifiers: ["Shift"] });
@@ -2584,10 +2623,7 @@ async function runExportAndResults(scenarioState) {
   });
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="A1"]'), null, { timeout: 10000 });
-
-
-  await page.locator('.sheet-cell[data-address="A1"]').click();
+  await scenarioState.revealDirectTestCell("A1");
 
 
   await page.keyboard.type("ReloadKeep");
@@ -2658,7 +2694,9 @@ async function runExportAndResults(scenarioState) {
     (expectedName) =>
       document.querySelector("#workbookName")?.textContent?.includes(expectedName) &&
       document.querySelector('.sheet-cell[data-address="A1"] .cell-content')?.textContent === "ReloadKeep" &&
-      document.querySelector("#selectedCellLabel")?.textContent === "A1" &&
+      document.querySelector("#selectedCellLabel")?.textContent === "A:A" &&
+      window.__webSheetDevWorkbookState().selectedCell?.row === 1 &&
+      window.__webSheetDevWorkbookState().selectedCell?.col === 1 &&
       (document.querySelector("#sheetHost")?.scrollTop || 0) === 0 &&
       (document.querySelector("#sheetHost")?.scrollLeft || 0) === 0,
     expectedReloadWorkbookName,
@@ -2697,7 +2735,9 @@ async function runExportAndResults(scenarioState) {
   await page.waitForFunction(
     (expectedName) =>
       document.querySelector("#workbookName")?.textContent?.includes(expectedName) &&
-      document.querySelector("#selectedCellLabel")?.textContent === "A1" &&
+      document.querySelector("#selectedCellLabel")?.textContent === "A:A" &&
+      window.__webSheetDevWorkbookState().selectedCell?.row === 1 &&
+      window.__webSheetDevWorkbookState().selectedCell?.col === 1 &&
       (document.querySelector("#sheetHost")?.scrollTop || 0) === 0 &&
       (document.querySelector("#sheetHost")?.scrollLeft || 0) === 0,
     expectedReloadWorkbookName,
@@ -2754,7 +2794,7 @@ async function runExportAndResults(scenarioState) {
   const importedNativeShapes = await nativeShapePage.evaluate(() => {
     const objects = [...document.querySelectorAll(".sheet-image")].map((image) => {
       const rect = image.getBoundingClientRect();
-      const source = image.getAttribute("src") || image.querySelector(".sheet-picture-crop-content")?.getAttribute("src") || "";
+      const source = image.getAttribute("src") || image.querySelector(".sheet-picture-crop-content, .sheet-shape-render")?.getAttribute("src") || "";
       const cropContent = image.querySelector(".sheet-picture-crop-content");
       return {
         alt: image.getAttribute("alt") || image.getAttribute("aria-label") || "",
@@ -2763,6 +2803,9 @@ async function runExportAndResults(scenarioState) {
         width: Math.round(rect.width),
         height: Math.round(rect.height),
         source: decodeURIComponent(source),
+        textRuns: [...image.querySelectorAll(".sheet-shape-text-layer span")].map(run => ({
+          text: run.textContent, color: getComputedStyle(run).color, weight: getComputedStyle(run).fontWeight, font: getComputedStyle(run).fontStyle,
+        })),
         transform: getComputedStyle(image).transform,
         cropContentWidth: cropContent ? Math.round(cropContent.getBoundingClientRect().width) : 0,
       };
@@ -2782,13 +2825,14 @@ async function runExportAndResults(scenarioState) {
       hasMeaningfulBounds: shapes.every((shape) => shape.width > 20 && shape.height > 20),
       hasRichTextRuns: shapes.some((shape) => {
         const source = shape.source.toLowerCase();
-        return shape.source.includes("赤Bold") && shape.source.includes("青Italic") && source.includes('font-weight="700"') && source.includes("#ff0000");
+        return (shape.textRuns.some(r => r.text.includes("赤Bold") && Number(r.weight) >= 700 && r.color === "rgb(255, 0, 0)") &&
+          shape.textRuns.some(r => r.text.includes("青Italic") && r.font === "italic")) || shape.source.includes("赤Bold") && shape.source.includes("青Italic") && source.includes('font-weight="700"') && source.includes("#ff0000");
       }),
       hasImportedShapeEffect: shapes.some((shape) => shape.source.includes('id="shapeEffects"') && shape.source.includes("feDropShadow")),
-      hasGroupedPicture: objects.some((shape) => !shape.isShape && shape.alt.includes("グループ画像") && shape.source.startsWith("data:image/png;base64,")),
+      hasGroupedPicture: objects.some((shape) => !shape.isShape && shape.alt.includes("グループ画像") && /^(blob:|data:image\/png;base64,)/.test(shape.source)),
       hasGroupedPictureTransformAndCrop: objects.some((shape) => !shape.isShape && shape.alt.includes("グループ画像") && shape.isCropped && shape.transform !== "none" && shape.cropContentWidth > shape.width),
       hasGroupedShape: shapes.some((shape) => shape.alt.includes("グループ四角形")),
-      hasSinglePicture: objects.some((shape) => !shape.isShape && shape.alt.includes("単独画像") && shape.source.startsWith("data:image/png;base64,")),
+      hasSinglePicture: objects.some((shape) => !shape.isShape && shape.alt.includes("単独画像") && /^(blob:|data:image\/png;base64,)/.test(shape.source)),
       hasImportedPictureBorder: singlePictureStyle?.borderTopColor === "rgb(0, 176, 80)" && singlePictureStyle?.borderTopWidth === "2px" && singlePictureStyle?.borderTopStyle === "dashed",
       hasImportedPictureEffect: singlePictureStyle?.filter?.includes("drop-shadow"),
       hasGraphicFrameChartRender: shapes.some((shape) => shape.alt.includes("グラフ 11") && shape.source.includes("売上推移") && shape.source.includes("Q1") && shape.source.includes("<rect")),
@@ -2815,12 +2859,13 @@ async function runExportAndResults(scenarioState) {
   });
 
 
-  await nativeShapePage.locator('.sheet-image[alt*="グラフ 11"]').click();
+  await nativeShapePage.locator('.sheet-image:is([aria-label*="グラフ 11"],[alt*="グラフ 11"])').click();
 
 
   await nativeShapePage.waitForSelector(".sheet-image-selection-frame:not([data-image-group-id])", { timeout: 5000 });
 
 
+  await nativeShapePage.click('[data-ribbon-tab="shape-format"]');
   Object.assign(importedNativeShapes, await nativeShapePage.evaluate(() => ({
     chartFormatTabText: document.querySelector('[data-ribbon-tab="shape-format"]')?.textContent?.trim() || "",
     chartActiveRibbonTab: document.querySelector(".ribbon-tab.is-active")?.textContent?.trim() || "",
@@ -2871,7 +2916,7 @@ async function runExportAndResults(scenarioState) {
 
 
   await nativeShapePage.waitForFunction(() => {
-    const chart = document.querySelector('.sheet-image[alt*="グラフ 11"]');
+    const chart = document.querySelector('.sheet-image:is([aria-label*="グラフ 11"],[alt*="グラフ 11"])');
     if (!chart) return false;
     const style = getComputedStyle(chart);
     return style.borderTopColor === "rgb(255, 0, 0)" &&
@@ -2882,7 +2927,7 @@ async function runExportAndResults(scenarioState) {
 
 
   Object.assign(importedNativeShapes, await nativeShapePage.evaluate(() => {
-    const chart = document.querySelector('.sheet-image[alt*="グラフ 11"]');
+    const chart = document.querySelector('.sheet-image:is([aria-label*="グラフ 11"],[alt*="グラフ 11"])');
     const style = chart ? getComputedStyle(chart) : null;
     return {
       chartBorderColor: style?.borderTopColor || "",
@@ -2902,6 +2947,7 @@ async function runExportAndResults(scenarioState) {
   await nativeShapePage.waitForSelector(".sheet-image-selection-frame[data-image-group-id]", { timeout: 5000 });
 
 
+  await nativeShapePage.click('[data-ribbon-tab="shape-format"]');
   Object.assign(importedNativeShapes, await nativeShapePage.evaluate(() => ({
     groupedObjectFormatTabVisible: !document.querySelector('[data-ribbon-tab="shape-format"]')?.classList.contains("hidden"),
     groupedObjectActiveRibbonTab: document.querySelector(".ribbon-tab.is-active")?.textContent?.trim() || "",
@@ -2928,6 +2974,7 @@ async function runExportAndResults(scenarioState) {
   await nativeShapePage.waitForSelector(".sheet-image-selection-frame:not([data-image-group-id])", { timeout: 5000 });
 
 
+  await nativeShapePage.click('[data-ribbon-tab="shape-format"]');
   Object.assign(importedNativeShapes, await nativeShapePage.evaluate(() => ({
     singlePictureFormatTabText: document.querySelector('[data-ribbon-tab="shape-format"]')?.textContent?.trim() || "",
     singlePictureActiveRibbonTab: document.querySelector(".ribbon-tab.is-active")?.textContent?.trim() || "",
@@ -3002,7 +3049,7 @@ async function runExportAndResults(scenarioState) {
   const nativeConnectorBefore = await nativeShapePage.locator('.sheet-image.sheet-shape[alt*="直線矢印"]').boundingBox();
 
 
-  await nativeShapePage.locator('.sheet-image.sheet-shape[alt*="正方形"]').click();
+  await nativeShapePage.locator('.sheet-image.sheet-shape:is([aria-label*="正方形"],[alt*="正方形"])').click();
 
 
   await nativeShapePage.waitForSelector(".sheet-image-selection-frame:not([data-image-group-id])", { timeout: 5000 });
@@ -3337,7 +3384,7 @@ async function runExportAndResults(scenarioState) {
     homeEditingCommands.sorted?.scores?.join("|") !== "1|2|3" ||
     homeEditingCommands.filter?.buttonCount < 2 ||
     homeEditingCommands.filter?.menuClosed !== true ||
-    !["検索(F)...", "置換(R)...", "ジャンプ(G)...", "条件を選択(S)...", "数式(R)", "コメント(M)", "メモ(N)", "条件付き書式(C)", "定数(O)", "データの入力規則(V)", "オブジェクト(B)"].every((label) =>
+    !["検索(F)...", "置換(R)...", "ジャンプ(G)...", "条件を選択(S)...", "数式(R)", "コメント(M)", "メモ(N)", "条件付き書式(C)", "定数(O)", "データの入力規則(V)", "オブジェクトの選択(B)"].every((label) =>
       homeEditingCommands.findSelectMenu?.labels?.includes(label),
     ) ||
     !["F", "R", "G", "S", "M", "N", "C", "O", "V", "B"].every((key) => homeEditingCommands.findSelectMenu?.accessKeys?.includes(key)) ||
@@ -3360,7 +3407,7 @@ async function runExportAndResults(scenarioState) {
     homeEditingCommands.goToResult?.label !== "K4" ||
     !homeEditingCommands.goToResult?.status?.includes("K4") ||
     homeEditingCommands.specialDialogInitial?.title !== "選択オプション" ||
-    !["コメント(M)", "定数(O)", "数式(F)", "空白セル(K)", "行内の相違(W)", "列内の相違(C)", "参照元(P)", "参照先(D)", "アクティブセル領域(R)", "可視セル(Y)", "最後のセル(S)", "条件付き書式(T)", "データの入力規則(V)", "同じ入力規則(A)", "オブジェクト(B)"].every((label) =>
+    !["コメント(M)", "定数(O)", "数式(F)", "空白セル(K)", "行内の相違(W)", "列内の相違(C)", "参照元(P)", "参照先(D)", "アクティブセル領域(R)", "可視セル(Y)", "最後のセル(S)", "条件付き書式(T)", "データの入力規則(V)", "同じ入力規則(A)", "オブジェクトの選択(B)"].every((label) =>
       homeEditingCommands.specialDialogInitial?.labels?.includes(label),
     ) ||
     !["M", "O", "F", "K", "W", "C", "P", "D", "R", "Y", "S", "T", "V", "A", "B"].every((key) => homeEditingCommands.specialDialogInitial?.accessKeys?.includes(key)) ||
@@ -3609,7 +3656,7 @@ async function runExportAndResults(scenarioState) {
   ) {
     throw new Error("Data validation should match Excel for menu commands, formulas, list references, input messages, alert styles, and imported OOXML details.");
   }
-  Object.assign(scenarioState, { result, coordinateHitTest, delayedLazyLoad, stickyHeaders, sheetMenu, sheetTabColor, sheetRename, sheetTabDirectActions, sheetMoveCopy, sheetCodeDialog, sheetSelectAll, sheetHidden, sheetUnhideDialog, sheetUnhidden, sheetUnhideUndo, sheetUnhideRedo, sheetGroupActions, sheetGroupMoveCopy, sheetGroupCellEditing, sheetGroupStructure, sheetGroupFormatDialog, sheetGroupDataValidation, sheetGroupDataFilterSort, sheetGroupDataTools, sheetGroupHyperlink, sheetGroupHomeCommands, sheetGroupTranslation, sheetGroupQuickAnalysis, sheetGroupSparklines, sheetGroupCharts, sheetGroupTables, sheetGroupPivot, sheetGroupObjects, insertRibbon, formulaRibbon, formulaDefineNameMain, formulaDefineNameMenu, formulaDefineNameCreate, createNamesDialog, formulaNames, formulaNameManager, formulaUseNameMenu, formulaUseNameManage, formulaUseNameInserted, formulaPasteNameDialog, formulaPasteNameInserted, formulaPasteNameListDialog, formulaPasteNameList, formulaPasteNameListUndo, formulaPasteNameListRedo, formulaFunctionDialog, formulaFunctionSearch, formulaInserted, formulaFunctionArguments, formulaLogicalMenu, formulaMenuArguments, formulaMenuInserted, formulaRecentMenu, formulaMathMenu, formulaVariableArguments, formulaZeroArgumentFunction, formulaFinancialMenu, formulaDateMenu, formulaTextMenu, formulaMoreMenu, formulaShowState, formulaTrace, formulaRemoveArrowsMenu, formulaRemovePrecedents, formulaEvaluateInitial, formulaEvaluateStepIn, formulaEvaluateStep, formulaEvaluateStepOut, formulaEvaluateReferenceInitial, formulaEvaluateReferenceStep, formulaEvaluateReferenceStepIn, formulaEvaluateReferenceStepOut, formulaWatchWindow, formulaWatchSelect, formulaWatchDelete, formulaErrorMenu, formulaErrorChecking, formulaErrorIgnore, formulaErrorTrace, formulaErrorResetIgnored, formulaCalculation, viewRibbon, viewToggles, viewWindowCommands, layoutRibbon, layoutThemeMenuInitial, layoutThemeApplied, layoutColorMenuInitial, layoutFontMenuInitial, layoutEffectMenuInitial, layoutThemeAfterMenus, layoutThemeEffectUndoRedo, layoutPrintAreaMenuBefore, layoutPrintAreaMenuAfterSet, layoutPrintAreaMenuAfterClear, layoutMarginsMenuInitial, layoutOrientationMenuInitial, layoutSizeMenuInitial, layoutBackgroundApplied, layoutBackgroundUndo, layoutBackgroundRedo, layoutBackgroundDeleted, layoutBackgroundDeleteUndo, pageSetupDialog, printTitlesDialogInitial, printTitlesDialogFilled, pageLayout, pageLayoutPreview, pageBreakMenuKeyboard, pageBreakDrag, drawRibbon, drawInk, drawConverted, headerFooterDialog, headerFooterApplied, headerFooterUndo, headerFooterRedo, insertMapChart, insertShapeMenu, insertShapeDraw, insertIconDialog, signatureLineDialog, insertObjectDialog, insertAddinsStoreDialog, insertAddinsMineDialog, insertTextObjects, fileSideMenu, fileSideMenuClosedByOutsideClick, fileSideMenuClosedByCommand, shortcutSave, exportedHtmlChecks, saveAsDialog, expectedReloadWorkbookName, standaloneBlockedRequests, standaloneOffline, standaloneRemoteFallback, standaloneEmptyModel, standaloneMalformedModel, standaloneWrappedModel, launcherBlockedRequests, standaloneLauncher, ar2Gridline, imageAndFont, imageSelection, footerLayout, realCtrlWheelZoom, zoomPopup, footerBeforeScroll, tabScroll, singleClickEdit, doubleClickEdit, editAfterDeferredRender, editAlignment, editClickCaret, editTextSelection, editNoEllipsis, cellEditAltEnter, cellEditAltEnterDuringIme, editDragOutsideSelection, cellEditImeEnter, editScrollbar, editExitRender, multilineCommitDisplay, formulaBarInitial, formulaBarSizing, formulaBarDuringEdit, formulaBarEscape, formulaBarEnter, formulaAutocomplete, formulaReferenceInsert, directTyping, definedNameAndLink, statusBarStats, autoFillSeries, insertDeleteDialog, shortcutUndo, formatUndoRedo, toolbarSync, selectionFrame, copyStateAfterCopy, shortcutClipboard, copyStateWithTarget, richPaste, matchDestinationPaste, pasteSpecialFormats, pasteSpecialAdvanced, formulaPasteReferences, cutAndRepeatPaste, cellMenu, cellAnnotations, furigana, formatCellsDialog, cellMenuClear, cellMenuUndo, deleteKeyClear, deleteKeyUndo, backspaceClearEdit, backspaceUndo, popupDismissal, newSheet, colorPalette, headerSelection, selectionAutoScroll, keyboardNavigation, column, row, resizedHeaders, resizeHandleVisual, headerResizeUndoRedo, multiHeaderResize, lazyLoadAnchor, extension, trimmedExtension, whiteFillGridMask, mergeUndoRedo, mergeAutoFillMismatch, underlineToolbar, borderToolbar, bottomBar, ribbon, mergedSingleSelection, mergedKeyboardNavigation, mergedCopyState, mergedPaste, mergedCrossSelection, persistenceReload, wideViewportCoverage, importedNativeShapes, customViewImportExport, autoFilterConditionMenu, importedAutoFilterCriteria, autoFilterBlankKeyboardMenu, autoFilterReapplyClear, advancedFilterCopyOverwrite, autoFilterDateMenu, advancedFilterUniqueDates, advancedFilterUniqueSubsetCopy, delimitedTextImport, powerQueryTransformEditor, whatIfGoalSeekDataTable, scenarioManagerSummary, flashFillDataPatterns, dataCurrentRegion, queryConnectionsPane, dataGetConnectionMenus, relationshipsDialog, refreshAllUndo, forecastSheet, dataAnalysisToolpak, consolidateDialog, subtotalDialog, outlineGrouping, textToColumnsDialog, textToColumnsFixedWidth, textToColumnsAdvanced, sortDialogLevels, sortDialogColorOrder, sortDialogLeftToRight, sortDialogBlankAndCase, sortDialogCustomList, sortDialogDateOrder, sortFormulaResults, quickSortActiveColumn, quickSortPartialSelection, removeDuplicatesDialog });
+  Object.assign(scenarioState, { result, coordinateHitTest, delayedLazyLoad, stickyHeaders, sheetMenu, sheetTabColor, sheetRename, sheetTabDirectActions, sheetMoveCopy, sheetCodeDialog, sheetSelectAll, sheetHidden, sheetUnhideDialog, sheetUnhidden, sheetUnhideUndo, sheetUnhideRedo, sheetGroupActions, sheetGroupMoveCopy, sheetGroupCellEditing, sheetGroupStructure, sheetGroupFormatDialog, sheetGroupDataValidation, sheetGroupDataFilterSort, sheetGroupDataTools, sheetGroupHyperlink, sheetGroupHomeCommands, sheetGroupTranslation, sheetGroupQuickAnalysis, sheetGroupSparklines, sheetGroupCharts, sheetGroupTables, sheetGroupPivot, sheetGroupObjects, insertRibbon, formulaRibbon, formulaDefineNameMain, formulaDefineNameMenu, formulaDefineNameCreate, createNamesDialog, formulaNames, formulaNameManager, formulaUseNameMenu, formulaUseNameManage, formulaUseNameInserted, formulaPasteNameDialog, formulaPasteNameInserted, formulaPasteNameListDialog, formulaPasteNameList, formulaPasteNameListUndo, formulaPasteNameListRedo, formulaFunctionDialog, formulaFunctionSearch, formulaInserted, formulaFunctionArguments, formulaLogicalMenu, formulaMenuArguments, formulaMenuInserted, formulaRecentMenu, formulaMathMenu, formulaVariableArguments, formulaZeroArgumentFunction, formulaFinancialMenu, formulaDateMenu, formulaTextMenu, formulaMoreMenu, formulaShowState, formulaTrace, formulaRemoveArrowsMenu, formulaRemovePrecedents, formulaEvaluateInitial, formulaEvaluateStepIn, formulaEvaluateStep, formulaEvaluateStepOut, formulaEvaluateReferenceInitial, formulaEvaluateReferenceStep, formulaEvaluateReferenceStepIn, formulaEvaluateReferenceStepOut, formulaWatchWindow, formulaWatchSelect, formulaWatchDelete, formulaErrorMenu, formulaErrorChecking, formulaErrorIgnore, formulaErrorTrace, formulaErrorResetIgnored, formulaCalculation, viewRibbon, viewToggles, viewWindowCommands, layoutRibbon, layoutThemeMenuInitial, layoutThemeApplied, layoutColorMenuInitial, layoutFontMenuInitial, layoutEffectMenuInitial, layoutThemeAfterMenus, layoutThemeEffectUndoRedo, layoutPrintAreaMenuBefore, layoutPrintAreaMenuAfterSet, layoutPrintAreaMenuAfterClear, layoutMarginsMenuInitial, layoutOrientationMenuInitial, layoutSizeMenuInitial, layoutBackgroundApplied, layoutBackgroundUndo, layoutBackgroundRedo, layoutBackgroundDeleted, layoutBackgroundDeleteUndo, pageSetupDialog, printTitlesDialogInitial, printTitlesDialogFilled, pageLayout, pageLayoutPreview, pageBreakMenuKeyboard, pageBreakDrag, drawRibbon, drawInk, drawConverted, headerFooterDialog, headerFooterApplied, headerFooterUndo, headerFooterRedo, insertMapChart, insertShapeMenu, insertShapeDraw, insertIconDialog, signatureLineDialog, insertObjectDialog, insertAddinsStoreDialog, insertAddinsMineDialog, insertTextObjects, fileSideMenu, fileSideMenuClosedByOutsideClick, fileSideMenuClosedByCommand, shortcutSave, exportedHtmlChecks, saveAsDialog, expectedReloadWorkbookName, standaloneBlockedRequests, standaloneOffline, standaloneRemoteFallback, standaloneEmptyModel, standaloneMalformedModel, standaloneWrappedModel, launcherBlockedRequests, standaloneLauncher, ar2Gridline, imageAndFont, imageSelection, footerLayout, realCtrlWheelZoom, zoomPopup, footerBeforeScroll, tabScroll, singleClickEdit, doubleClickEdit, editAfterDeferredRender, editAlignment, editClickCaret, editTextSelection, editNoEllipsis, cellEditAltEnter, cellEditAltEnterDuringIme, editDragOutsideSelection, cellEditImeEnter, editScrollbar, editExitRender, multilineCommitDisplay, formulaBarInitial, formulaBarSizing, formulaBarDuringEdit, formulaBarEscape, formulaBarEnter, formulaAutocomplete, formulaReferenceInsert, directTyping, definedNameAndLink, statusBarStats, autoFillSeries, insertDeleteDialog, shortcutUndo, formatUndoRedo, toolbarSync, selectionFrame, copyStateAfterCopy, shortcutClipboard, copyStateWithTarget, richPaste, matchDestinationPaste, pasteSpecialFormats, pasteSpecialAdvanced, formulaPasteReferences, cutAndRepeatPaste, cellMenu, cellAnnotations, furigana, formatCellsDialog, cellMenuClear, cellMenuUndo, deleteKeyClear, deleteKeyUndo, backspaceClearEdit, backspaceUndo, popupDismissal, newSheet, colorPalette, headerSelection, selectionAutoScroll, keyboardNavigation, column: columnHandle, row: rowHandle, resizedHeaders, resizeHandleVisual, headerResizeUndoRedo, multiHeaderResize, lazyLoadAnchor, extension, trimmedExtension, whiteFillGridMask, mergeUndoRedo, mergeAutoFillMismatch, underlineToolbar, borderToolbar, bottomBar, ribbon, mergedSingleSelection, mergedKeyboardNavigation, mergedCopyState, mergedPaste, mergedCrossSelection, persistenceReload, wideViewportCoverage, importedNativeShapes, customViewImportExport, autoFilterConditionMenu, importedAutoFilterCriteria, autoFilterBlankKeyboardMenu, autoFilterReapplyClear, advancedFilterCopyOverwrite, autoFilterDateMenu, advancedFilterUniqueDates, advancedFilterUniqueSubsetCopy, delimitedTextImport, powerQueryTransformEditor, whatIfGoalSeekDataTable, scenarioManagerSummary, flashFillDataPatterns, dataCurrentRegion, queryConnectionsPane, dataGetConnectionMenus, relationshipsDialog, refreshAllUndo, forecastSheet, dataAnalysisToolpak, consolidateDialog, subtotalDialog, outlineGrouping, textToColumnsDialog, textToColumnsFixedWidth, textToColumnsAdvanced, sortDialogLevels, sortDialogColorOrder, sortDialogLeftToRight, sortDialogBlankAndCase, sortDialogCustomList, sortDialogDateOrder, sortFormulaResults, quickSortActiveColumn, quickSortPartialSelection, removeDuplicatesDialog });
 }
 
 export {

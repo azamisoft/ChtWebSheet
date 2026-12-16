@@ -67,6 +67,7 @@ import {
 } from "../editing/autofill.js";
 import {
   uniqueWorksheetObjectId,
+  positionObjectPanes,
 } from "../editing/ink-and-clipboard.js";
 import {
   activeSelectionRange,
@@ -1242,6 +1243,7 @@ function openQueriesConnectionsPane() {
   closeQueriesConnectionsPane();
   const pane = document.createElement("aside");
   pane.id = "queryPane";
+  positionObjectPanes();
   pane.className = "query-pane";
   pane.setAttribute("aria-label", "クエリと接続");
   state.queryPane = { activeTab: "queries" };

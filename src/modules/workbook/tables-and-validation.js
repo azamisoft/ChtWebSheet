@@ -866,7 +866,7 @@ function worksheetPageLayoutToModel(worksheet, sheet = null, sheetViewDetails = 
     marginPreset: pageLayoutMarginPresetForMargins(margins),
     orientation: setup.orientation === "landscape" ? "landscape" : "portrait",
     paperSize: excelPaperSizeValue(setup.paperSize),
-    fitToPage: (setup.fitToPage === true || sheetViewDetails?.pageSetupFitToPage === true) && (fitToWidth !== "auto" || fitToHeight !== "auto"),
+    fitToPage: sheetViewDetails?.pageSetupFitToPage ?? (setup.fitToPage === true),
     fitToWidth,
     fitToHeight,
     scale: setup.scale,
@@ -2232,7 +2232,15 @@ function worksheetImagesToModel(worksheet, media, displayScale = 1) {
 function mergeWorksheetImagesAndDrawingObjects(worksheetImages = [], drawingObjects = []) {
   const images = [...worksheetImages];
   (drawingObjects || []).forEach((object) => {
-    if (!object || worksheetImageDuplicatesDrawingObject(images, object)) return;
+    if (!object) return;
+    const existing = !object.shape && images.find(image=>!image.shape && sameWorksheetImagePlacement(image,object));
+    if (existing) {
+      // ExcelJS and the native drawing reader may refer to the same picture.
+      // Keep ExcelJS's hyperlink, but carry over the original anchor identity.
+      existing.excelAnchor = object.excelAnchor;
+      existing.excelObjectId = object.excelObjectId;
+      return;
+    }
     images.push(object);
   });
   return images;

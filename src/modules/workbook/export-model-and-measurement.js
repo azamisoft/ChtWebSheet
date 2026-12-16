@@ -1,3 +1,5 @@
+import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
+import { nativeObject } from "./excel-drawings.js";
 import { patchExcelPhonetics } from "./excel-phonetics.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -163,7 +165,7 @@ import {
 } from "./vba-and-printing.js";
 
 
-async function postProcessExcelWorkbookBuffer(buffer, model, type) {
+async function postProcessExcelWorkbookBuffer(buffer, model, type, report) {
   await loadJsZipModule();
   const zip = await JSZip.loadAsync(buffer);
   await patchExcelWorkbookDefinedNames(zip, model);
@@ -183,6 +185,7 @@ async function postProcessExcelWorkbookBuffer(buffer, model, type) {
   await patchExcelTableDefinitions(zip, model, autoFilterExportContext);
   await finalizeExcelAutoFilterExportContext(zip, autoFilterExportContext);
   await patchExcelPhonetics(zip, model);
+  await writeExcelParts(zip,model,report);
   return zip.generateAsync({ type: "arraybuffer" });
 }
 
@@ -1965,7 +1968,7 @@ function excelTableCellValue(sheet, row, col, options = {}) {
   const cell = sheet.cells?.[cellKey(row, col)];
   if (!cell) return null;
   const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
-  if (formula) return { formula: formula.replace(/^=/, ""), result: excelExportScalarValue(cell.cached ?? null, cell, options) };
+  if (formula) return { formula: formula.replace(/^=/, ""), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
   if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
   return cell.display || "";
@@ -2064,7 +2067,7 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   if (formula) {
     return {
       formula: formula.replace(/^=/, ""),
-      result: excelExportScalarValue(cell.cached ?? null, cell, options),
+      result: excelExportScalarValue(liveFormulaResult(sheet,sheetId,cell,options), cell, options),
     };
   }
   if (cell.hyperlink) {
@@ -2324,21 +2327,25 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 
 
 
-async function exportSheetImagesToExcel(sheet, workbook, worksheet) {
+async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
   for (const image of sheet.images || []) {
-    if (!image?.src || image.hidden) continue;
+    if (nativeObject(image)) continue;
+    if (!image?.src || image.hidden) {
+      report?.("image",sheet.name+" / "+image.name);
+      continue;
+    }
     let payload = null;
     try {
       payload = await excelImagePayload(image);
     } catch {
       payload = null;
     }
-    if (!payload) continue;
+    if (!payload) { report?.("image",sheet.name+" / "+image.name); continue; }
     try {
       const imageId = workbook.addImage(payload);
       worksheet.addImage(imageId, excelImagePlacement(sheet, image));
     } catch {
-      // ExcelJS/browser canvas cannot encode every source. Keep saving the sheet data.
+      report?.("image",sheet.name+" / "+image.name);
     }
   }
 }
@@ -3176,6 +3183,8 @@ function standaloneLoaderScript(config) {
     });
   }
   async function fetchRuntimeVersionJson(base){
+    // file:// fetch is blocked by browsers. Probe the bundled version.js instead.
+    if (/^file:/i.test(base)) return null;
     try {
       var response = await fetch(asset(base, "version.json") + "?t=" + Date.now(), { cache: "no-store" });
       if (!response.ok) return null;

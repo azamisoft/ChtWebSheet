@@ -1167,9 +1167,11 @@ async function parseDrawingXmlShapes(zip, drawingPath, themeColors = DEFAULT_THE
   const anchors = xmlChildren(doc.documentElement).filter((node) => ["oneCellAnchor", "twoCellAnchor", "absoluteAnchor"].includes(xmlLocalName(node)));
   let index = 0;
   const shapes = [];
-  anchors.forEach((anchor) => {
+  anchors.forEach((anchor,anchorIndex) => {
     const parsedShapes = safeDrawingShapesFromAnchor(anchor, index, themeColors, resources, drawingPath);
     parsedShapes.forEach((shape) => {
+      shape.excelAnchor = anchorIndex;
+      shape.excelObjectId = shape._drawingObjectId;
       shapes.push(shape);
       index += 1;
     });
@@ -3349,8 +3351,8 @@ async function extractWorksheetViewDetails(zip, path, sheetIndex = 0) {
   const pageSetupNode = firstXmlChild(doc.documentElement, "pageSetup");
   const pageSetupDetails = {
     pageSetupFitToPage: xmlBoolAttribute(pageSetupPr, "fitToPage", false),
-    pageSetupFitToWidth: pageSetupNode?.hasAttribute("fitToWidth") ? excelFitToPageValue(pageSetupNode.getAttribute("fitToWidth")) : "auto",
-    pageSetupFitToHeight: pageSetupNode?.hasAttribute("fitToHeight") ? excelFitToPageValue(pageSetupNode.getAttribute("fitToHeight")) : "auto",
+    pageSetupFitToWidth: pageSetupNode?.hasAttribute("fitToWidth") ? excelFitToPageValue(pageSetupNode.getAttribute("fitToWidth")) : "1",
+    pageSetupFitToHeight: pageSetupNode?.hasAttribute("fitToHeight") ? excelFitToPageValue(pageSetupNode.getAttribute("fitToHeight")) : "1",
   };
   const sheetView = xmlElements(doc.documentElement, "sheetView")[0];
   if (!sheetView) return pageSetupDetails;

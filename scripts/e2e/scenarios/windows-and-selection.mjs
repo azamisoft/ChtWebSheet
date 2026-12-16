@@ -9,7 +9,9 @@ import {
   standaloneRuntimeCurrentDir,
   viewDiagnosticsOnly,
 } from "../../e2e-real-upload.mjs";
+import { STANDALONE_RUNTIME_VERSION } from "../../standalone-runtime-path.mjs";
 import {
+  exportedStandaloneModelFromHtml,
   looksLikeStandaloneWorkbookHtml,
 } from "../helpers/fixtures-and-model.mjs";
 async function runWindowsAndSelection(scenarioState) {
@@ -2096,7 +2098,7 @@ async function runWindowsAndSelection(scenarioState) {
   await page.click('[data-ribbon-tab="layout"]');
 
 
-  await page.waitForFunction(() => document.querySelector(".ribbon-tab.is-active")?.textContent === "ページレイアウト", null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector(".ribbon-tab.is-active")?.dataset.ribbonTab === "layout", null, { timeout: 10000 });
 
 
   const layoutRibbon = await page.evaluate(() => {
@@ -2545,6 +2547,7 @@ async function runWindowsAndSelection(scenarioState) {
     const statusAfterMove = document.querySelector("#statusText")?.textContent || "";
     const movedColumn = (after.cols || []).find((col) => !(before.cols || []).includes(col)) || (after.cols || []).find((col) => col !== 8) || null;
     const guideAfterMove = document.querySelector(`.sheet-view-guide.is-page-break.is-manual[data-page-break-axis="col"]${movedColumn ? `[data-page-break-index="${movedColumn}"]` : ""}`);
+    const manualGuideCount = document.querySelectorAll(".sheet-view-guide.is-page-break.is-manual").length;
     const removeRect = guideAfterMove?.getBoundingClientRect();
     const hostRect = document.querySelector("#sheetHost")?.getBoundingClientRect();
     if (guideAfterMove && removeRect && hostRect) {
@@ -2562,7 +2565,7 @@ async function runWindowsAndSelection(scenarioState) {
       after,
       afterRemove,
       movedColumn,
-      manualGuideCount: document.querySelectorAll(".sheet-view-guide.is-page-break.is-manual").length,
+      manualGuideCount,
       status: statusAfterMove,
       statusAfterRemove: document.querySelector("#statusText")?.textContent || "",
     };
@@ -2648,22 +2651,29 @@ async function runWindowsAndSelection(scenarioState) {
   await page.mouse.up();
 
 
-  await page.waitForFunction(() => (window.__webSheetDevSheetModel?.("CHT")?.images || []).some((image) => image.shape?.ink), null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.inkStrokes?.length > 0, null, { timeout: 5000 });
 
 
   const drawInk = await page.evaluate(() => {
-    const images = window.__webSheetDevSheetModel?.("CHT")?.images || [];
-    const ink = images.find((image) => image.shape?.ink);
+    const strokes = window.__webSheetDevSheetModel("CHT").inkStrokes;
+    const ink = strokes.at(-1);
     return {
-      inkCount: images.filter((image) => image.shape?.ink).length,
-      selectedFrames: document.querySelectorAll(".sheet-image-selection-frame").length,
-      outlineColor: ink?.shape?.outlineColor || "",
-      customPathPoints: ink?.shape?.customPath?.commands?.length || 0,
+      inkCount: strokes.length,
+      outlineColor: ink.color,
+      customPathPoints: ink.points.length,
       activePen: document.querySelector('[data-ribbon-command="draw-pen"]')?.classList.contains("is-active"),
       activeColor: document.querySelector('[data-ribbon-command="draw-color-blue"]')?.classList.contains("is-active"),
     };
   });
 
+  // Current ink is a stroke until the user selects and converts it.
+  await page.click('[data-ribbon-command="draw-lasso"]');
+  await page.mouse.move(drawSheetHostBox.x + 245, drawSheetHostBox.y + 175);
+  await page.mouse.down();
+  await page.mouse.move(drawSheetHostBox.x + 375, drawSheetHostBox.y + 234, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForSelector(".sheet-ink-stroke.is-selected", { timeout: 5000 });
+  drawInk.selectedFrames = await page.locator(".sheet-ink-stroke.is-selected").count();
 
   await page.click('[data-ribbon-tab="draw"]');
 
@@ -2674,7 +2684,7 @@ async function runWindowsAndSelection(scenarioState) {
   await page.click('[data-ribbon-command="draw-convert-shape"]');
 
 
-  await page.waitForFunction(() => (window.__webSheetDevSheetModel?.("CHT")?.images || []).some((image) => image.shape?.type === "customPath" && image.shape?.ink === false), null, { timeout: 5000 });
+  await page.waitForFunction(() => (window.__webSheetDevSheetModel?.("CHT")?.images || []).some((image) => image.shape?.type === "customPath" && !image.shape?.ink), null, { timeout: 5000 });
 
 
   await page.click('[data-ribbon-tab="draw"]');
@@ -2698,7 +2708,7 @@ async function runWindowsAndSelection(scenarioState) {
   await page.mouse.up();
 
 
-  await page.waitForFunction(() => (window.__webSheetDevSheetModel?.("CHT")?.images || []).some((image) => image.shape?.ink), null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.inkStrokes?.length > 0, null, { timeout: 5000 });
 
 
   await page.click('[data-ribbon-tab="draw"]');
@@ -2710,14 +2720,14 @@ async function runWindowsAndSelection(scenarioState) {
   await page.click('[data-ribbon-command="draw-clear-ink"]');
 
 
-  await page.waitForFunction(() => !(window.__webSheetDevSheetModel?.("CHT")?.images || []).some((image) => image.shape?.ink), null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.inkStrokes?.length === 0, null, { timeout: 5000 });
 
 
   const drawConverted = await page.evaluate(() => {
     const images = window.__webSheetDevSheetModel?.("CHT")?.images || [];
     return {
       customPaths: images.filter((image) => image.shape?.type === "customPath").length,
-      remainingInk: images.filter((image) => image.shape?.ink).length,
+      remainingInk: window.__webSheetDevSheetModel("CHT").inkStrokes.length + images.filter((image) => image.shape?.ink).length,
       status: document.querySelector("#statusText")?.textContent || "",
     };
   });
@@ -2947,11 +2957,11 @@ async function runWindowsAndSelection(scenarioState) {
     const tab = document.querySelector('[data-ribbon-tab="shape-format"]');
     const shapeStyleButtons = [...document.querySelectorAll('[data-ribbon-panel="shape-format"] .ribbon-shape-style-group .ribbon-tool span')];
     const shapePanel = document.querySelector('[data-ribbon-panel="shape-format"]');
-    const decodedShapeSource = image?.src ? decodeURIComponent(image.src) : "";
+    const decodedShapeSource = decodeURIComponent(image?.src || image?.querySelector(".sheet-shape-render")?.src || "");
     return {
       countAfterDraw: document.querySelectorAll(".sheet-image, .sheet-image-link").length,
       selected: Boolean(selected),
-      alt: image?.getAttribute("alt") || "",
+      alt: image?.getAttribute("alt") || image?.getAttribute("aria-label") || "",
       width: Math.round(rect?.width || 0),
       height: Math.round(rect?.height || 0),
       shapeClassApplied: image?.classList?.contains("sheet-shape") || false,
@@ -3141,7 +3151,7 @@ async function runWindowsAndSelection(scenarioState) {
     const style = editor ? getComputedStyle(editor) : null;
     return {
       directTextEditorVisible: Boolean(editor),
-      directTextEditorText: editor?.textContent || "",
+      directTextEditorText: editor?.value ?? editor?.textContent ?? "",
       directTextEditorCursor: style?.cursor || "",
       directTextEditorDecoration: style?.textDecorationLine || "",
     };
@@ -3154,7 +3164,13 @@ async function runWindowsAndSelection(scenarioState) {
   await page.waitForFunction(() => !document.querySelector("#shapeTextEditor"), null, { timeout: 5000 });
 
 
-  await page.locator('.sheet-cell[data-address="A1"]').click();
+  // Blank cells are canvas-only. Select A1 through the name box so this
+  // also works when the earlier page-break drags have scrolled the viewport.
+  const nameBox = page.locator("#selectedCellLabel");
+  await nameBox.click();
+  await nameBox.fill("A1");
+  await nameBox.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#selectedCellLabel").textContent === "A1");
 
 
   await page.waitForTimeout(120);
@@ -3178,6 +3194,7 @@ async function runWindowsAndSelection(scenarioState) {
   })));
 
 
+  await page.click('[data-ribbon-tab="shape-format"]');
   await page.click("[data-shape-rotate-menu]");
 
 
@@ -3258,7 +3275,7 @@ async function runWindowsAndSelection(scenarioState) {
 
   Object.assign(insertShapeDraw, await page.evaluate(() => {
     const image = document.querySelector(".sheet-image.is-selected, .sheet-image-link.is-selected .sheet-image");
-    const source = decodeURIComponent(image?.getAttribute("src") || "");
+    const source = decodeURIComponent(image?.src || image?.querySelector(".sheet-shape-render")?.src || "");
     return {
       shapeEffectSourceHasFilter: source.includes('id="shapeEffects"') && source.includes("feDropShadow"),
     };
@@ -4008,6 +4025,8 @@ async function runWindowsAndSelection(scenarioState) {
   await page.waitForFunction(() => !document.querySelector("#fileSideMenu")?.classList.contains("hidden"), null, { timeout: 10000 });
 
 
+  const sourcePictureIds = await page.evaluate(() =>
+    window.__webSheetDevSheetModel("AI製品紹介").images.map(image => image.id));
   const downloadPromise = page.waitForEvent("download");
 
 
@@ -4162,12 +4181,34 @@ async function runWindowsAndSelection(scenarioState) {
   shortcutSave.formulaFocusedDuringMetaSave = await page.evaluate(() => document.activeElement?.id === "formulaInput");
 
 
+  const savedModel = exportedStandaloneModelFromHtml(exportedHtml);
+  // Match the pictures actually seen in the source sheet. Drawing previews
+  // (including ink SVGs) must neither count as pictures nor hide a lost one.
+  const savedPictures = savedModel.sheets.find(sheet => sheet.name === "AI製品紹介")?.images || [];
+  const pictureUrls = sourcePictureIds.map(id => {
+    const image = savedPictures.find(item => item.id === id);
+    const asset = savedModel.assets?.images?.[image?.assetId];
+    if (!asset) return image?.src || "";
+    return asset.data?.startsWith("data:") ? asset.data : "data:" + asset.mimeType + ";base64," + asset.data;
+  });
+  const picturesDecoded = await page.evaluate(async urls => Promise.all(urls.map(async url => {
+    if (!url.startsWith("data:image/")) return false;
+    const picture = new Image();
+    picture.src = url;
+    try {
+      await picture.decode();
+      return picture.naturalWidth > 0 && picture.naturalHeight > 0;
+    } catch {
+      return false;
+    }
+  })), pictureUrls);
   const exportedHtmlChecks = {
     hasRuntimeStylesheet: exportedHtml.includes(runtimeBaseUrl) && exportedHtml.includes("websheet-standalone.css"),
     hasRuntimeScripts:
       exportedHtml.includes(runtimeBaseUrl) &&
       exportedHtml.includes("websheet-standalone.js"),
-    hasRemoteDownloadRuntime: exportedHtml.includes(`/download/runtime/${STANDALONE_RUNTIME_CHANNEL}`),
+    hasRemoteDownloadRuntime: [STANDALONE_RUNTIME_CHANNEL, STANDALONE_RUNTIME_VERSION]
+      .some(version => exportedHtml.includes(`/download/runtime/${version}`)),
     hasNoInlineRuntimeDependencies: !exportedHtml.includes("jQuery v3.7.1") && !exportedHtml.includes("HYPERFORMULA"),
     hasFullAppBootstrap: runtimeJs.includes("__WEBSHEET_STANDALONE_MODEL__") && runtimeJs.includes("websheet-app.js") && runtimeJs.includes("document.body.innerHTML"),
     hasCanvasLayerRule: runtimeSource.includes(".sheet-canvas{") && runtimeSource.includes("pointer-events:none") && runtimeSource.includes("z-index:0"),
@@ -4183,7 +4224,7 @@ async function runWindowsAndSelection(scenarioState) {
       runtimeSource.includes(".sheet-grid.hide-gridlines .sheet-cell{") &&
       runtimeSource.includes("border-right-color:#0000") &&
       runtimeSource.includes("border-bottom-color:#0000"),
-    hasImages: exportedHtml.includes('"images":[{"id":"image-0-0"') && exportedHtml.includes("data:image/png;base64,"),
+    hasImages: new Set(sourcePictureIds.filter(Boolean)).size === 2 && picturesDecoded.every(Boolean),
     hasImageCss: runtimeSource.includes(".sheet-image,.sheet-image-link{") && runtimeSource.includes("position:absolute") && runtimeSource.includes("z-index:3"),
     hasFontFallback: runtimeSource.includes("MS PGothic") && runtimeSource.includes("Hiragino Sans") && runtimeSource.includes("MS Pゴシック"),
     hasCtrlWheelZoom: runtimeSource.includes("wheel") && runtimeSource.includes("ctrlKey") && runtimeSource.includes("deltaY"),

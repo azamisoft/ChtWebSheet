@@ -1067,6 +1067,22 @@ function shapeColorButtonHtml(action, color) {
 
 
 
+let objectPaneObserver;
+
+function positionObjectPanes() {
+  const ribbon = document.querySelector(".ribbon");
+  if (!ribbon) return;
+  const update = () => {
+    const top = Math.max(0, Math.ceil(ribbon.getBoundingClientRect().bottom)) + 4;
+    document.body.style.setProperty("--object-pane-top", top + "px");
+  };
+  if (!objectPaneObserver && typeof ResizeObserver === "function") {
+    objectPaneObserver = new ResizeObserver(update);
+    objectPaneObserver.observe(ribbon);
+  }
+  update();
+}
+
 function openShapeFormatPane() {
   const objects = selectedImageObjects();
   if (!objects.length) {
@@ -1077,6 +1093,7 @@ function openShapeFormatPane() {
   closeShapeFormatMenu();
   closeShapeFormatPane();
   state.shapeFormatPane = { previousFocus: document.activeElement };
+  positionObjectPanes();
   $("body").append(shapeFormatPaneHtml(objects));
   syncShapeFormatPane();
   syncShapeSelectionPane();
@@ -1115,6 +1132,7 @@ function openShapeSelectionPane() {
     state.shapeSelectionPane = { previousFocus: document.activeElement };
   }
   if (!document.querySelector("#shapeSelectionPane")) {
+    positionObjectPanes();
     $("body").append(shapeSelectionPaneHtml());
   }
   syncShapeSelectionPane();
@@ -3692,6 +3710,7 @@ export {
   openRibbonUnderlineMenu,
   openShapeFormatMenu,
   openShapeFormatPane,
+  positionObjectPanes,
   openShapeSelectionPane,
   openSymbolDialog,
   outlinePointsToPathD,

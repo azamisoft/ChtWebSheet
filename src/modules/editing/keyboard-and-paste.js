@@ -653,6 +653,10 @@ function shouldPreferUnsyncedLocalObjectClipboardPaste(clipboardData) {
 
 
 
+// A paste can arrive before the system clipboard has finished writing.
+// Track the exact range snapshot so a later copy or workbook never inherits it.
+const pendingRangeWrites = new WeakSet();
+
 async function copySelectedRange(options = {}) {
   const range = activeSelectionRange();
   if (!range) {
@@ -672,6 +676,8 @@ async function copySelectedRange(options = {}) {
   const statusText = `${rangeToLabel(range)} を${mode === "cut" ? "切り取り" : "コピー"}しました。`;
   setStatus(statusText);
   if (shouldWriteAsyncClipboard(options, wroteClipboardEvent)) {
+    const snapshot = state.internalClipboard;
+    pendingRangeWrites.add(snapshot);
     try {
       await writeCwsPayloadToAsyncClipboard(payload, text);
     } catch (error) {
@@ -679,6 +685,8 @@ async function copySelectedRange(options = {}) {
       if ($statusText.text() === statusText) {
         setStatus(`${statusText}（ブラウザーがシステム クリップボードへの書き込みを許可しませんでした。）`);
       }
+    } finally {
+      pendingRangeWrites.delete(snapshot);
     }
   }
   return true;
@@ -1686,6 +1694,15 @@ function handleWorkbookKeyboardShortcut(event) {
   }
   if (key === "v") {
     restorePersistedInternalClipboard();
+    if (sheetShortcutTarget && !event.shiftKey && pendingRangeWrites.has(state.internalClipboard)) {
+      const range = activeSelectionRange();
+      if (range) {
+        event.preventDefault();
+        state.pendingPasteFallback = null;
+        pasteInternalClipboardAtRange(range);
+        return;
+      }
+    }
     if (state.internalClipboard) {
       scheduleInternalPasteFallback();
     }

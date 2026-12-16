@@ -2,19 +2,19 @@
   "appName": "Cht WebSheet",
   "company": "株式会社CHT",
   "version": "0.1.0",
-  "runtimeVersion": "0.1.11",
-  "runtimeUpdatedAt": "2026-11-26T02:12:40.838Z",
-  "updatedAt": "2026-11-26T02:12:40.838Z",
+  "runtimeVersion": "0.1.12",
+  "runtimeUpdatedAt": "2026-12-16T13:14:53.478Z",
+  "updatedAt": "2026-12-16T13:14:53.478Z",
   "runtimeChannel": "current",
   "downloadPage": "https://chtec.co.jp/cws/manual/",
   "packages": {
     "windows": {
       "label": "Windows ランタイム パッケージ (.zip)",
-      "href": "/cws/download/packages/ChtWebSheet-runtime-0.1.11-windows.zip"
+      "href": "/cws/download/packages/ChtWebSheet-runtime-0.1.12-windows.zip"
     },
     "macos": {
       "label": "macOS ランタイム パッケージ (.zip)",
-      "href": "/cws/download/packages/ChtWebSheet-runtime-0.1.11-macos.zip"
+      "href": "/cws/download/packages/ChtWebSheet-runtime-0.1.12-macos.zip"
     }
   }
 }

@@ -338,7 +338,7 @@
 .query-pane {
   position: fixed;
   right: 0;
-  top: 22px;
+  top: var(--object-pane-top, 48px);
   bottom: 0;
   z-index: 1150;
   width: 300px;

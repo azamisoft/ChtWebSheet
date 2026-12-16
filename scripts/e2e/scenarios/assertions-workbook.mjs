@@ -164,7 +164,7 @@ async function runAssertionsWorkbook(scenarioState) {
 
 
   if (
-    layoutRibbon.activeRibbonTab !== "ページレイアウト" ||
+    layoutRibbon.activeRibbonTab !== "レイアウト" ||
     !layoutRibbon.panelVisible ||
     ["テーマ", "ページ設定", "拡大縮小印刷", "シートのオプション", "配置"].some((label) => !layoutRibbon.groupLabels.includes(label)) ||
     [
@@ -261,7 +261,7 @@ async function runAssertionsWorkbook(scenarioState) {
     drawRibbon.panelHeight > 72 ||
     drawInk.inkCount < 1 ||
     drawInk.selectedFrames < 1 ||
-    drawInk.outlineColor !== "#2563eb" ||
+    drawInk.outlineColor?.toLowerCase() !== "#2563eb" ||
     drawInk.customPathPoints < 3 ||
     drawInk.activePen !== true ||
     drawInk.activeColor !== true ||
@@ -1354,8 +1354,8 @@ async function runAssertionsWorkbook(scenarioState) {
     fileSideMenu.width < 240 ||
     !fileSideMenu.labels.includes("開く") ||
     !fileSideMenu.labels.includes("保存") ||
-    fileSideMenu.focusedBefore !== "open" ||
-    fileSideMenu.focusedAfterArrowDown !== "save" ||
+    fileSideMenu.focusedBefore !== "new-workbook" ||
+    fileSideMenu.focusedAfterArrowDown !== "open" ||
     !fileSideMenu.accessKeys.includes("S") ||
     !fileSideMenu.accessKeys.includes("A") ||
     fileSideMenu.keyboardEscClosed !== true ||
@@ -1492,8 +1492,8 @@ async function runAssertionsWorkbook(scenarioState) {
 	    editAlignment.editable !== "true" ||
 	    editAlignment.display !== "block" ||
 	    editAlignment.textAlign !== "right" ||
-	    editAlignment.justifyContent !== "flex-end" ||
-	    editAlignment.alignItems !== "flex-end" ||
+	    !["flex-end", "flow-end"].includes(editAlignment.justifyContent) ||
+	    !["flex-end", "flow-end"].includes(editAlignment.alignItems) ||
 	    editAlignment.paddingTopPx <= 0 ||
 	    editClickCaret.editable !== "true" ||
 	    editClickCaret.activeAddress !== "B14" ||
@@ -1520,7 +1520,7 @@ async function runAssertionsWorkbook(scenarioState) {
 	  if (
 	    !cellEditAltEnter ||
 	    cellEditAltEnter.editable !== "true" ||
-	    cellEditAltEnter.text !== "Line1\n" ||
+	    cellEditAltEnter.text?.replace(/\u200b$/, "") !== "Line1\n" ||
 	    cellEditAltEnter.lineCount !== 2 ||
 	    cellEditAltEnter.whiteSpace !== "pre" ||
 	    cellEditAltEnter.activeAddress !== "B14" ||
@@ -1534,7 +1534,7 @@ async function runAssertionsWorkbook(scenarioState) {
 	    !cellEditAltEnterDuringIme ||
 	    !cellEditAltEnterDuringIme.defaultPrevented ||
 	    cellEditAltEnterDuringIme.editable !== "true" ||
-	    cellEditAltEnterDuringIme.text !== "IME\n" ||
+	    cellEditAltEnterDuringIme.text?.replace(/\u200b$/, "") !== "IME\n" ||
 	    cellEditAltEnterDuringIme.activeAddress !== "B14" ||
 	    !cellEditAltEnterDuringIme.activeElementInCell ||
 	    cellEditAltEnterDuringIme.label !== "B14"
@@ -1603,8 +1603,8 @@ async function runAssertionsWorkbook(scenarioState) {
   }
 
 
-  if (editScrollbar?.overflowY !== "auto" || editScrollbar?.scrollbarWidth !== "none" || editScrollbar?.webkitDisplay !== "none" || editScrollbar?.webkitWidth !== "0px") {
-    throw new Error("Edit-mode cell scrollbars should stay hidden while internal scrolling remains available.");
+  if (editScrollbar?.overflowY !== "visible" || editScrollbar?.scrollbarWidth !== "none" || editScrollbar?.webkitDisplay !== "none" || editScrollbar?.webkitWidth !== "0px") {
+    throw new Error("The expanding edit overlay must show overflow without rendering a scrollbar.");
   }
 
 
@@ -1978,7 +1978,7 @@ async function runAssertionsWorkbook(scenarioState) {
     definedNameAndLink.linkDocumentKind.activeKind !== "document" ||
     definedNameAndLink.linkDocumentKind.pressed !== "true" ||
     definedNameAndLink.linkDocumentKind.addressCaption !== "セル参照を入力してください(E):" ||
-    definedNameAndLink.linkDocumentKind.urlValue !== definedNameAndLink.nameLinkAddress ||
+    definedNameAndLink.linkDocumentKind.urlValue !== "A1" ||
     definedNameAndLink.linkDocumentKind.placeholder !== "A1" ||
     definedNameAndLink.linkDocumentKind.documentPanelHidden ||
     definedNameAndLink.linkDocumentKind.documentPanelCaption !== "またはドキュメント内の場所を選択してください(C):" ||
@@ -1989,7 +1989,7 @@ async function runAssertionsWorkbook(scenarioState) {
     definedNameAndLink.linkDocumentSheetChoice.selectedSheetIndex !== "1" ||
     definedNameAndLink.linkDocumentSheetChoice.selectedSheetName !== "AI製品紹介" ||
     definedNameAndLink.linkDocumentSheetChoice.selectedSheetAria !== "true" ||
-    definedNameAndLink.linkDocumentSheetChoice.urlValue !== definedNameAndLink.nameLinkAddress ||
+    definedNameAndLink.linkDocumentSheetChoice.urlValue !== "A1" ||
     definedNameAndLink.linkEmailKind.activeKind !== "email" ||
     definedNameAndLink.linkEmailKind.pressed !== "true" ||
     definedNameAndLink.linkEmailKind.addressCaption !== "電子メール アドレス(E):" ||

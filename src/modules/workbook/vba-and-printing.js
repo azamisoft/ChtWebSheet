@@ -1,3 +1,5 @@
+import { printMargins } from "./excel-print.js";
+import { conditionalPainter } from "./excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2778,6 +2780,7 @@ function renderPrintDialogPreview(dialog) {
   content.innerHTML = `
     <div class="print-dialog-preview-paper-shell" data-paper-width="${roundCssNumber(paper.width)}" data-paper-height="${roundCssNumber(paper.height)}">
       <div class="print-dialog-preview-paper" style="width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
+        ${printMargins(page,margins)}
         <div class="print-dialog-preview-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
           ${printSheetHtml(page.sheet, page.range, page.layout, index)}
         </div>
@@ -3132,6 +3135,7 @@ function printWorkbookPageHtml(page, index = 0) {
   const printableHeight = Math.max(24, paper.height - margins.top - margins.bottom);
   return `
     <section class="workbook-print-page" data-print-page="${index + 1}" style="--print-paper-width:${roundCssNumber(paper.width)}px;--print-paper-height:${roundCssNumber(paper.height)}px;width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
+      ${printMargins(page,margins)}
       <div class="workbook-print-page-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
         ${printSheetHtml(page.sheet, page.range, page.layout, index, { materializeScale: true })}
       </div>
@@ -3268,6 +3272,7 @@ function printRenderScale(value) {
 function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderScale = 1) {
   const sheetId = getSheetId(sheet.name);
   const mergeMaps = buildPrintMergeMaps(sheet, range, printRows, printCols);
+  const conditions = conditionalPainter(sheet,sheetId,range);
   const scaleValue = printRenderScale(renderScale);
   const colgroup = [
     layout.printHeadings ? `<col class="workbook-print-row-heading-col" data-print-col-heading="true" data-print-col-width="${roundCssNumber(rowHeaderWidthForSheet(sheet) * scaleValue)}" style="width:${roundCssNumber(rowHeaderWidthForSheet(sheet) * scaleValue)}px">` : "",
@@ -3282,7 +3287,7 @@ function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderS
     const cells = [];
     if (layout.printHeadings) cells.push(`<th class="workbook-print-row-heading">${row}</th>`);
     printCols.forEach((col) => {
-      const cellHtml = printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, scaleValue);
+      const cellHtml = printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, scaleValue,conditions);
       if (cellHtml) cells.push(cellHtml);
     });
     const rowHeight = printRowHeight(sheet, row) * scaleValue;
@@ -3294,7 +3299,7 @@ function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderS
 
 
 
-function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, renderScale = 1) {
+function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, renderScale = 1, conditions = null) {
   const key = cellKey(row, col);
   if (mergeMaps.covered.has(key)) return "";
   const merge = mergeMaps.master.get(key);
@@ -3305,7 +3310,8 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const sourceCol = merge?.sourceLeft || col;
   const sourceKey = cellKey(sourceRow, sourceCol);
   const sourceCell = sheet.cells?.[sourceKey] || {};
-  const cell = merge ? printCellForMergeSlice(sourceCell, merge) : sourceCell;
+  const base = merge ? printCellForMergeSlice(sourceCell, merge) : sourceCell;
+  const cell = conditions ? conditions(base,sourceRow,sourceCol) : base;
   const scaleValue = printRenderScale(renderScale);
   const cellHeight = printCellSpanHeight(sheet, printRows, row, rowSpan) * scaleValue;
   const showMergedContent = !merge || (sourceRow === row && sourceCol === col);

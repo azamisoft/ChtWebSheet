@@ -1,3 +1,4 @@
+import { clickSheetCell } from "./grid-cell.mjs";
 // Sequential E2E feature module.
 import {
   JSZip,
@@ -37,8 +38,8 @@ async function exerciseDataGetConnectionMenus(context) {
     await page.goto(`${appUrl}?dataGetConnections=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="J1"]', { timeout: 10000 });
-    await page.locator('.sheet-cell[data-address="J1"]').click();
+    await page.waitForSelector('.row-header[data-row="1"]', { timeout: 10000 });
+    await clickSheetCell(page, "J1");
     await page.evaluate(() => {
       window.__webSheetDevSelectRange?.(1, 10, 1, 10);
     });
@@ -101,7 +102,7 @@ async function exerciseDataGetConnectionMenus(context) {
       frameStyle: document.querySelector(".sheet-selection-frame")?.getAttribute("style") || "",
     }));
 
-    await page.locator('.sheet-cell[data-address="M1"]').click();
+    await clickSheetCell(page, "M1");
     await page.locator('[data-ribbon-command="data-existing-connections"]').click();
     await page.waitForSelector('[data-data-dialog="existing-connections"]', { timeout: 5000 });
     const existingDialog = await page.evaluate(() => ({

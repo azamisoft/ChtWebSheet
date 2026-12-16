@@ -66,7 +66,8 @@ export function initializeLocale(document, storage) {
 
   function blocked(element) { return Boolean(element?.closest(excluded)); }
   function text(node) {
-    if (blocked(node.parentElement) || node.parentElement.closest('[data-cws-i18n]')) return;
+    const parent = node.parentElement;
+    if (!parent || blocked(parent) || parent.closest('[data-cws-i18n]')) return;
     let entry = texts.get(node);
     if (!entry || node.data !== entry.rendered) entry = { source: node.data, rendered: node.data };
     const rendered = translateInterfaceText(entry.source, locale, messages);

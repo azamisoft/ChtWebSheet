@@ -1244,10 +1244,10 @@
 .shape-format-pane {
   position: fixed;
   z-index: 1180;
-  top: 48px;
+  top: var(--object-pane-top, 48px);
   right: 12px;
   width: 292px;
-  max-height: calc(100vh - 72px);
+  max-height: calc(100vh - var(--object-pane-top, 48px) - 24px);
   border: 1px solid #b8c2d1;
   background: #fff;
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.2);
@@ -1303,7 +1303,7 @@
 }
 
 .shape-format-pane-body {
-  max-height: calc(100vh - 134px);
+  max-height: calc(100vh - var(--object-pane-top, 48px) - 86px);
   overflow: auto;
   padding: 0 10px 10px;
 }
@@ -1411,10 +1411,10 @@
 .shape-selection-pane {
   position: fixed;
   z-index: 1179;
-  top: 48px;
+  top: var(--object-pane-top, 48px);
   right: 12px;
   width: 260px;
-  max-height: calc(100vh - 72px);
+  max-height: calc(100vh - var(--object-pane-top, 48px) - 24px);
   border: 1px solid #b8c2d1;
   background: #fff;
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
@@ -1495,7 +1495,7 @@
 }
 
 .shape-selection-pane-list {
-  max-height: calc(100vh - 154px);
+  max-height: calc(100vh - var(--object-pane-top, 48px) - 106px);
   overflow: auto;
   padding: 0 8px 10px;
 }

@@ -223,6 +223,8 @@ function standaloneLauncherLoaderScript(config) {
     });
   }
   async function fetchRuntimeVersionJson(base){
+    // file:// fetch is blocked by browsers. Probe the bundled version.js instead.
+    if (/^file:/i.test(base)) return null;
     try {
       var response = await fetch(asset(base, "version.json") + "?t=" + Date.now(), { cache: "no-store" });
       if (!response.ok) return null;

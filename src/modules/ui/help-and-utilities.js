@@ -146,7 +146,7 @@ function decorateSingleDialogChrome(dialog) {
     closeButton.className = "dialog-chrome-close";
     closeButton.dataset.dialogChromeClose = "true";
     closeButton.setAttribute("aria-label", "閉じる");
-    closeButton.textContent = "×";
+    // Keep the decorative glyph out of the dialog title and its translations.
     titlebar.append(closeButton);
   }
   dialog.dataset.dialogChromeEnhanced = "true";

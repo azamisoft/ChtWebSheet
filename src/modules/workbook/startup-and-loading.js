@@ -1913,7 +1913,9 @@ function init() {
   $(document).on("pointerdown", closeSheetNavigatorMenuOnOutsidePointer);
   $(document).on("pointerdown", commitSheetTabRenameOnOutsidePointer);
   $(document).on("pointerdown", closeCellContextMenuOnOutsidePointer);
-  $(document).on("pointerdown", closeFileSideMenuOnOutsidePointer);
+  // Sheet resize handles consume pointerdown. Observe outside clicks before
+  // those controls stop propagation so the File menu cannot cover the sheet.
+  document.addEventListener("pointerdown", closeFileSideMenuOnOutsidePointer, true);
   $(document).on("pointerdown", closeRibbonDisplayMenuOnOutsidePointer);
   $(document).on("pointerdown", hideRibbonForAutoHideOnOutsidePointer);
   $(document).on("pointerdown", closeAutoFilterMenuOnOutsidePointer);

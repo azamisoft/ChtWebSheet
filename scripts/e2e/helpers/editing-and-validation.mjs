@@ -1,3 +1,4 @@
+import { clickSheetCell } from "./grid-cell.mjs";
 // Sequential E2E feature module.
 import {
   ExcelJS,
@@ -143,7 +144,7 @@ async function exerciseDataValidationMenu(context) {
       b1Class: document.querySelector('.sheet-cell[data-address="B1"]')?.className || "",
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B1"]').click();
+    await clickSheetCell(validationPage, "B1");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -180,8 +181,8 @@ async function exerciseDataValidationMenu(context) {
       b1Class: document.querySelector('.sheet-cell[data-address="B1"]')?.className || "",
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B1"]').click();
-    await validationPage.locator('.sheet-cell[data-address="B2"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(validationPage, "B1");
+    await clickSheetCell(validationPage, "B2", { modifiers: ["Shift"] });
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -193,7 +194,7 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='errorMessage']").fill("3文字以内で入力してください。");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.locator('.sheet-cell[data-address="B2"]').click();
+    await clickSheetCell(validationPage, "B2");
     await validationPage.locator("#formulaInput").click();
     await validationPage.keyboard.type("abcd");
     await validationPage.keyboard.press("Enter");
@@ -229,7 +230,7 @@ async function exerciseDataValidationMenu(context) {
       b2: document.querySelector('.sheet-cell[data-address="B2"] .cell-content')?.textContent || "",
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B3"]').click();
+    await clickSheetCell(validationPage, "B3");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -238,48 +239,43 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=$D$1:$D$3");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B3"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Beta"),
-      null,
-      { timeout: 5000 },
-    );
+    await validationPage.locator('.sheet-cell[data-address="B3"] .cell-validation-dropdown-button').click();
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Beta"]', { timeout: 5000 });
     const listReferenceBefore = await validationPage.evaluate(() => ({
-      options: [...document.querySelectorAll('.sheet-cell[data-address="B3"] select.cell-select option')]
+      options: [...document.querySelectorAll('[data-validation-dropdown-choice]')]
         .map((option) => option.textContent || "")
         .filter(Boolean),
     }));
-    await validationPage.locator('.sheet-cell[data-address="B3"] select.cell-select').selectOption("Beta");
+    await validationPage.locator('[data-validation-dropdown-choice="Beta"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
     const listReferenceAfter = await validationPage.evaluate(() => ({
-      value: document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent || "",
       status: document.querySelector("#statusText")?.textContent || "",
     }));
     await validationPage.locator("#formulaInput").click();
     await validationPage.locator("#formulaInput").fill("beta");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value === "beta" && !document.querySelector("#messageBox"),
+      () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "beta" && !document.querySelector("#messageBox"),
       null,
       { timeout: 5000 },
     );
     const listCaseInsensitive = await validationPage.evaluate(() => ({
-      value: document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent || "",
       messageVisible: Boolean(document.querySelector("#messageBox")),
     }));
-    await validationPage.locator('.sheet-cell[data-address="B3"] select.cell-select').selectOption("Beta");
+    await validationPage.locator('.sheet-cell[data-address="B3"] .cell-validation-dropdown-button').click();
+    await validationPage.locator('[data-validation-dropdown-choice="Beta"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
-    await validationPage.locator('.sheet-cell[data-address="B3"]').click({ button: "right" });
+    await clickSheetCell(validationPage, "B3", { button: "right" });
     await validationPage.waitForSelector("#cellContextMenu", { timeout: 5000 });
     const contextDropdownMenu = await validationPage.evaluate(() => ({
       disabled: Boolean(document.querySelector("[data-cell-menu-action='select-dropdown']")?.disabled),
@@ -295,12 +291,12 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Gamma"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value === "Gamma",
+      () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "Gamma",
       null,
       { timeout: 5000 },
     );
     const contextDropdownAfter = await validationPage.evaluate(() => ({
-      value: document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }));
@@ -314,21 +310,21 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
     const contextDropdownKeyboard = await validationPage.evaluate(() => ({
-      value: document.querySelector('.sheet-cell[data-address="B3"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
       selectionLabel: document.querySelector("#selectedCellLabel")?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="C3"]').click({ button: "right" });
+    await clickSheetCell(validationPage, "C3", { button: "right" });
     await validationPage.waitForSelector("#cellContextMenu", { timeout: 5000 });
     const contextDropdownDisabled = await validationPage.evaluate(() => Boolean(document.querySelector("[data-cell-menu-action='select-dropdown']")?.disabled));
     await validationPage.keyboard.press("Escape");
-    await validationPage.locator('.sheet-cell[data-address="B4"]').click();
+    await clickSheetCell(validationPage, "B4");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -361,7 +357,7 @@ async function exerciseDataValidationMenu(context) {
     const warningAccepted = await validationPage.evaluate(() => ({
       b4: document.querySelector('.sheet-cell[data-address="B4"] .cell-content')?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B5"]').click();
+    await clickSheetCell(validationPage, "B5");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -394,7 +390,7 @@ async function exerciseDataValidationMenu(context) {
     const informationAccepted = await validationPage.evaluate(() => ({
       b5: document.querySelector('.sheet-cell[data-address="B5"] .cell-content')?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B6"]').click();
+    await clickSheetCell(validationPage, "B6");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -426,7 +422,7 @@ async function exerciseDataValidationMenu(context) {
       b6: document.querySelector('.sheet-cell[data-address="B6"] .cell-content')?.textContent || "",
       b6Class: document.querySelector('.sheet-cell[data-address="B6"]')?.className || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B7"]').click();
+    await clickSheetCell(validationPage, "B7");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -464,11 +460,11 @@ async function exerciseDataValidationMenu(context) {
         ),
       };
     });
-    await validationPage.locator('.sheet-cell[data-address="C7"]').click();
+    await clickSheetCell(validationPage, "C7");
     await validationPage.waitForFunction(() => !document.querySelector("#cellValidationInputPopup"), null, { timeout: 5000 });
     inputMessagePopup.closedAfterOtherCell = await validationPage.evaluate(() => !document.querySelector("#cellValidationInputPopup"));
 
-    await validationPage.locator('.sheet-cell[data-address="B8"]').click();
+    await clickSheetCell(validationPage, "B8");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -501,7 +497,7 @@ async function exerciseDataValidationMenu(context) {
       b8: document.querySelector('.sheet-cell[data-address="B8"] .cell-content')?.textContent || "",
     }));
 
-    await validationPage.locator('.sheet-cell[data-address="B9"]').click();
+    await clickSheetCell(validationPage, "B9");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -533,7 +529,7 @@ async function exerciseDataValidationMenu(context) {
     const timeValid = await validationPage.evaluate(() => ({
       b9: document.querySelector('.sheet-cell[data-address="B9"] .cell-content')?.textContent || "",
     }));
-    await validationPage.locator('.sheet-cell[data-address="B9"]').click();
+    await clickSheetCell(validationPage, "B9");
     await validationPage.locator("#formulaInput").fill("6 PM");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
@@ -546,7 +542,7 @@ async function exerciseDataValidationMenu(context) {
       messageVisible: Boolean(document.querySelector("#messageBox")),
     }));
 
-    await validationPage.locator('.sheet-cell[data-address="B10"]').click();
+    await clickSheetCell(validationPage, "B10");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -579,7 +575,7 @@ async function exerciseDataValidationMenu(context) {
       b10: document.querySelector('.sheet-cell[data-address="B10"] .cell-content')?.textContent || "",
     }));
 
-    await validationPage.locator('.sheet-cell[data-address="B11"]').click();
+    await clickSheetCell(validationPage, "B11");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -612,8 +608,8 @@ async function exerciseDataValidationMenu(context) {
       b11: document.querySelector('.sheet-cell[data-address="B11"] .cell-content')?.textContent || "",
     }));
 
-    await validationPage.locator('.sheet-cell[data-address="B12"]').click();
-    await validationPage.locator('.sheet-cell[data-address="B13"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(validationPage, "B12");
+    await clickSheetCell(validationPage, "B13", { modifiers: ["Shift"] });
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -623,7 +619,7 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=A12");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.locator('.sheet-cell[data-address="B13"]').click();
+    await clickSheetCell(validationPage, "B13");
     await validationPage.locator("#formulaInput").fill("9");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
@@ -635,7 +631,7 @@ async function exerciseDataValidationMenu(context) {
       b13: document.querySelector('.sheet-cell[data-address="B13"] .cell-content')?.textContent || "",
       messageVisible: Boolean(document.querySelector("#messageBox")),
     }));
-    await validationPage.locator('.sheet-cell[data-address="B12"]').click();
+    await clickSheetCell(validationPage, "B12");
     await validationPage.locator("#formulaInput").fill("6");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForSelector("#messageBox", { timeout: 5000 });
@@ -645,8 +641,8 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-message-box-result="cancel"]').click();
     await validationPage.waitForSelector("#messageBoxOverlay", { state: "detached", timeout: 5000 });
-    await validationPage.locator('.sheet-cell[data-address="B14"]').click();
-    await validationPage.locator('.sheet-cell[data-address="B15"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(validationPage, "B14");
+    await clickSheetCell(validationPage, "B15", { modifiers: ["Shift"] });
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -656,7 +652,7 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source2']").fill("10");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.locator('.sheet-cell[data-address="B14"]').click();
+    await clickSheetCell(validationPage, "B14");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -671,7 +667,7 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
     const sameValidationStatus = await validationPage.locator("#statusText").innerText();
-    await validationPage.locator('.sheet-cell[data-address="B15"]').click();
+    await clickSheetCell(validationPage, "B15");
     await validationPage.locator("#formulaInput").fill("15");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
@@ -679,7 +675,7 @@ async function exerciseDataValidationMenu(context) {
       null,
       { timeout: 5000 },
     );
-    await validationPage.locator('.sheet-cell[data-address="B15"]').click();
+    await clickSheetCell(validationPage, "B15");
     await validationPage.locator("#formulaInput").fill("25");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForSelector("#messageBox", { timeout: 5000 });
@@ -690,7 +686,7 @@ async function exerciseDataValidationMenu(context) {
     }), sameValidationStatus);
     await validationPage.locator('[data-message-box-result="cancel"]').click();
     await validationPage.waitForSelector("#messageBoxOverlay", { state: "detached", timeout: 5000 });
-    await validationPage.locator('.sheet-cell[data-address="B16"]').click();
+    await clickSheetCell(validationPage, "B16");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -699,30 +695,23 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("Red;Green;Blue");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B16"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Green"),
-      null,
-      { timeout: 5000 },
-    );
+    await validationPage.locator('.sheet-cell[data-address="B16"] .cell-validation-dropdown-button').click();
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Green"]', { timeout: 5000 });
+    const semicolonOptions = await validationPage.locator("[data-validation-dropdown-choice]").allTextContents();
+    await validationPage.keyboard.press("Escape");
     await validationPage.locator("#formulaInput").fill("green");
     await validationPage.keyboard.press("Enter");
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B16"] select.cell-select')?.value === "green" && !document.querySelector("#messageBox"),
+      () => document.querySelector('.sheet-cell[data-address="B16"] .cell-content')?.textContent === "green" && !document.querySelector("#messageBox"),
       null,
       { timeout: 5000 },
     );
-    const listSemicolon = await validationPage.evaluate(() => ({
-      options: [...document.querySelectorAll('.sheet-cell[data-address="B16"] select.cell-select option')]
-        .filter((option) => !option.hidden)
-        .map((option) => option.textContent || "")
-        .filter(Boolean),
-      value: document.querySelector('.sheet-cell[data-address="B16"] select.cell-select')?.value || "",
+    const listSemicolon = await validationPage.evaluate((options) => ({
+      options,
+      value: document.querySelector('.sheet-cell[data-address="B16"] .cell-content')?.textContent || "",
       messageVisible: Boolean(document.querySelector("#messageBox")),
-    }));
-    await validationPage.locator('.sheet-cell[data-address="B17"]').click();
+    }), semicolonOptions);
+    await clickSheetCell(validationPage, "B17");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -731,16 +720,8 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("='入力規則'!候補リスト");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B17"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listLocalNameReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 17, 2)?.validation?.formula || "",
@@ -748,17 +729,17 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Gamma"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B17"] select.cell-select')?.value === "Gamma",
+      () => document.querySelector('.sheet-cell[data-address="B17"] .cell-content')?.textContent === "Gamma",
       null,
       { timeout: 5000 },
     );
     const listLocalNameReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B17"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B17"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listLocalNameReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B18"]').click();
+    await clickSheetCell(validationPage, "B18");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -767,16 +748,8 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=動的候補");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B18"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listDynamicNameReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 18, 2)?.validation?.formula || "",
@@ -784,17 +757,17 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Beta"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B18"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B18"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
     const listDynamicNameReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B18"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B18"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listDynamicNameReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B19"]').click();
+    await clickSheetCell(validationPage, "B19");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -803,16 +776,8 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=INDIRECT($E$1)");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B19"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listIndirectNameReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 19, 2)?.validation?.formula || "",
@@ -820,17 +785,17 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Alpha"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B19"] select.cell-select')?.value === "Alpha",
+      () => document.querySelector('.sheet-cell[data-address="B19"] .cell-content')?.textContent === "Alpha",
       null,
       { timeout: 5000 },
     );
     const listIndirectNameReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B19"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B19"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndirectNameReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B20"]').click();
+    await clickSheetCell(validationPage, "B20");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -839,16 +804,8 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=INDIRECT($E$2)");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B20"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listIndirectCellRangePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 20, 2)?.validation?.formula || "",
@@ -856,17 +813,17 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Beta"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B20"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B20"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
     const listIndirectCellRange = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B20"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B20"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndirectCellRangePopup);
-    await validationPage.locator('.sheet-cell[data-address="B21"]').click();
+    await clickSheetCell(validationPage, "B21");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -875,33 +832,25 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=$D$1:INDEX($D:$D,COUNTA($D:$D))");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B21"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listIndexRangeReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 21, 2)?.validation?.formula || "",
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Gamma"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B21"] select.cell-select')?.value === "Gamma",
+      () => document.querySelector('.sheet-cell[data-address="B21"] .cell-content')?.textContent === "Gamma",
       null,
       { timeout: 5000 },
     );
     const listIndexRangeReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B21"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B21"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndexRangeReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B22"]').click();
+    await clickSheetCell(validationPage, "B22");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -910,33 +859,25 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=INDIRECT(\"'入力規則'!$D$1:$D$3\")");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B22"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listIndirectLiteralRangePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 22, 2)?.validation?.formula || "",
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Alpha"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B22"] select.cell-select')?.value === "Alpha",
+      () => document.querySelector('.sheet-cell[data-address="B22"] .cell-content')?.textContent === "Alpha",
       null,
       { timeout: 5000 },
     );
     const listIndirectLiteralRange = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B22"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B22"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndirectLiteralRangePopup);
-    await validationPage.locator('.sheet-cell[data-address="B23"]').click();
+    await clickSheetCell(validationPage, "B23");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -945,33 +886,25 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=INDEX($D$1:$D$3,0,1)");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B23"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Gamma"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Gamma"]', { timeout: 5000 });
     const listIndexColumnReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 23, 2)?.validation?.formula || "",
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Beta"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B23"] select.cell-select')?.value === "Beta",
+      () => document.querySelector('.sheet-cell[data-address="B23"] .cell-content')?.textContent === "Beta",
       null,
       { timeout: 5000 },
     );
     const listIndexColumnReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B23"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B23"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndexColumnReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B24"]').click();
+    await clickSheetCell(validationPage, "B24");
     await validationPage.locator('[data-ribbon-command="data-validation"]').click();
     await validationPage.waitForSelector("#dataValidationMenu", { timeout: 5000 });
     await validationPage.locator('[data-validation-menu-action="open"]').click();
@@ -980,16 +913,8 @@ async function exerciseDataValidationMenu(context) {
     await validationPage.locator("[data-data-field='source']").fill("=INDEX($F$2:$G$4,0,MATCH($E$3,$F$1:$G$1,0))");
     await validationPage.locator('[data-data-dialog-action="ok"]').click();
     await validationPage.waitForSelector('[data-data-dialog="validation"]', { state: "detached", timeout: 5000 });
-    await validationPage.waitForFunction(
-      () =>
-        [...document.querySelectorAll('.sheet-cell[data-address="B24"] select.cell-select option')]
-          .map((option) => option.textContent || "")
-          .includes("Yellow"),
-      null,
-      { timeout: 5000 },
-    );
     await validationPage.keyboard.press("Alt+ArrowDown");
-    await validationPage.waitForSelector("#validationDropdownPopup", { timeout: 5000 });
+    await validationPage.waitForSelector('#validationDropdownPopup [data-validation-dropdown-choice="Yellow"]', { timeout: 5000 });
     const listIndexMatchReferencePopup = await validationPage.evaluate(() => ({
       options: [...document.querySelectorAll("[data-validation-dropdown-choice]")].map((button) => button.textContent.trim()),
       source: window.__webSheetDevCellModel?.("入力規則", 24, 2)?.validation?.formula || "",
@@ -997,17 +922,17 @@ async function exerciseDataValidationMenu(context) {
     }));
     await validationPage.locator('[data-validation-dropdown-choice="Blue"]').click();
     await validationPage.waitForFunction(
-      () => document.querySelector('.sheet-cell[data-address="B24"] select.cell-select')?.value === "Blue",
+      () => document.querySelector('.sheet-cell[data-address="B24"] .cell-content')?.textContent === "Blue",
       null,
       { timeout: 5000 },
     );
     const listIndexMatchReference = await validationPage.evaluate((popup) => ({
       ...popup,
-      value: document.querySelector('.sheet-cell[data-address="B24"] select.cell-select')?.value || "",
+      value: document.querySelector('.sheet-cell[data-address="B24"] .cell-content')?.textContent || "",
       popupClosed: !document.querySelector("#validationDropdownPopup"),
       status: document.querySelector("#statusText")?.textContent || "",
     }), listIndexMatchReferencePopup);
-    await validationPage.locator('.sheet-cell[data-address="B25"]').click();
+    await clickSheetCell(validationPage, "B25");
     await validationPage.waitForFunction(
       () => window.__webSheetDevCellModel?.("入力規則", 25, 2)?.validation?.type === "list",
       null,
@@ -1017,7 +942,7 @@ async function exerciseDataValidationMenu(context) {
       const cell = window.__webSheetDevCellModel?.("入力規則", 25, 2);
       return {
         value: document.querySelector('.sheet-cell[data-address="B25"] .cell-content')?.textContent || "",
-        hasSelect: Boolean(document.querySelector('.sheet-cell[data-address="B25"] select.cell-select')),
+        hasSelect: Boolean(document.querySelector('.sheet-cell[data-address="B25"] .cell-validation-dropdown-button')),
         validation: cell?.validation || null,
       };
     });
@@ -1547,10 +1472,9 @@ async function exerciseHomeEditingCommands(context) {
     await page.goto(`${appUrl}?homeEditing=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="D5"]', { timeout: 10000 });
     await page.locator('[data-ribbon-tab="home"]').click();
 
-    await page.locator('.sheet-cell[data-address="D5"]').click();
+    await clickSheetCell(page, "D5");
     await page.locator('[data-ribbon-command="autosum"]').click();
     await page.waitForFunction(
       () => document.querySelector('.sheet-cell[data-address="D5"] .cell-content')?.textContent === "6",
@@ -1584,7 +1508,7 @@ async function exerciseHomeEditingCommands(context) {
       status: document.querySelector("#statusText")?.textContent || "",
     }));
 
-    await page.locator('.sheet-cell[data-address="H5"]').click();
+    await clickSheetCell(page, "H5");
     await page.locator('[data-ribbon-command="autosum-menu"]').click();
     await page.waitForSelector("#homeCommandMenu", { timeout: 5000 });
     const autoSumMenu = await page.evaluate(() => ({
@@ -1606,7 +1530,7 @@ async function exerciseHomeEditingCommands(context) {
     }));
 
     await page.locator('.sheet-cell[data-address="J2"]').click();
-    await page.locator('.sheet-cell[data-address="J4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "J4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="fill-menu"]').click();
     await page.waitForSelector("#homeCommandMenu", { timeout: 5000 });
     const fillMenu = await page.evaluate(() => ({
@@ -1629,7 +1553,7 @@ async function exerciseHomeEditingCommands(context) {
     }));
 
     await page.locator('.sheet-cell[data-address="K2"]').click();
-    await page.locator('.sheet-cell[data-address="K4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "K4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="fill-menu"]').click();
     await page.waitForSelector("#homeCommandMenu", { timeout: 5000 });
     await page.locator('[data-home-fill-action="down"]').click();
@@ -1808,7 +1732,7 @@ async function exerciseHomeEditingCommands(context) {
       borders: Object.keys(window.__webSheetDevCellModel?.("HomeTools", 2, 12)?.borders || {}).length,
     }));
 
-    await page.locator('.sheet-cell[data-address="G2"]').click();
+    await clickSheetCell(page, "G2");
     await page.locator('[data-ribbon-command="clear-menu"]').click();
     await page.waitForSelector("#homeCommandMenu", { timeout: 5000 });
     await page.locator('[data-home-clear-action="comments"]').click();

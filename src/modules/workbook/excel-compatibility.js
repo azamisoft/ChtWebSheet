@@ -1,0 +1,373 @@
+import { columnName } from "../ui/help-and-utilities.js";
+import { JSZip, state } from "../../app-core.js";
+import { add, child, children, serialize, signature, xml, descendants } from "./excel-xml.js";
+import { workbookSheetPaths } from "./ooxml-drawings.js";
+import { readConditions, restoreConditions } from "./excel-conditions.js";
+import { readDrawings, writeDrawings } from "./excel-drawings.js";
+import { excelCompatibleFormulaValue } from "./saving-and-export.js";
+import { evaluateExcelArraySpillFormula } from "../editing/pointers-and-formula-evaluation.js";
+
+function printSignature(sheet) {
+  const {
+    margins,
+    orientation,
+    scale,
+    fitToPage,
+    fitToWidth,
+    fitToHeight,
+    pageOrder,
+    paperSize,
+    firstPageNumber,
+    centerHorizontal,
+    centerVertical,
+    printHeadings,
+    printGridLines,
+    blackAndWhite,
+    draftQuality,
+    comments,
+    cellErrors,
+  } = sheet.pageLayout || {};
+  return signature({
+    margins,
+    orientation,
+    scale,
+    fitToPage,
+    fitToWidth,
+    fitToHeight,
+    pageOrder,
+    paperSize,
+    firstPageNumber,
+    centerHorizontal,
+    centerVertical,
+    printHeadings,
+    printGridLines,
+    blackAndWhite,
+    draftQuality,
+    comments,
+    cellErrors,
+  });
+}
+
+function printSource(sheet, root) {
+  const result = { setupKey: printSignature(sheet), footerKey: signature(sheet.headerFooter || {}) };
+  for (const tag of ["pageSetup", "pageMargins", "printOptions", "headerFooter"]) {
+    const node = child(root, tag);
+    if (!node) continue;
+    // Printer device drivers are not portable. Never keep an orphaned relationship.
+    node.removeAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+    result[tag] = serialize(node);
+  }
+  // ExcelJS does not expose both axes on every import. Indexes in CWS mark
+  // the first row/column of the next page. Preserve partial and automatic
+  // breaks in the file, but only manual breaks are user-editable guides.
+  const breaks = { rows: [], cols: [] };
+  for (const [tag, axis] of [
+    ["rowBreaks", "rows"],
+    ["colBreaks", "cols"],
+  ]) {
+    const node = child(root, tag);
+    if (!node) continue;
+    result[tag] = serialize(node);
+    const manual = children(node, "brk").filter((entry) => /^(1|true)$/.test(entry.getAttribute("man")));
+    breaks[axis] = [
+      ...new Set(
+        manual
+          .map((entry) => Number(entry.getAttribute("id")) + 1)
+          .filter((index) => Number.isInteger(index) && index > 1),
+      ),
+    ].sort((a, b) => a - b);
+  }
+  if ((result.rowBreaks || result.colBreaks) && sheet.pageLayout) {
+    sheet.pageLayout.pageBreaks = breaks;
+    result.breaksKey = signature(breaks);
+  }
+  return result;
+}
+
+export async function captureExcelParts(buffer, model, theme) {
+  const zip = await JSZip.loadAsync(buffer);
+  const bookXml = await zip.file("xl/workbook.xml").async("text");
+  const paths = workbookSheetPaths(bookXml, await zip.file("xl/_rels/workbook.xml.rels").async("text"));
+  const styleXml = await zip.file("xl/styles.xml")?.async("text");
+  const dxfs = styleXml ? children(child(xml(styleXml), "dxfs"), "dxf") : [];
+  const sheets = new Map(model.sheets.map((s) => [s.name, s]));
+  const names = descendants(xml(bookXml), "definedName").filter(
+    (node) =>
+      node.hasAttribute("localSheetId") &&
+      ["_xlnm.Print_Area", "_xlnm.Print_Titles"].includes(node.getAttribute("name")),
+  );
+  for (const { name, path } of paths) {
+    const sheet = sheets.get(name);
+    if (!sheet) continue;
+    const warnings = [];
+    try {
+      const text = await zip.file(path)?.async("text");
+      if (!text) throw new Error("Missing sheet");
+      // Avoid building a second DOM for potentially millions of cells.
+      const root = xml(text.replace(/<((?:[\w.-]+:)?sheetData)\b[^>]*>[\s\S]*?<\/\1\s*>/, ""));
+      sheet.excelPrint = printSource(sheet, root);
+      const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
+      if (local.length) {
+        sheet.excelPrint.names = local.map(serialize);
+        sheet.excelPrint.nameKey = printNameSignature(sheet);
+      }
+      const conditions = readConditions(root, dxfs, theme);
+      if (conditions.length) sheet.excelConditions = conditions;
+      if (descendants(child(root, "extLst"), "conditionalFormatting").length) warnings.push("extended");
+      await readDrawings(zip, sheet, root, path, warnings);
+    } catch (err) {
+      console.warn("Cannot capture all Excel features", name, err);
+      warnings.push("parts");
+    }
+    if (warnings.length) sheet.excelWarnings = [...new Set(warnings)];
+  }
+  const pathsInZip = Object.keys(zip.files);
+  const unsupported = [
+    ["pivot", /^xl\/(pivotTables|pivotCache|slicers|slicerCaches|timelines)\//i],
+    ["links", /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
+    ["objects", /^xl\/(activeX|embeddings|ctrlProps|threadedComments|diagrams|webextensions)\//i],
+    ["signature", /^_xmlsignatures\//i],
+  ];
+  model.excelWarnings = unsupported
+    .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
+    .map(([key]) => key);
+}
+
+function printNameSignature(sheet) {
+  // Switching tabs or extending the used range can change sheetIndex and
+  // the unused axis of repeating titles. Only their actual bounds matter.
+  const area = sheet.pageLayout?.printArea?.range;
+  const { rows, cols } = sheet.pageLayout?.printTitles || {};
+  return signature([
+    sheet.name,
+    area && [area.top, area.left, area.bottom, area.right],
+    rows && [rows.top, rows.bottom],
+    cols && [cols.left, cols.right],
+  ]);
+}
+
+// ExcelJS rebuilds print areas from a single range. Keep unions, absolute
+// references and repeating titles as written when the user did not edit them.
+async function restorePrintNames(zip, model) {
+  const root = xml(await zip.file("xl/workbook.xml").async("text"));
+  let names = child(root, "definedNames");
+  let updated = false;
+  model.sheets.forEach((sheet, index) => {
+    const source = sheet.excelPrint;
+    if (!source?.names?.length || source.nameKey !== printNameSignature(sheet)) return;
+    if (!names)
+      names = add(
+        root,
+        "definedNames",
+        {},
+        children(root).find((n) =>
+          /^(calcPr|oleSize|customWorkbookViews|pivotCaches|extLst)$/.test(n.localName),
+        ),
+      );
+    for (const text of source.names) {
+      const node = xml(text);
+      const name = node.getAttribute("name");
+      if (node.localName !== "definedName" || !["_xlnm.Print_Area", "_xlnm.Print_Titles"].includes(name))
+        continue;
+      const old = children(names, "definedName").find(
+        (n) => n.getAttribute("name") === name && n.getAttribute("localSheetId") === String(index),
+      );
+      node.setAttribute("localSheetId", index);
+      if (old) old.replaceWith(node);
+      else names.appendChild(node);
+      updated = true;
+    }
+  });
+  if (updated) zip.file("xl/workbook.xml", serialize(root));
+}
+
+function restorePrint(sheet, root) {
+  const original = sheet.excelPrint;
+  if (!original) return;
+  const sameLayout = original.setupKey === printSignature(sheet);
+  const sameText = original.footerKey === signature(sheet.headerFooter || {});
+  const order = [
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+    "customProperties",
+    "cellWatches",
+    "ignoredErrors",
+    "drawing",
+    "legacyDrawing",
+    "legacyDrawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+  ];
+  const sameBreaks = original.breaksKey === signature(sheet.pageLayout?.pageBreaks || {});
+  for (const tag of order.slice(0, 6)) {
+    const unchanged = tag === "headerFooter" ? sameText : tag.endsWith("Breaks") ? sameBreaks : sameLayout;
+    if (!unchanged || !original[tag]) continue;
+    const source = xml(original[tag]);
+    if (source.localName !== tag) throw new Error("Invalid page settings");
+    const existing = child(root, tag);
+    if (existing) existing.replaceWith(source);
+    else
+      root.insertBefore(
+        source,
+        children(root).find((el) => order.indexOf(el.localName) > order.indexOf(tag)) || null,
+      );
+  }
+}
+
+export async function writeExcelParts(zip, model, report) {
+  await restorePrintNames(zip, model);
+  const types = xml(await zip.file("[Content_Types].xml").async("text"));
+  const styles = xml(await zip.file("xl/styles.xml").async("text"));
+  const styleIds = new Map();
+  for (const [index, sheet] of model.sheets.entries()) {
+    if (
+      !sheet.excelPrint &&
+      !sheet.excelConditions?.length &&
+      !sheet.images?.length &&
+      !sheet.inkStrokes?.length
+    )
+      continue;
+    const path = "xl/worksheets/sheet" + (index + 1) + ".xml";
+    const text = await zip.file(path).async("text");
+    // Do not reserialize cell data, phonetic runs or ExcelJS's inline XML.
+    const data = text.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
+    const root = xml(data ? text.replace(data, "<sheetData/>") : text);
+    restorePrint(sheet, root);
+    restoreConditions(sheet, root, styles, styleIds);
+    await writeDrawings(zip, sheet, path, root, types, index, (key, object) =>
+      report?.(key, sheet.name + " / " + object),
+    );
+    let result = serialize(root);
+    if (data) result = result.replace(/<sheetData\s*\/>/, () => data);
+    if (data && !result.includes(data)) throw new Error("Failed to restore sheet data");
+    zip.file(path, result);
+  }
+  if (styleIds.size) zip.file("xl/styles.xml", serialize(styles));
+  zip.file("[Content_Types].xml", serialize(types));
+}
+
+export function liveFormulaResult(sheet, sheetId, cell, options) {
+  // Use raw values, not formatted canvas strings or the old Excel cache.
+  const address = sheet.name + "!" + columnName(cell.col) + cell.row;
+  let value;
+  if (state.hf && sheetId != null && !state.formulaEngineFallback) {
+    try {
+      const spill = evaluateExcelArraySpillFormula(
+        sheet,
+        state.model.sheets.indexOf(sheet),
+        cell.formula || cell.raw,
+      );
+      const special = !spill.supported && excelCompatibleFormulaValue(sheet, cell);
+      value = spill.supported
+        ? spill.data[0]?.[0]
+        : special?.supported
+          ? special.value
+          : state.hf.getCellValue({ sheet: sheetId, row: cell.row - 1, col: cell.col - 1 });
+    } catch {
+      value = null;
+    }
+  }
+  if (
+    ["number", "boolean", "string"].includes(typeof value) &&
+    (typeof value !== "number" || Number.isFinite(value))
+  )
+    return value;
+  if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!"].includes(value?.value))
+    return { error: value.value };
+  options.report?.("formula", address);
+  // A cache we cannot verify is more dangerous than an absent one.
+  return undefined;
+}
+
+export function excelReport() {
+  const problems = new Map();
+  const record = (code, detail = "") => {
+    if (!problems.has(code)) problems.set(code, new Set());
+    problems.get(code).add(detail);
+  };
+  function check(model, type) {
+    if (type.value === "xls") record("legacy");
+    if (model.ooxmlPackage?.hasVbaProject && type.value !== "xlsm") record("macro");
+    for (const key of model.excelWarnings || []) record(key);
+    for (const sheet of model.sheets) {
+      for (const key of sheet.excelWarnings || []) record(key, sheet.name);
+      if (sheet.images?.some((i) => ["slicer", "timeline"].includes(i.objectKind || i.shape?.objectKind)))
+        record("pivot", sheet.name);
+    }
+    if (!problems.size) return true;
+    const language = document.documentElement.lang;
+    const pick = (ja, en, zh) => (language === "en" ? en : language === "zh-CN" ? zh : ja);
+    const messages = {
+      legacy: pick(
+        "旧形式 XLS は HTML 形式で高度な機能を保持できません",
+        "Legacy XLS is HTML and loses advanced features",
+        "旧版 XLS 采用 HTML，无法保留高级功能",
+      ),
+      macro: pick(
+        "マクロは XLSM で保存してください",
+        "Use XLSM to keep VBA macros",
+        "请保存为 XLSM 以保留宏",
+      ),
+      pivot: pick(
+        "ピボット・スライサーの更新機能",
+        "Pivot or slicer interactivity",
+        "透视表或切片器的刷新和交互",
+      ),
+      links: pick("外部接続・データモデル", "External connections and data models", "外部连接或数据模型"),
+      signature: pick("電子署名", "Digital signatures", "数字签名"),
+      objects: pick(
+        "埋め込みオブジェクト・コメント・SmartArt",
+        "Embedded objects, threaded comments or SmartArt",
+        "嵌入对象、线程批注或 SmartArt",
+      ),
+      formula: pick(
+        "未計算の数式はキャッシュを省略し、Excel で再計算します",
+        "Unverified formula caches omitted. Recalculate in Excel",
+        "部分公式无法验证，已省略旧缓存，请在 Excel 重算",
+      ),
+      drawing: pick(
+        "図形の一部・グループ・リンク",
+        "Drawing details, groups or links",
+        "部分图形细节、组合或链接",
+      ),
+      chartExtras: pick(
+        "グラフの種類または拡張スタイル",
+        "Chart type or extended styling",
+        "图表类型或扩展样式",
+      ),
+      image: pick("書き込めない画像", "Images that cannot be written", "无法写入的图片"),
+      extended: pick("条件付き書式の拡張機能", "Conditional formatting extensions", "扩展条件格式"),
+      parts: pick("読めなかった Excel オブジェクト", "Unreadable workbook objects", "未能解析的工作簿对象"),
+    };
+    const summary = [...problems].map(([key, set]) => {
+      const details = [...set].filter(Boolean);
+      return (
+        "• " +
+        (messages[key] || messages.parts) +
+        (details.length
+          ? " — " + details.slice(0, 5).join(", ") + (details.length > 5 ? " … (" + details.length + ")" : "")
+          : "")
+      );
+    });
+    return window.confirm(
+      [
+        pick(
+          "Excel 互換性の確認。次の機能は完全には保存できません。",
+          "Excel compatibility check. These features may change or be lost.",
+          "Excel 兼容性检查。以下内容可能发生变化或丢失。",
+        ),
+        ...summary,
+        pick("保存を続けますか？", "Continue saving?", "继续保存吗？"),
+      ].join("\n"),
+    );
+  }
+  return { record, check };
+}

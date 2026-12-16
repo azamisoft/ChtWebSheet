@@ -2924,7 +2924,12 @@ function syncDataRibbonControls() {
   const protectionAllowsFormatCells = !protectedSheet || sheetProtectionAllows(sheet, "allowFormatCells");
   const protectionAllowsInsertRows = !protectedSheet || sheetProtectionAllows(sheet, "allowInsertRows");
   const directRangeEditable = Boolean(directRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, directRange)));
-  const dataRangeEditable = Boolean(dataRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, dataRange)));
+  // Remove Duplicates and Subtotal expand a single cell to the surrounding
+  // region. Compute it only for the data ribbon, leaving other selections alone.
+  const region = directSingleCell && document.querySelector('[data-ribbon-tab="data"].is-active')
+    ? dataRibbonSelectionContext(sheet, { expandCurrentRegion: true })?.range
+    : dataRange;
+  const dataRangeEditable = Boolean(region && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, region)));
   const flashFillRangeEditable = Boolean(flashFillTargetRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, flashFillTargetRange)));
   const tableFilters = visibleTableAutoFilters(sheet);
   const hasTableFilterCriteria = tableFilters.some(autoFilterStateHasCriteria);
@@ -2952,9 +2957,10 @@ function syncDataRibbonControls() {
   const canCreateTableQuery = Boolean(hasDataRange && dataRange && !dataRange.fullRow && !dataRange.fullColumn);
   const canConsolidate = Boolean(hasWorkbook && (!directRange || directRangeEditable));
   const canCreateRelationship = Boolean(hasWorkbook && canCreateWorkbookRelationship());
-  const dataRangeIntersectsTable = Boolean(dataRange && rangeIntersectsWorksheetTable(sheet, dataRange));
-  const hasEnoughSelectionForDuplicates = Boolean(hasDataRange && dataRange && (dataRange.bottom > dataRange.top || dataRange.right > dataRange.left));
-  const hasEnoughSelectionForSubtotal = Boolean(hasDataRange && dataRange && dataRange.bottom > dataRange.top && dataRange.right > dataRange.left);
+  const dataRangeIntersectsTable = Boolean(region && rangeIntersectsWorksheetTable(sheet, region));
+  const regionHasData = region === dataRange ? hasDataRange : dataRibbonRangeHasData(sheet, region);
+  const hasEnoughSelectionForDuplicates = Boolean(regionHasData && (region.bottom > region.top || region.right > region.left));
+  const hasEnoughSelectionForSubtotal = Boolean(regionHasData && region.bottom > region.top && region.right > region.left);
 
   setRibbonButtonActive("data-filter", hasFilter);
   setRibbonButtonActive("data-clear-filter", hasFilterCriteria || hasSortState);

@@ -1,6 +1,7 @@
 // Sequential E2E feature module.
 import {
   createFormulaUiWorkbook,
+  stubStandaloneExtras,
   exportedStandaloneModelFromHtml,
   looksLikeStandaloneWorkbookHtml,
 } from "./fixtures-and-model.mjs";
@@ -76,7 +77,7 @@ async function runFormulaUiSmokeOnly() {
         inputDescribedBy: row.querySelector("[data-formula-argument-input]")?.getAttribute("aria-describedby") || "",
       }));
       return {
-        title: document.querySelector("#functionArgumentsTitle")?.textContent || "",
+        title: document.querySelector("#functionArgumentsTitle")?.firstChild?.textContent?.trim() || "",
         functionName: document.querySelector(".function-argument-heading strong")?.textContent || "",
         description: document.querySelector("[data-function-argument-description]")?.textContent?.replace(/\s+/g, " ").trim() || "",
         descriptionId: document.querySelector("[data-function-argument-description]")?.id || "",
@@ -1440,6 +1441,7 @@ async function runFormulaUiSmokeOnly() {
       }
       await route.continue();
     });
+    await stubStandaloneExtras(formulaStandalonePage);
     await formulaStandalonePage.goto(pathToFileURL(formulaStandaloneHtmlPath).href, { waitUntil: "load" });
     await formulaStandalonePage.waitForFunction(
       () => window.__WEBSHEET_STANDALONE_MODEL__?.sheets?.length && document.querySelector("#sheetTabs .sheet-tab")?.textContent?.trim() === "CHT",

@@ -1,3 +1,4 @@
+import { addQuickCondition } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $formulaInput,
@@ -3054,6 +3055,7 @@ function clearQuickAnalysisFormats() {
 function applyQuickAnalysisCellStyle(range, label, mutator, statusMessage) {
   const sheet = activeSheet();
   if (applyQuickAnalysisCellStyleToSheetGroup(range, label, mutator, statusMessage)) return;
+  const conditionsBefore = structuredClone(sheet.excelConditions || []);
   const before = captureCellsForHistory(sheet, range);
   const changed = mutator(sheet, range, state.activeSheetIndex);
   if (!changed) {
@@ -3066,6 +3068,8 @@ function applyQuickAnalysisCellStyle(range, label, mutator, statusMessage) {
     sheetIndex: state.activeSheetIndex,
     before,
     after,
+    conditionsBefore,
+    conditionsAfter: structuredClone(sheet.excelConditions || []),
     selectionBefore: range,
     selectionAfter: range,
     selectionBeforeRanges: activeSelectionRanges().map((item) => ({ ...item })),
@@ -3142,6 +3146,7 @@ function quickAnalysisApplyDataBars(targetSheet, targetRange) {
     delete cell.quickAnalysisIcon;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), dataBar: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"dataBar");
   return numericCells.length;
 }
 
@@ -3157,11 +3162,13 @@ function quickAnalysisApplyColorScale(targetSheet, targetRange) {
   numericCells.forEach(({ row, col, value }) => {
     const ratio = Math.max(0, Math.min(1, (value - min) / span));
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = quickAnalysisScaleColor(ratio);
     cell.hasFill = true;
     delete cell.quickAnalysisBar;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"colorScale");
   return numericCells.length;
 }
 
@@ -3185,6 +3192,7 @@ function quickAnalysisApplyIconSet(targetSheet, targetRange) {
     delete cell.quickAnalysisBar;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), iconSet: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"iconSet");
   return numericCells.length;
 }
 
@@ -3198,6 +3206,7 @@ function quickAnalysisApplyGreaterThanAverage(targetSheet, targetRange) {
   numericCells.forEach(({ row, col, value }) => {
     if (value <= average) return;
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = "#c6efce";
     cell.css.color = "#006100";
     cell.hasFill = true;
@@ -3205,6 +3214,7 @@ function quickAnalysisApplyGreaterThanAverage(targetSheet, targetRange) {
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true, fontColor: true };
     changed += 1;
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"aboveAverage");
   return changed;
 }
 
@@ -3224,19 +3234,24 @@ function quickAnalysisApplyDuplicateValues(targetSheet, targetRange) {
   const duplicates = Array.from(buckets.values()).filter((list) => list.length > 1).flat();
   duplicates.forEach(({ row, col }) => {
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = "#ffc7ce";
     cell.css.color = "#9c0006";
     cell.hasFill = true;
     cell.hasFontColor = true;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true, fontColor: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"duplicateValues");
   return duplicates.length;
 }
 
 
 
 function quickAnalysisClearFormatsForSheet(targetSheet, targetRange) {
-  let changed = 0;
+  const groups = targetSheet.excelConditions || [];
+  const ref = rangeToLabel(targetRange);
+  targetSheet.excelConditions = groups.filter(group=>!group.quick || group.ref!==ref);
+  let changed = groups.length-targetSheet.excelConditions.length;
   forEachCellInRange(targetRange, (row, col) => {
     const cell = targetSheet.cells[cellKey(row, col)];
     if (!cell?.quickAnalysisStyle && !cell?.quickAnalysisBar && !cell?.quickAnalysisIcon) return;

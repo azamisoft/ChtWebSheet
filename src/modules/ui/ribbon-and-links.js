@@ -173,6 +173,7 @@ import {
   selectedImageObjects,
   selectionToolbarPoint,
   updateFormulaBarForSelection,
+  syncDataRibbonControls,
 } from "../editing/selection-and-cell-text.js";
 import {
   captureSheetForHistory,
@@ -1516,6 +1517,7 @@ function setActiveRibbonTab(tabId) {
   $ribbonPanels.find(".ribbon-panel").each((_index, element) => {
     element.classList.toggle("is-active", element.dataset.ribbonPanel === tabId);
   });
+  if (tabId === "data") syncDataRibbonControls();
   syncViewRibbonButtons();
   syncPageLayoutRibbonControls();
   syncDrawRibbonButtons();

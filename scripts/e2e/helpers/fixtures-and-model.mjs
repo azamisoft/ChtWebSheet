@@ -42,6 +42,17 @@ function websheetModelScript(payload) {
 
 
 
+// Offline tests load the real local workbook runtime. Its update check and
+// optional Agent shell are independent of Excel and must not use a live site.
+export async function stubStandaloneExtras(page) {
+  await page.route("https://chtec.co.jp/cws/download/version.json*", (route) =>
+    route.fulfill({ json: {}, headers: { "access-control-allow-origin": "*" } }));
+  for (const [file, contentType] of [["agent.js", "application/javascript"], ["agent.css", "text/css"]]) {
+    await page.route("https://chtec.co.jp/cws/cws-agent/" + file + "*", (route) =>
+      route.fulfill({ body: "", contentType }));
+  }
+}
+
 function exportedStandaloneModelFromHtml(source) {
   const match = String(source || "").match(WEBSHEET_MODEL_SCRIPT_RE);
   if (!match) throw new Error("Cannot find standalone model script.");
@@ -77,7 +88,7 @@ function decodeCompressedImageAssets(model) {
 function replaceStandaloneModelPayload(source, payload) {
   return String(source || "").replace(
     WEBSHEET_MODEL_SCRIPT_RE,
-    websheetModelScript(jsonScriptPayload(payload)),
+    () => websheetModelScript(jsonScriptPayload(payload)),
   );
 }
 
@@ -86,7 +97,7 @@ function replaceStandaloneModelPayload(source, payload) {
 function replaceStandaloneModelScriptRaw(source, rawJson) {
   return String(source || "").replace(
     WEBSHEET_MODEL_SCRIPT_RE,
-    websheetModelScript(rawJson),
+    () => websheetModelScript(rawJson),
   );
 }
 
@@ -289,6 +300,26 @@ async function createRichNativeShapeWorkbook(sourcePath) {
   const drawingFile = zip.file(drawingPath);
   if (!drawingFile) return sourcePath;
   let drawingXml = await drawingFile.async("text");
+  // Some versions of the sample have only rasterized pictures. In that case
+  // add independent DrawingML objects to the test copy, retaining the images.
+  if (!drawingXml.includes("<xdr:sp>") && !drawingXml.includes("<xdr:cxnSp>")) {
+    drawingXml = drawingXml.replace(/<xdr:cNvPr id="(\d+)"/g, (_, n) => `<xdr:cNvPr id="${100 + Number(n)}"`);
+    const anchor = (col, row, body) => `<xdr:oneCellAnchor>
+      <xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+      <xdr:ext cx="1500000" cy="680000"/>${body}<xdr:clientData/></xdr:oneCellAnchor>`;
+    const preset = (id, name, type) => `<xdr:sp>
+      <xdr:nvSpPr><xdr:cNvPr id="${id}" name="${name}"/><xdr:cNvSpPr/></xdr:nvSpPr>
+      <xdr:spPr><a:prstGeom prst="${type}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="BDD7EE"/></a:solidFill></xdr:spPr><xdr:style>
+      <a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>
+      <a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="tx1"/></a:fontRef></xdr:style>
+      <xdr:txBody><a:bodyPr/><a:p/></xdr:txBody></xdr:sp>`;
+    const connector = `<xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id="4" name="直線矢印コネクタ 4"/><xdr:cNvCxnSpPr/></xdr:nvCxnSpPr>
+      <xdr:spPr><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="19050"><a:solidFill><a:srgbClr val="203654"/></a:solidFill>
+      <a:tailEnd type="triangle"/></a:ln></xdr:spPr></xdr:cxnSp>`;
+    const shapes = anchor(1, 1, preset(2, "正方形 2", "rect")) +
+      anchor(6, 6, preset(3, "二等辺三角形 3", "triangle")) + anchor(3, 3, connector);
+    drawingXml = drawingXml.replace("</xdr:wsDr>", shapes + "</xdr:wsDr>");
+  }
   const richTextBody = `<xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" rtlCol="0" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr kumimoji="1" lang="ja-JP" sz="1600" b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>赤Bold</a:t></a:r><a:r><a:rPr kumimoji="1" lang="ja-JP" sz="1400" i="1"><a:solidFill><a:srgbClr val="0070C0"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>青Italic</a:t></a:r></a:p></xdr:txBody>`;
   drawingXml = drawingXml.replace(/<xdr:txBody>[\s\S]*?<\/xdr:txBody>/, richTextBody);
   drawingXml = drawingXml.replace(

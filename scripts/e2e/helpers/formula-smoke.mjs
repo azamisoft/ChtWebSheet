@@ -216,7 +216,9 @@ async function runFormulaSmokeOnly() {
     await page.goto(`${appUrl}?t=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await page.waitForFunction(() => window.__webSheetDevCellDisplay && window.__webSheetDevSetCell && window.__webSheetDevFormulaEngineCell, null, { timeout: 30000 });
-    await page.waitForTimeout(1000);
+    await waitForUploadedWorkbook(page, workbookPath);
+    await page.evaluate(() => window.__webSheetDevSetActiveSheet("CHT"));
+    await page.waitForFunction(() => document.querySelector(".sheet-tab.is-active")?.textContent?.trim() === "CHT");
     const result = await page.evaluate(() => {
       const seed = [
         [90, 27, 1],
@@ -1300,11 +1302,6 @@ async function runViewSmokeOnly() {
     e2eProgress("view smoke: CHT sheet activation requested");
     await page.waitForFunction(() => document.querySelector(".sheet-tab.is-active")?.textContent?.trim() === "CHT", null, { timeout: 10000 });
     e2eProgress("view smoke: workbook loaded");
-    await page.evaluate(() => {
-      const sheet = window.__webSheetDevSheetModel?.("CHT");
-      if (!sheet) return;
-      sheet.pageLayout = { ...(sheet.pageLayout || {}), pageBreaks: { rows: [], cols: [] } };
-    });
     await clickRibbonTab(page, "view");
     const viewState = () => page.evaluate(() => {
       const sheet = window.__webSheetDevSheetModel?.("CHT") || {};
@@ -1450,11 +1447,22 @@ async function runViewSmokeOnly() {
     });
     await page.click('[data-ribbon-command="view-page-layout"]');
     await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.viewMode === "page-layout", null, { timeout: 5000 });
+    // Entering page layout now enables the ruler by default.
+    await ensureViewState(() => window.__webSheetDevSheetModel?.("CHT")?.showRuler !== true, "view-ruler");
     viewCoreToggles.pageLayout = await viewState();
     viewCoreToggles.rulerOn = await clickViewCommand("view-ruler");
     await page.click('[data-ribbon-command="view-normal"]');
     await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.viewMode === "normal", null, { timeout: 5000 });
     viewCoreToggles.normalRestored = await viewState();
+    // The imported file can fit on a single page. Use fixed scaling for
+    // the separate test of automatic breaks and the manual-break menu.
+    await page.evaluate(() => {
+      window.__webSheetDevSetPageBreaks("CHT", [], []);
+      const scale = document.querySelector('[data-layout-field="scale"]');
+      scale.value = "100";
+      scale.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.waitForFunction(() => window.__webSheetDevSheetModel("CHT").pageLayout.fitToPage === false);
     await page.click('[data-ribbon-command="view-page-break"]');
     await page.waitForFunction(() => document.querySelector(".sheet-grid")?.classList.contains("view-page-break"), null, { timeout: 5000 });
     await page.waitForSelector(".sheet-view-guide.is-page-break.is-automatic", { timeout: 5000 });

@@ -2695,8 +2695,12 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   const cell = sheet.cells[key] || ensureCellModel(sheet, row, col);
   const previousText = cell.raw == null ? cellDisplayText(cell) : cell.raw;
   const isFormula = typeof content === "string" && content.startsWith("=");
+  // The store sees this same object after mutation. Invalidate while the old
+  // formula is still available, including edits that create or remove an anchor.
+  const nextFormula = isFormula ? content : null;
+  if ((cell.formula || null) !== nextFormula) invalidateFormulaSpillAnchorCache(sheet);
   cell.raw = content;
-  cell.formula = isFormula ? content : null;
+  cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;
   cell.display = initialCellDisplayText(cell, content, isFormula);
   delete cell.dataTableFormula;

@@ -37,6 +37,21 @@ test('persisted locale and app-rendered controls update without an observer loop
   locale.setLocale('ja'); await settle(); assert.equal(button.textContent,'閉じる');
   locale.destroy(); dom.window.close();
 });
+test('a chat panel redraw can replace a text node before the translation observer runs', async () => {
+  const {dom, document: d, locale} = fixture();
+  const errors = [];
+  dom.window.addEventListener('error', event => errors.push(event.message));
+  const host = d.createElement('div');
+  d.body.append(host);
+  host.textContent = '設定';
+  host.innerHTML = '<div class="cws-ai-message-bubble"><h2>設定</h2></div>';
+  locale.setLocale('en');
+  await settle();
+  assert.equal(host.querySelector('h2').textContent, '設定');
+  assert.deepEqual(errors, []);
+  locale.destroy();
+  dom.window.close();
+});
 test('language menu supports selection, Escape and focus restoration', async () => {
   const {dom,document:d,locale} = fixture();
   const trigger=d.querySelector('#cwsLanguageButton'); trigger.click();

@@ -2049,6 +2049,7 @@ function captureSheetForHistory(sheet) {
     sheetViews: cloneJsonLikeValue(sheet.sheetViews),
     activeSheetViewId: sheet.activeSheetViewId || null,
     codeModule: cloneJsonLikeValue(sheet.codeModule),
+    excelConditions: cloneJsonLikeValue(sheet.excelConditions || []),
     formulaAudits: cloneJsonLikeValue(sheet.formulaAudits),
     pageLayout: cloneJsonLikeValue(sheet.pageLayout),
     rows: (sheet.rows || []).map((row) => ({ ...row })),
@@ -2110,6 +2111,7 @@ function restoreSheetFromHistory(sheet, snapshot) {
   sheet.sheetViews = Array.isArray(snapshot.sheetViews) ? snapshot.sheetViews.map(normalizeSheetView).filter(Boolean) : [];
   sheet.activeSheetViewId = sheet.sheetViews.some((view) => view.id === snapshot.activeSheetViewId) ? snapshot.activeSheetViewId : null;
   sheet.codeModule = normalizeSheetCodeModule(snapshot.codeModule, sheet);
+  if (snapshot.excelConditions) sheet.excelConditions = cloneJsonLikeValue(snapshot.excelConditions);
   sheet.formulaAudits = cloneJsonLikeValue(snapshot.formulaAudits) || { precedents: [], dependents: [] };
   sheet.pageLayout = normalizedPageLayoutSettings(snapshot.pageLayout, sheet);
   sheet.rows = (snapshot.rows || []).map((row) => ({ ...row }));
@@ -3129,6 +3131,8 @@ function applyHistoryEntry(entry, direction) {
       if (cells?.length) {
         restoreCellsFromHistory(sheet, cells);
       }
+      const conditions = direction === "undo" ? entry.conditionsBefore : entry.conditionsAfter;
+      if (conditions) sheet.excelConditions = cloneJsonLikeValue(conditions);
       const merges = direction === "undo" ? entry.mergesBefore : entry.mergesAfter;
       if (merges) {
         sheet.merges = cloneMerges(merges);

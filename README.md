@@ -267,6 +267,8 @@ Generate a round-trip evidence report:
 npm run spec:roundtrip-report -- --out docs/evidence/report.md original.html edited.html resaved.html
 ```
 
+Run the [Excel round-trip regression suite](docs/excel-roundtrip.md) with `npm run test:excel-roundtrip`. It builds the app and uses synthetic workbooks.
+
 Generate real export smoke evidence from a running dev server:
 
 ```bash

@@ -1,3 +1,4 @@
+import { shiftConditionReferences } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2084,6 +2085,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   if (!model || !targetSheet) return false;
   let changed = false;
   (model.sheets || []).forEach((sheet, sheetIndex) => {
+    if (shiftConditionReferences(sheet,context,sheetIndex,shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
     for (const detail of sheet.deferredDataValidations || []) {
       const validation = shiftValidationReferencesForStructureChange(detail.validation, context, sheetIndex);
       if (validation !== detail.validation) {

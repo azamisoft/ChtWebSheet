@@ -278,15 +278,18 @@ async function runImportAndRoundtrip(scenarioState) {
       await page.locator(`.sheet-cell[data-address="${sourceEnd}"]`).click({ modifiers: ["Shift"] });
       await page.waitForFunction((expected) => document.querySelector("#selectedCellLabel")?.textContent === expected, `${sourceStart}:${sourceEnd}`, { timeout: 10000 });
       const fillHandle = page.locator(".sheet-selection-frame .sheet-fill-handle").first();
-      const targetCell = page.locator(`.sheet-cell[data-address="${targetAddress}"]`).first();
       const handleBox = await fillHandle.boundingBox();
-      const targetBox = await targetCell.boundingBox();
-      if (!handleBox || !targetBox) throw new Error(`Auto-fill handle or target ${targetAddress} was not visible.`);
-      await fillHandle.dragTo(targetCell, {
-        sourcePosition: { x: Math.max(1, handleBox.width / 2), y: Math.max(1, handleBox.height / 2) },
-        targetPosition: { x: targetBox.width / 2, y: targetBox.height / 2 },
-        timeout: 5000,
-      });
+      const target = await page.evaluate((address) => {
+        const [, letters, row] = address.match(/^([A-Z]+)([0-9]+)$/);
+        const x = [...document.querySelectorAll(".column-header[data-col]")].find(c => c.textContent.trim() === letters)?.getBoundingClientRect();
+        const y = document.querySelector(`.row-header[data-row="${row}"]`)?.getBoundingClientRect();
+        return x && y && { x: x.left + x.width / 2, y: y.top + y.height / 2 };
+      }, targetAddress);
+      if (!handleBox || !target) throw new Error(`Auto-fill handle or target ${targetAddress} was not visible.`);
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(target.x, target.y, { steps: 8 });
+      await page.mouse.up();
       await page.waitForTimeout(120);
       if (await page.evaluate(isFilled)) return;
     }
@@ -354,6 +357,14 @@ async function runImportAndRoundtrip(scenarioState) {
   })));
 
 
+  // Undo/redo restores worksheet content and dismisses transient popovers.
+  // Exercise the options on a new drag from the same original state.
+  await page.keyboard.press("Control+Z");
+  await page.waitForFunction(() => !document.querySelector('.sheet-cell[data-address="A6"] .cell-content')?.textContent);
+  await dragAutoFillTo("A4", "A5", "A7", () =>
+    document.querySelector('.sheet-cell[data-address="A6"] .cell-content')?.textContent === "3" &&
+    document.querySelector('.sheet-cell[data-address="A7"] .cell-content')?.textContent === "4",
+  );
   await page.waitForSelector("#autoFillOptionsButton", { timeout: 5000 });
 
 
@@ -1199,12 +1210,11 @@ async function runImportAndRoundtrip(scenarioState) {
   });
 
 
-  await page.waitForSelector('.sheet-cell[data-address="K6"]');
+  await page.waitForSelector('.column-header[data-col="11"]');
 
 
   const setCellViaFormulaBar = async (address, value) => {
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
-    await page.waitForFunction((targetAddress) => document.querySelector("#selectedCellLabel")?.textContent === targetAddress, address, { timeout: 10000 });
+    await revealDirectTestCell(address);
     await page.locator("#formulaInput").click();
     await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
     await page.keyboard.press("Backspace");
@@ -1344,13 +1354,13 @@ async function runImportAndRoundtrip(scenarioState) {
 
 
 
-  await page.locator('.sheet-cell[data-address="G6"]').click();
+  await revealDirectTestCell("G6");
 
 
   await page.evaluate(async () => navigator.clipboard.writeText("貼り付けA\t貼り付けB"));
 
 
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
 
   await page.waitForFunction(
@@ -1611,7 +1621,7 @@ async function runImportAndRoundtrip(scenarioState) {
   });
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   const copyStateAfterCopy = await page.evaluate(() => {
@@ -1664,7 +1674,12 @@ async function runImportAndRoundtrip(scenarioState) {
   });
 
 
-  await page.keyboard.press("Control+V");
+  // Simulate a keyboard shortcut with no browser paste event. This case
+  // specifically verifies CWS fallback despite stale OS content. Native
+  // paste is exercised separately with external text and formula ranges.
+  await page.evaluate(() => document.activeElement.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true }),
+  ));
 
 
   await page.waitForFunction(
@@ -1803,7 +1818,7 @@ async function runImportAndRoundtrip(scenarioState) {
   }, pasteSpecialTestRow);
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   await page.evaluate((baseRow) => window.__webSheetDevSelectRange?.(baseRow, 17, baseRow, 17), pasteSpecialTestRow);
@@ -1899,13 +1914,13 @@ async function runImportAndRoundtrip(scenarioState) {
   }, formulaPasteRow);
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   await page.evaluate((baseRow) => window.__webSheetDevSelectRange?.(baseRow + 2, 30, baseRow + 2, 30), formulaPasteRow);
 
 
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
 
   await page.waitForFunction(
@@ -1940,7 +1955,7 @@ async function runImportAndRoundtrip(scenarioState) {
   }, formulaCutRow);
 
 
-  await page.keyboard.press("Control+X");
+  await page.keyboard.press("ControlOrMeta+X");
 
 
   await page.waitForFunction(
@@ -1957,7 +1972,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.evaluate((baseRow) => window.__webSheetDevSelectRange?.(baseRow + 2, 30, baseRow + 2, 30), formulaCutRow);
 
 
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
 
   await page.waitForFunction(
@@ -2022,13 +2037,13 @@ async function runImportAndRoundtrip(scenarioState) {
   }, repeatPasteRow);
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   await page.evaluate((baseRow) => window.__webSheetDevSelectRange?.(baseRow, 34, baseRow + 3, 37), repeatPasteRow);
 
 
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
 
   await page.waitForFunction(
@@ -2992,16 +3007,16 @@ async function runImportAndRoundtrip(scenarioState) {
 
   await page.waitForFunction(
     () =>
-      document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent === "" &&
-      document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent === "",
+      (document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 7)?.raw ?? "") === "" &&
+      (document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? "") === "",
     null,
     { timeout: 10000 },
   );
 
 
   const cellMenuClear = await page.evaluate(() => ({
-    g6: document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent,
-    h6: document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent,
+    g6: (document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 7)?.raw ?? ""),
+    h6: (document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? ""),
     status: document.querySelector("#statusText")?.textContent,
   }));
 
@@ -3024,8 +3039,8 @@ async function runImportAndRoundtrip(scenarioState) {
 
   await page.waitForFunction(
     () =>
-      document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent === "" &&
-      document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent === "",
+      (document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 7)?.raw ?? "") === "" &&
+      (document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? "") === "",
     null,
     { timeout: 10000 },
   );
@@ -3038,9 +3053,9 @@ async function runImportAndRoundtrip(scenarioState) {
     const h6Style = h6 ? getComputedStyle(h6) : null;
     return {
       g6: g6?.querySelector(".cell-content")?.textContent,
-      h6: h6?.querySelector(".cell-content")?.textContent,
+      h6: h6?.querySelector(".cell-content")?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? "",
       g6Fill: g6Style?.getPropertyValue("--cell-fill-color").trim().toLowerCase(),
-      h6Fill: h6Style?.getPropertyValue("--cell-fill-color").trim().toLowerCase(),
+      h6Fill: h6Style?.getPropertyValue("--cell-fill-color").trim().toLowerCase() ?? window.__webSheetDevCellModel("CHT", 6, 8)?.css?.backgroundColor?.toLowerCase(),
       label: document.querySelector("#selectedCellLabel")?.textContent,
       status: document.querySelector("#statusText")?.textContent,
     };
@@ -3060,8 +3075,8 @@ async function runImportAndRoundtrip(scenarioState) {
 
 
   const deleteKeyUndo = await page.evaluate(() => ({
-    g6: document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent,
-    h6: document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent,
+    g6: (document.querySelector('.sheet-cell[data-address="G6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 7)?.raw ?? ""),
+    h6: (document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? ""),
     label: document.querySelector("#selectedCellLabel")?.textContent,
     status: document.querySelector("#statusText")?.textContent,
   }));
@@ -3083,7 +3098,7 @@ async function runImportAndRoundtrip(scenarioState) {
     () =>
       document.querySelector('.sheet-cell[data-address="G6"]')?.getAttribute("contenteditable") === "true" &&
       document.querySelector('.sheet-cell[data-address="G6"]')?.textContent === "" &&
-      document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent === "",
+      (document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? "") === "",
     null,
     { timeout: 10000 },
   );
@@ -3093,7 +3108,7 @@ async function runImportAndRoundtrip(scenarioState) {
     activeAddress: document.activeElement?.dataset?.address,
     g6Editable: document.querySelector('.sheet-cell[data-address="G6"]')?.getAttribute("contenteditable"),
     g6Text: document.querySelector('.sheet-cell[data-address="G6"]')?.textContent,
-    h6Text: document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent,
+    h6Text: document.querySelector('.sheet-cell[data-address="H6"] .cell-content')?.textContent ?? window.__webSheetDevCellModel("CHT", 6, 8)?.raw ?? "",
     label: document.querySelector("#selectedCellLabel")?.textContent,
     status: document.querySelector("#statusText")?.textContent,
   }));
@@ -3216,7 +3231,7 @@ async function runImportAndRoundtrip(scenarioState) {
   });
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await revealDirectTestCell("B2");
 
 
   await page.locator('[data-ribbon-style="fillColor"]').evaluate((input) => {
@@ -3324,14 +3339,18 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "B:B", null, { timeout: 10000 });
 
 
-  const headerSelection = {
-    column: await page.evaluate(() => ({
+  // Blank selections have a frame but no individual DOM cells.
+  const readHeaderSelection = () => page.evaluate(() => {
+    const { selectedCell, selectionRange } = window.__webSheetDevWorkbookState();
+    const { top, bottom, left, right } = selectionRange;
+    const column = document.querySelector(`.column-header[data-col="${selectedCell.col}"]`);
+    return {
       label: document.querySelector("#selectedCellLabel")?.textContent,
-      selectedAddress: document.querySelector(".sheet-cell.is-selected")?.dataset.address,
-      selectedCount: document.querySelectorAll(".sheet-cell.is-in-range").length,
-    })),
-  };
-
+      selectedAddress: column.textContent.trim() + selectedCell.row,
+      selectedCount: document.querySelector(".sheet-selection-frame") ? (bottom - top + 1) * (right - left + 1) : 0,
+    };
+  });
+  const headerSelection = { column: await readHeaderSelection() };
 
   await page.keyboard.press("Shift+F10");
 
@@ -3359,12 +3378,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "3:3", null, { timeout: 10000 });
 
 
-  headerSelection.row = await page.evaluate(() => ({
-    label: document.querySelector("#selectedCellLabel")?.textContent,
-    selectedAddress: document.querySelector(".sheet-cell.is-selected")?.dataset.address,
-    selectedCount: document.querySelectorAll(".sheet-cell.is-in-range").length,
-  }));
-
+  headerSelection.row = await readHeaderSelection();
 
   await page.keyboard.press("Shift+F10");
 
@@ -3486,11 +3500,15 @@ async function runImportAndRoundtrip(scenarioState) {
 
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
-
-
-  await page.locator('.sheet-cell[data-address="D2"]').click({ modifiers: ["Control"] });
-
+  await revealDirectTestCell("B2");
+  await page.keyboard.down("Control");
+  try {
+    const x = await page.locator('.column-header[data-col="4"]').boundingBox();
+    const y = await page.locator('.row-header[data-row="2"]').boundingBox();
+    await page.mouse.click(x.x + x.width / 2, y.y + y.height / 2);
+  } finally {
+    await page.keyboard.up("Control");
+  }
 
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "B2,D2", null, { timeout: 10000 });
 
@@ -3501,7 +3519,8 @@ async function runImportAndRoundtrip(scenarioState) {
     frameClasses: [...document.querySelectorAll(".sheet-selection-frame")].map((frame) => frame.className),
     frameBorderWidths: [...document.querySelectorAll(".sheet-selection-frame")].map((frame) => getComputedStyle(frame).borderTopWidth),
     fillHandleCount: document.querySelectorAll(".sheet-selection-frame .sheet-fill-handle").length,
-    selectedAddresses: [...document.querySelectorAll(".sheet-cell.is-in-range")].map((node) => node.dataset.address).sort(),
+    selectedAddresses: window.__webSheetDevWorkbookState().selectionRanges.map(range =>
+      document.querySelector(`.column-header[data-col="${range.left}"]`).textContent.trim() + range.top).sort(),
   }));
 
 
@@ -3683,7 +3702,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "17:17", null, { timeout: 10000 });
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   await page.click('.row-header[data-row="14"]', { button: "right" });
@@ -3762,7 +3781,7 @@ async function runImportAndRoundtrip(scenarioState) {
 
 
 
-  await page.locator('.sheet-cell[data-address="A2"]').click();
+  await revealDirectTestCell("A2");
 
 
   await page.keyboard.type("CopiedRow");
@@ -3774,7 +3793,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="A2"] .cell-content')?.textContent === "CopiedRow", null, { timeout: 10000 });
 
 
-  await page.locator('.sheet-cell[data-address="A4"]').click();
+  await revealDirectTestCell("A4");
 
 
   await page.keyboard.type("RowKeep");
@@ -3792,7 +3811,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "2:2", null, { timeout: 10000 });
 
 
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+C");
 
 
   await page.click('.row-header[data-row="4"]', { button: "right" });
@@ -3827,7 +3846,7 @@ async function runImportAndRoundtrip(scenarioState) {
 
 
 
-	  await page.locator('.sheet-cell[data-address="D1"]').click();
+	  await revealDirectTestCell("D1");
 
 
 	  await page.keyboard.type("ColKeep");
@@ -3839,7 +3858,7 @@ async function runImportAndRoundtrip(scenarioState) {
 	  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="D1"] .cell-content')?.textContent === "ColKeep", null, { timeout: 10000 });
 
 
-	  await page.locator('.sheet-cell[data-address="B1"]').click();
+	  await revealDirectTestCell("B1");
 
 
   await page.keyboard.type("CopiedCol");
@@ -3857,7 +3876,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "B:B", null, { timeout: 10000 });
 
 
-  await page.keyboard.press("Control+X");
+  await page.keyboard.press("ControlOrMeta+X");
 
 
   await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="B1"] .cell-content')?.textContent === "CopiedCol", null, { timeout: 10000 });
@@ -4014,7 +4033,7 @@ async function runImportAndRoundtrip(scenarioState) {
   });
 
 
-  await page.waitForFunction(() => document.querySelector('.sheet-cell[data-address="B2"]'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.column-header[data-col="2"]') && document.querySelector('.row-header[data-row="2"]'), null, { timeout: 10000 });
 
 
 
@@ -4031,7 +4050,7 @@ async function runImportAndRoundtrip(scenarioState) {
   const pressCtrlShiftShortcut = (keyName) => pressWorkbookShortcut(["Control", "Shift"], keyName);
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await revealDirectTestCell("B2");
 
 
   await page.keyboard.press("ArrowRight");
@@ -4118,7 +4137,7 @@ async function runImportAndRoundtrip(scenarioState) {
   }));
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await revealDirectTestCell("B2");
 
 
   await page.keyboard.press("Shift+F10");
@@ -4165,7 +4184,7 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.keyboard.press("Escape");
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await revealDirectTestCell("B2");
 
 
   await page.keyboard.press("Shift+F6");
@@ -4268,7 +4287,7 @@ async function runImportAndRoundtrip(scenarioState) {
   }
 
 
-  await page.locator('.sheet-cell[data-address="B2"]').click();
+  await revealDirectTestCell("B2");
 
 
   await page.evaluate(() => {
@@ -4347,7 +4366,7 @@ async function runImportAndRoundtrip(scenarioState) {
 	  keyboardNavigation.afterHome = await page.evaluate(() => document.querySelector("#selectedCellLabel")?.textContent);
 
 
-	  await page.locator('.sheet-cell[data-address="A71"]').focus();
+	  await page.locator("#selectionKeyboardSink").focus();
 
 
 	  await page.keyboard.press("End");

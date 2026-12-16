@@ -1116,6 +1116,10 @@
   cursor: pointer;
 }
 
+.dialog-chrome-close::before {
+  content: "×";
+}
+
 .dialog-chrome-close:hover,
 .dialog-chrome-close:focus-visible {
   border-color: #c42b1c;

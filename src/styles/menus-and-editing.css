@@ -855,6 +855,9 @@ body.is-resizing-formula-bar {
 }
 
 .sheet-host {
+  /* Keep high worksheet z-indices local. Floating panes and dialogs outside
+     the sheet must receive pointer events even over frozen rows or headers. */
+  isolation: isolate;
   flex: 1;
   overflow-x: hidden;
   overflow-y: auto;

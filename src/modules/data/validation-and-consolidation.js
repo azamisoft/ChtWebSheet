@@ -3057,14 +3057,17 @@ function workbookRangeReference(sheetIndex, range) {
 
 
 
-function decodeWorkbookRange(value) {
+function decodeWorkbookRange(value, baseSheet = null) {
   const text = String(value || "").trim();
   const match = text.match(/^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(.+)$/);
   if (!match) return null;
   const sheetName = match[1]?.replace(/''/g, "'") || match[2] || "";
   const range = decodeRange(match[3]?.replace(/\$/g, "") || "");
   if (!range) return null;
-  if (!sheetName) return { ...range, sheetIndex: state.activeSheetIndex };
+  if (!sheetName) {
+    const owner = baseSheet ? state.model?.sheets?.indexOf(baseSheet) : -1;
+    return { ...range, sheetIndex: owner >= 0 ? owner : state.activeSheetIndex };
+  }
   const sheetIndex = state.model?.sheets?.findIndex((sheet) => sheet.name === sheetName);
   if (sheetIndex == null || sheetIndex < 0) return null;
   return { ...range, sheetIndex, sheetName };
@@ -3075,7 +3078,7 @@ function decodeWorkbookRange(value) {
 function decodeWorkbookRangeOrName(value, baseSheet = activeSheet()) {
   const text = String(value || "").trim();
   if (!text) return null;
-  return decodeWorkbookRange(text) || workbookRangeFromFormulaReference(text, baseSheet);
+  return decodeWorkbookRange(text, baseSheet) || workbookRangeFromFormulaReference(text, baseSheet);
 }
 
 

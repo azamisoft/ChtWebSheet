@@ -38,7 +38,18 @@ async function runSetupAndWorkbook(scenarioState) {
 
   page.on("dialog", async (dialog) => {
     browserDialogs.push({ type: dialog.type(), message: dialog.message() });
-    await dialog.dismiss();
+    if (dialog.type() === "beforeunload") {
+      // The persistence tests deliberately reload a dirty workbook.
+      await dialog.accept();
+      return;
+    }
+    if (dialog.type() === "confirm" && dialog.message().startsWith("Excel 互換性の確認。")) {
+      // This suite inspects the resulting file. The dedicated round-trip suite
+      // checks both affirmative and negative responses to this warning.
+      await dialog.accept();
+    } else {
+      await dialog.dismiss();
+    }
   });
 
 
@@ -337,10 +348,16 @@ async function runSetupAndWorkbook(scenarioState) {
     style.id = "coordinate-hit-test-style";
     style.textContent = '#sheetHost .sheet-cell:not([contenteditable="true"]) { pointer-events: none !important; }';
     document.head.append(style);
-    const rect = document.querySelector('.sheet-cell[data-address="G6"]')?.getBoundingClientRect();
+    // A blank, unselected cell is canvas-only. Its row and column headers
+    // provide the same hit point before the selected-cell overlay is created.
+    const header = (selector,label) => [...document.querySelectorAll(selector)]
+      .find(node=>node.textContent.trim()===label)?.getBoundingClientRect();
+    const col = header("#sheetHost .column-header","G");
+    const row = header("#sheetHost .row-header","6");
+    if (!col?.width || !row?.height) throw new Error("G6 must be visible for coordinate hit testing");
     return {
-      x: Math.round((rect?.left || 0) + (rect?.width || 0) / 2),
-      y: Math.round((rect?.top || 0) + (rect?.height || 0) / 2),
+      x: Math.round(col.left+col.width/2),
+      y: Math.round(row.top+row.height/2),
     };
   });
 
@@ -351,11 +368,21 @@ async function runSetupAndWorkbook(scenarioState) {
   await page.waitForFunction(() => document.querySelector("#selectedCellLabel")?.textContent === "G6", null, { timeout: 10000 });
 
 
-  Object.assign(coordinateHitTest, await page.evaluate(() => ({
-    label: document.querySelector("#selectedCellLabel")?.textContent,
-    activeAddress: document.querySelector(".sheet-cell.is-selected")?.dataset.address,
-    eventTargetDisabled: getComputedStyle(document.querySelector('.sheet-cell[data-address="G6"]')).pointerEvents,
-  })));
+  Object.assign(coordinateHitTest, await page.evaluate(({x,y}) => {
+    const rect = document.querySelector(".sheet-selection-frame:not(.is-copy-source)")?.getBoundingClientRect();
+    const row = [...document.querySelectorAll("#sheetHost .row-header")].find(el=>{
+      const box=el.getBoundingClientRect(); return y>=box.top && y<box.bottom;
+    });
+    const col = [...document.querySelectorAll("#sheetHost .column-header")].find(el=>{
+      const box=el.getBoundingClientRect(); return x>=box.left && x<box.right;
+    });
+    if (!rect || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) throw new Error("Selection missed the clicked cell");
+    return {
+      label: document.querySelector("#selectedCellLabel")?.textContent,
+      activeAddress: col.textContent.trim()+row.textContent.trim(),
+      eventTargetDisabled: getComputedStyle(document.querySelector('#sheetHost .sheet-cell:not([contenteditable="true"])')).pointerEvents,
+    };
+  },coordinateHitTest));
 
 
   await page.evaluate(() => document.querySelector("#coordinate-hit-test-style")?.remove());

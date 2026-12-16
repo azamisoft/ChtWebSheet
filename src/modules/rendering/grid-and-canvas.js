@@ -1,3 +1,4 @@
+import { conditionalPainter } from "../workbook/excel-conditions.js";
 import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
 import { reconcileViewportGrid } from './viewport-reconciliation.js';
@@ -2413,7 +2414,9 @@ function appendAutomaticPageBreaks(sheet, axis, start, end, pageSize, breaks) {
   let used = 0;
   for (let index = start; index <= end; index += 1) {
     const size = Math.max(0, sheetAxisItemSize(sheet, axis, index - 1));
-    if (used > 0 && used + size > pageSize && index > segmentStart) {
+    // The page rectangle is computed from two pixel coordinates rounded to 0.01px.
+    // Its unrounded row/column sum can exceed a one-page fit by that amount.
+    if (used > 0 && used + size > pageSize + 0.01 && index > segmentStart) {
       breaks.push({ index, manual: false });
       segmentStart = index;
       used = 0;
@@ -2892,6 +2895,7 @@ function paintSheetCanvas(sheet, mergeMaps, sheetId, visibleRange) {
 function paintCanvasCells(context, sheet, mergeMaps, sheetId, visibleRange, pixelCache = null, phase = "all") {
   const showGridLines = sheet.showGridLines !== false;
   const rendered = new Set();
+  const conditions = conditionalPainter(sheet,sheetId,visibleRange);
   const editedCellKey = phase === "base" ? "" : canvasEditedCellKey();
   const paintRange = phase === "text" ? canvasTextPaintRange(sheet, visibleRange, pixelCache) : visibleRange;
 
@@ -2913,7 +2917,7 @@ function paintCanvasCells(context, sheet, mergeMaps, sheetId, visibleRange, pixe
       }
       if (phase !== "text" && !rangeIntersects(range, visibleRange)) continue;
       rendered.add(masterKey);
-      paintCanvasCell(context, sheet, mergeMaps, sheetId, range.top, range.left, range, showGridLines, pixelCache, phase, editedCellKey);
+      paintCanvasCell(context, sheet, mergeMaps, sheetId, range.top, range.left, range, showGridLines, pixelCache, phase, editedCellKey,conditions);
     }
   }
 }
@@ -2937,10 +2941,11 @@ function canvasTextPaintRange(sheet, visibleRange, pixelCache = null) {
 
 
 
-function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, showGridLines, pixelCache = null, phase = "all", editedCellKey = "") {
+function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, showGridLines, pixelCache = null, phase = "all", editedCellKey = "", conditions = null) {
   const key = cellKey(row, col);
   const sourceCell = sheet.cells[key] || null;
-  const cell = sheetDisplayCell(sheet, row, col, sourceCell) || { row, col };
+  const base = sheetDisplayCell(sheet, row, col, sourceCell) || { row, col };
+  const cell = conditions ? conditions(base,row,col) : base;
   const rowModel = sheet.rows[row - 1] || {};
   const column = sheet.columns[col - 1] || {};
   if (rowModel.hidden || column.hidden) return;
@@ -2971,7 +2976,7 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
     }
   }
 
-  if (phase === "base") return;
+  if (phase === "base" || cell.hideConditionalValue) return;
   if (editedCellKey && editedCellKey === key) return;
   if (cellHasCanvasTextCandidate(cell) || (sourceCell && getCellFormula(sheetId, row, col))) {
     paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect);
@@ -3114,7 +3119,7 @@ function paintCanvasQuickAnalysisDataBar(context, dataBar, rect) {
   const insetX = 2;
   const insetY = 3;
   context.fillRect(
-    rect.left + insetX,
+    rect.left + insetX + (dataBar.offset || 0) * (rect.width-insetX*2),
     rect.top + insetY,
     Math.max(1, (rect.width - insetX * 2) * ratio),
     Math.max(1, rect.height - insetY * 2),
@@ -3235,6 +3240,7 @@ function cellShowsValidationDropdown(cell, sheet = activeSheet()) {
 
 
 function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect) {
+  if (cell.quickAnalysisIcon && rect.width>18) rect = {...rect,left:rect.left+16,width:rect.width-16};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
   const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, sheetId, row, col);
   if (display == null || display === "") return;
