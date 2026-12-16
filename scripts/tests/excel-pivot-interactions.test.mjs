@@ -440,8 +440,9 @@ test("Native slicer keeps customized anchor position, dimensions and formatting 
   assert.deepEqual(errors, []);
 });
 
-test("Table slicers filter real rows, compose and clear via Excel autoFilter, and persist across HTML and XLSX", async (t) => {
-  const { p, open, save, errors } = await session(t);
+async function ordinaryTable(t, prepare) {
+  const ctx = await session(t);
+  const { p, open } = ctx;
   const w = new ExcelJS.Workbook();
   const s = w.addWorksheet("Sales");
   s.addTable({
@@ -456,6 +457,7 @@ test("Table slicers filter real rows, compose and clear via Excel autoFilter, an
       ["South", "A", 40],
     ],
   });
+  prepare?.(s);
   await open("data.xlsx", await w.xlsx.writeBuffer());
   const cell = (a) => p.locator('.sheet-cell[data-address="' + a + '"]').first();
   const select = () => cell("B2").click();
@@ -470,6 +472,10 @@ test("Table slicers filter real rows, compose and clear via Excel autoFilter, an
     for (let i = 3; i <= 6; i++)
       assert.equal(await cell("B" + i).isVisible(), visible.includes(i), "row " + i);
   };
+  return { ...ctx, rows, select, add, item, panel };
+}
+test("Table slicers filter real rows, compose and clear via Excel autoFilter, and persist across HTML and XLSX", async (t) => {
+  const { p, open, save, errors, rows, select, add, item, panel } = await ordinaryTable(t);
   await add(0);
   await item(0, "North").click();
   await rows([3, 5]);
@@ -506,4 +512,251 @@ test("Table slicers filter real rows, compose and clear via Excel autoFilter, an
   assert.equal(saved.file(/^xl\/slicerCaches\/slicerCache\d+\.xml$/).length, 2);
   assert.doesNotMatch(await saved.file("xl/tables/table1.xml").async("text"), /<filter /);
   assert.deepEqual(errors, []);
+});
+
+async function structure(p, axis, index, action = "insert") {
+  const h = axis === "row" ? ".row-header[data-row=" : ".column-header[data-col=";
+  await p
+    .locator(h + '"' + index + '"]')
+    .first()
+    .click({ button: "right" });
+  await p.click('[data-cell-menu-action="' + action + "-entire-" + axis + '"]');
+}
+async function linkedSales(t) {
+  const ctx = await setup(t);
+  const { tab, field, zone, insert, item, save, open } = ctx;
+  await field(2).dragTo(zone("columns"));
+  await tab(0);
+  await insert();
+  await field(2).dragTo(zone("rows").locator(".pivot-add"));
+  await field(3).dragTo(zone("slicers"));
+  await item(3, "2024").click();
+  await tab(0);
+  await open("start.xlsx", await save());
+  return ctx;
+}
+const pivotCache = (z) => z.file("xl/pivotCache/pivotCacheDefinition1.xml").async("text");
+const pivotCount = (z) => z.file(/^xl\/pivotTables\/pivotTable\d+\.xml$/).length;
+const slicerCaches = (z) => z.file(/^xl\/slicerCaches\/slicerCache\d+\.xml$/);
+test("Pivot source shifts preserve all records and field roles through insert, delete and undo", async (t) => {
+  const { p, panel, tab, save, open, check, item, prompts, errors, edit } = await linkedSales(t);
+  await structure(p, "row", 3);
+  await check({ B7: 50 });
+  await p.keyboard.press("Control+z");
+  await check({ B6: 50 });
+  await p.keyboard.press("Control+y");
+  await check({ B7: 50 });
+  await structure(p, "column", 1);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ E2: 30, C3: 50 });
+  await tab(0);
+  const z = await nativeFile(save, "shifted");
+  assert.equal(pivotCount(z), 2);
+  assert.match(await pivotCache(z), /ref="B1:E7"/);
+  await open("moved.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await structure(p, "column", 3);
+  await check({ C1: "Column2" });
+  const withField = await JSZip.loadAsync(await save());
+  assert.equal(pivotCount(withField), 2);
+  assert.match(await pivotCache(withField), /ref="B1:F7"/);
+  await edit("C1", "Category");
+  await tab(1);
+  assert.equal(await item(4, "2024").getAttribute("aria-pressed"), "true");
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ E2: 30, C3: 50 });
+  await tab(0);
+  await structure(p, "column", 3, "delete");
+  await structure(p, "row", 3, "delete");
+  await tab(2);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ D2: 30, D3: 50 });
+  await tab(0);
+  const again = await JSZip.loadAsync(await save());
+  assert.match(await pivotCache(again), /ref="B1:E6"/);
+  assert.equal(pivotCount(again), 2);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Renaming the source or a report rebinds the preserved graph, undo, HTML and XLSX", async (t) => {
+  const { p, panel, tab, open, save, check, prompts, errors, item } = await linkedSales(t);
+  const rename = async (i, name) => {
+    const el = p.locator('.sheet-tab[data-sheet-index="' + i + '"]');
+    await el.click({ button: "right" });
+    await p.keyboard.press("r");
+    await p.locator(".sheet-tab-rename-input").fill(name);
+    await p.keyboard.press("Enter");
+    assert.equal((await el.innerText()).trim(), name);
+  };
+  const name = "営業 & Sales";
+  await rename(0, name);
+  await p.keyboard.press("Control+z");
+  assert.equal((await p.locator(".sheet-tab.is-active").innerText()).trim(), "Sales");
+  await p.keyboard.press("Control+y");
+  await tab(1);
+  assert.equal(await panel.locator("[data-pivot-refresh]").isEnabled(), true);
+  await rename(1, "Report 01");
+  await tab(0);
+  await open("renamed.html", await save("html"), name);
+  const z = await nativeFile(save, "renamed");
+  assert.match(await pivotCache(z), /sheet="営業 &amp; Sales"/);
+  assert.equal(pivotCount(z), 2);
+  await open("renamed.xlsx", await z.generateAsync({ type: "nodebuffer" }), name);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ E2: 30, C3: 50 });
+  await item(3, "2024").click();
+  await item(3, "2025").click();
+  await check({ C2: 30, E3: 90 });
+  await tab(2);
+  await check({ D2: 30, D3: 90 });
+  await tab(0);
+  assert.equal(pivotCount(await JSZip.loadAsync(await save())), 2);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Empty slicer intersections retain native reports and all controls after reopening", async (t) => {
+  const { tab, open, save, field, zone, item, check, prompts, errors, panel } = await linkedSales(t);
+  await tab(2);
+  await field(2).dragTo(zone("slicers"));
+  await item(2, "Shop").click();
+  await check({ A2: "該当なし" });
+  await tab(1);
+  await check({ A2: "該当なし" });
+  await tab(0);
+  const z = await nativeFile(save, "empty");
+  assert.equal(pivotCount(z), 2);
+  assert.equal(slicerCaches(z).length, 2);
+  for (const file of z.file(/^xl\/pivotTables\/pivotTable\d+.xml$/))
+    assert.doesNotMatch(await file.async("text"), /<(?:row|col)Items count="0"/);
+  assert.match(await pivotCache(z), /recordCount="5"/);
+  await open("no-matches.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await tab(1);
+  assert.equal(await item(2, "Shop").getAttribute("aria-pressed"), "true");
+  assert.equal(await item(3, "2024").getAttribute("aria-pressed"), "true");
+  await panel.locator('[data-pivot-zone="slicers"] .pivot-clear').last().click();
+  await check({ E2: 30, C3: 50 });
+  await tab(2);
+  await check({ D2: 30, D3: 50 });
+  await tab(0);
+  assert.equal(pivotCount(await JSZip.loadAsync(await save())), 2);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Table slicer identity follows the source column and the saved cache across edits", async (t) => {
+  const { p, select, add, item, open, save, rows, errors, prompts } = await ordinaryTable(t);
+  await add(0);
+  await add(1);
+  await item(1, "B").click();
+  await rows([4, 5]);
+  await open("controls.xlsx", await save());
+  await select();
+  await structure(p, "column", 3);
+  await rows([4, 5]);
+  assert.equal(await item(2, "B").getAttribute("aria-pressed"), "true");
+  const z = await nativeFile(save, "table-shifted");
+  const refs = await Promise.all(slicerCaches(z).map((f) => f.async("text")));
+  assert.equal(refs.length, 2);
+  const product = refs.find((s) => s.includes('sourceName="Product"'));
+  const table = await z.file("xl/tables/table1.xml").async("text");
+  const id = table.match(/<tableColumn [^>]*id="(\d+)"[^>]*name="Product"/)?.[1];
+  assert.ok(id);
+  assert.ok(product.includes('column="' + id + '"'));
+  await open("shifted-table.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await select();
+  await rows([4, 5]);
+  await item(2, "B").click();
+  await rows([3, 4, 5, 6]);
+  await structure(p, "column", 3, "delete");
+  await item(1, "A").click();
+  await rows([3, 6]);
+  const final = await JSZip.loadAsync(await save());
+  assert.equal(slicerCaches(final).length, 2);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Table slicer insert history stores independent lists through undo and redo", async (t) => {
+  const { p, add, panel, open, save, select, item, rows, errors, prompts } = await ordinaryTable(t);
+  const count = () => panel.locator("[data-table-slicer]").count();
+  await add(0);
+  await add(1);
+  assert.equal(await count(), 2);
+  await p.keyboard.press("Control+z");
+  assert.equal(await count(), 1);
+  await p.keyboard.press("Control+y");
+  assert.equal(await count(), 2);
+  await p.keyboard.press("Control+z");
+  assert.equal(await count(), 1);
+  const z = await nativeFile(save, "single-control");
+  assert.equal(slicerCaches(z).length, 1);
+  await open("one-control.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await select();
+  assert.equal(await count(), 1);
+  await item(0, "South").click();
+  await rows([4, 6]);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Manual and outline row visibility survive overlapping table filters, undo, HTML and Excel", async (t) => {
+  const { p, add, panel, open, save, select, item, rows, errors, prompts } = await ordinaryTable(t, (s) => {
+    s.getRow(4).hidden = true;
+    s.getRow(5).outlineLevel = 1;
+    s.getRow(5).hidden = true;
+  });
+  await rows([3, 6]);
+  await add(0);
+  await add(1);
+  await item(0, "North").click();
+  await rows([3]);
+  await item(1, "A").click();
+  await rows([3]);
+  await p.keyboard.press("Control+z");
+  await rows([3]);
+  await p.keyboard.press("Control+y");
+  await rows([3]);
+  await open("overlap.html", await save("html"));
+  await select();
+  await rows([3]);
+  const z = await nativeFile(save, "hidden");
+  await open("overlap.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await select();
+  await rows([3]);
+  await panel.locator(".pivot-clear").last().click();
+  await rows([3]);
+  await panel.locator(".pivot-clear").first().click();
+  await rows([3, 6]);
+  await item(0, "South").click();
+  await rows([6]);
+  await item(0, "South").click();
+  await rows([3, 6]);
+  const copy = new ExcelJS.Workbook();
+  await copy.xlsx.load(await save());
+  const sheet = copy.getWorksheet("Sales");
+  assert.deepEqual(
+    [3, 4, 5, 6].map((i) => !!sheet.getRow(i).hidden),
+    [false, true, true, false],
+  );
+  assert.equal(sheet.getRow(5).outlineLevel, 1);
+  assert.deepEqual([...prompts, ...errors], []);
+});
+
+test("Deleting an active source field rolls back the whole edit and leaves filters usable", async (t) => {
+  const { p, tab, open, save, check, panel, item, errors, prompts } = await linkedSales(t);
+  await structure(p, "column", 2, "delete");
+  await p.click('[data-message-box-result="ok"]');
+  await check({ A1: "Region", B1: "Sales", D1: "Year", B6: 50 });
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ E2: 30, C3: 50 });
+  await item(3, "2024").click();
+  await item(3, "2025").click();
+  await check({ C2: 30, E3: 90 });
+  await tab(0);
+  const z = await JSZip.loadAsync(await save());
+  assert.equal(pivotCount(z), 2);
+  assert.match(await pivotCache(z), /ref="A1:D6"/);
+  await open("unmodified-source.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  await tab(2);
+  await check({ D2: 30, D3: 90 });
+  assert.deepEqual([...prompts, ...errors], []);
 });

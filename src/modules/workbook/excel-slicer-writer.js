@@ -1,3 +1,4 @@
+import { tableControl } from "./pivot-dependencies.js";
 import {
   add,
   child,
@@ -265,7 +266,8 @@ export async function readTableSlicers(zip, model, owners) {
       for (const { part, node } of caches) {
         if (node.getAttribute("tableId") !== id) continue;
         const field = columns.findIndex((n) => n.getAttribute("id") === node.getAttribute("column"));
-        if (field >= 0) (table.tableSlicers ??= []).push({ field, cachePath: part.path });
+        if (field >= 0)
+          (table.tableSlicers ??= []).push(tableControl(table, field, { cachePath: part.path }));
       }
     }
   }

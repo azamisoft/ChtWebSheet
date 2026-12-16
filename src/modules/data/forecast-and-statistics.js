@@ -1,3 +1,4 @@
+import {setOutlineHidden} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   state,
@@ -2887,8 +2888,7 @@ function clearOutlineCollection(collection) {
       changed = true;
     }
     if (item.outlineHidden) {
-      item.outlineHidden = false;
-      if (item.hidden) item.hidden = false;
+      setOutlineHidden(item,false);
       changed = true;
     }
     if (item.outlineCollapsed) {
@@ -3045,8 +3045,7 @@ function applyOutlineToSheet(sheet, range, delta, targetColumns) {
       const rowModel = sheet.rows[row - 1] || {};
       rowModel.outlineLevel = Math.max(0, Math.min(8, Number(rowModel.outlineLevel || 0) + delta));
       if (delta < 0 && !rowModel.outlineLevel && rowModel.outlineHidden) {
-        rowModel.outlineHidden = false;
-        rowModel.hidden = false;
+        setOutlineHidden(rowModel,false);
       }
       if (delta < 0 && !rowModel.outlineLevel && rowModel.outlineCollapsed) {
         rowModel.outlineCollapsed = false;
@@ -3351,11 +3350,9 @@ function setOutlineGroupCollapsedOnSheet(sheet, axis, start, end, level, collaps
     if (collapse) {
       if (!item.outlineHidden || !item.hidden) changed = true;
       storeOutlineVisibleSize(sheet, axis, item);
-      item.outlineHidden = true;
-      item.hidden = true;
+      setOutlineHidden(item,true);
     } else if (item.outlineHidden) {
-      item.outlineHidden = false;
-      item.hidden = false;
+      setOutlineHidden(item,false);
       restoreOutlineVisibleSize(sheet, axis, item);
       changed = true;
     }

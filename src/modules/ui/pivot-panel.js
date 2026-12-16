@@ -6,6 +6,7 @@ import { autoFilterCellValue, normalizeAutoFilterCriterion } from "../data/filte
 import { tableAutoFilterRange } from "../workbook/tables-and-validation.js";
 import { readPivotSource, updateReport, copyToSource, updateTableSlicer } from "../workbook/pivot-update.js";
 import {
+  pivotLabels,
   sourceKey,
   zones,
   summaries,
@@ -21,7 +22,7 @@ const messages = {
   columns: ["列", "Columns", "列"],
   values: ["値", "Values", "值"],
   slicers: ["スライサー", "Slicers", "切片器"],
-  blank: ["(空白)", "(blank)", "(空白)"],
+  ...pivotLabels,
   fields: ["フィールド", "Fields", "字段"],
   refresh: ["更新", "Refresh", "刷新"],
   hint: [
@@ -36,7 +37,6 @@ const messages = {
   connections: ["レポート接続", "Report connections", "报表连接"],
   clear: ["解除", "Clear", "清除"],
   remove: ["削除", "Remove", "移除"],
-  empty: ["該当なし", "No matches", "无匹配数据"],
   link: [
     "スライサーごとにレポート接続を設定",
     "Choose connected reports for each slicer",

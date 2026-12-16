@@ -1,3 +1,4 @@
+import {bindPivotSource} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
 import { reportStamp } from "../workbook/pivot-layout.js";
 import {
@@ -1625,7 +1626,7 @@ function pivotSummaryFromRange(sheet, range) {
     .sort((left, right) => String(left.label).localeCompare(String(right.label), "ja"))
     .map((group) => [group.label, group.count, group.sum]);
   return {
-    pivotSource: { sheet: sheet.name, range: {top:range.top,left:range.left,bottom:range.bottom,right:range.right}, valueIndex: valueCol.index },
+    pivotSource: bindPivotSource(sheet, {range: {top:range.top,left:range.left,bottom:range.bottom,right:range.right}, valueIndex: valueCol.index }),
     headers: [labelHeader || "行ラベル", "データの個数", `合計 / ${valueCol.header || "値"}`],
     rows,
   };

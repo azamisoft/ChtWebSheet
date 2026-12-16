@@ -1,3 +1,5 @@
+import {setManualHidden} from "../data/row-visibility.js";
+import {rebindTableControls,checkReportDestination} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $horizontalScrollbar,
@@ -502,7 +504,7 @@ function applyClipboardDimensionsToRange(sheet, clipboard, range) {
     const targetRow = range.top + offset;
     sheet.rows[targetRow - 1] = { ...defaultRowModel(sheet), ...(sheet.rows[targetRow - 1] || {}) };
     sheet.rows[targetRow - 1].height = height;
-    sheet.rows[targetRow - 1].hidden = false;
+    setManualHidden(sheet.rows[targetRow - 1],false);
   });
 }
 
@@ -1402,7 +1404,8 @@ function shiftTablesForRows(sheet, startRow, amount, action) {
     .map((table) => {
       const oldRange = table.range;
       const nextRange = shiftRangeRows(oldRange, startRow, amount, action);
-      if (!nextRange) return null;
+      checkReportDestination(table,nextRange);
+      if (!nextRange) { rebindTableControls(table,null); return null; }
       const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
       if (table.autoFilterState?.range) {
         const nextFilterRange = shiftRangeRows(table.autoFilterState.range, startRow, amount, action);
@@ -1482,7 +1485,8 @@ function shiftTablesForColumns(sheet, startCol, amount, action) {
     .map((table) => {
       const oldRange = table.range;
       const nextRange = shiftRangeColumns(oldRange, startCol, amount, action);
-      if (!nextRange) return null;
+      checkReportDestination(table,nextRange);
+      if (!nextRange) { rebindTableControls(table,null); return null; }
       const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
       if (action === "insert" && oldRange && startCol > oldRange.left && startCol <= oldRange.right) {
         nextTable.columns = insertTableColumnMetadata(table.columns, startCol - oldRange.left, amount);
@@ -1501,6 +1505,7 @@ function shiftTablesForColumns(sheet, startCol, amount, action) {
         };
       }
       ensureTableColumnMetadata(sheet, nextTable);
+      rebindTableControls(table,nextTable);
       if (action === "insert") {
         initializeInsertedTableColumnsForColumnInsert(sheet, nextTable, oldRange, startCol, amount);
       } else if (tableStructureChangeTouchesColumns(oldRange, startCol, amount)) {
@@ -1642,8 +1647,9 @@ function tableStructureChangeTouchesColumns(range, startCol, amount) {
 
 function insertTableColumnMetadata(columns, offset, amount) {
   const next = Array.isArray(columns) ? columns.map((column) => ({ ...column })) : [];
+  const maxId = next.reduce((max,c)=>Math.max(max,Number(c.id)||0), next.length);
   const inserts = Array.from({ length: amount }, (_item, index) => ({
-    id: String(next.length + index + 1),
+    id: String(maxId + index + 1),
     name: `Column${offset + index + 1}`,
   }));
   next.splice(Math.max(0, offset), 0, ...inserts);
@@ -2012,6 +2018,7 @@ function captureCellsForHistoryRanges(sheet, ranges) {
 
 function captureSheetForHistory(sheet) {
   return {
+    pivotIdentity: cloneJsonLikeValue(sheet.pivotIdentity),
     name: sheet.name,
     state: sheet.state || "visible",
     tabColor: sheet.tabColor || "",
@@ -2075,6 +2082,7 @@ function captureSheetForHistory(sheet) {
 function restoreSheetFromHistory(sheet, snapshot) {
   if (!snapshot) return;
   if (snapshot.name != null) sheet.name = snapshot.name;
+  sheet.pivotIdentity = cloneJsonLikeValue(snapshot.pivotIdentity);
   sheet.state = snapshot.state || "visible";
   sheet.tabColor = snapshot.tabColor || "";
   sheet.chartSheet = snapshot.chartSheet === true;
@@ -2281,6 +2289,7 @@ function cloneInkStrokes(strokes) {
 function cloneTables(tables) {
   return (tables || []).map((table) => ({
     ...table,
+    ...(table.tableSlicers ? { tableSlicers: cloneJsonLikeValue(table.tableSlicers) } : {}),
     ...(table.pivotSource ? { pivotSource: cloneJsonLikeValue(table.pivotSource), pivotLayout: cloneJsonLikeValue(table.pivotLayout) } : {}),
     range: table.range ? { ...table.range } : null,
     styleInfo: table.styleInfo ? { ...table.styleInfo } : table.styleInfo,

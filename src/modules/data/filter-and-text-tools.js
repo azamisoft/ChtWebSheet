@@ -1,3 +1,4 @@
+import {setFilterHidden} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   AUTO_FILTER_MONTH_NAME_INDEX,
@@ -1741,11 +1742,11 @@ function applyAdvancedFilterInPlace(sheet, listRange, settings) {
   const sheetBefore = captureSheetForHistory(sheet);
   ensureSheetSize(sheet, listRange.bottom, listRange.right);
   for (let row = listRange.top + 1; row <= listRange.bottom; row += 1) {
-    if (sheet.rows[row - 1]) sheet.rows[row - 1].hidden = false;
+    setFilterHidden(sheet.rows[row - 1], false);
   }
   const visibleRows = new Set(advancedFilterMatchingRows(sheet, listRange, settings).map((item) => item.row));
   for (let row = listRange.top + 1; row <= listRange.bottom; row += 1) {
-    if (!visibleRows.has(row) && sheet.rows[row - 1]) sheet.rows[row - 1].hidden = true;
+    if (!visibleRows.has(row)) setFilterHidden(sheet.rows[row - 1],true);
   }
   sheet.autoFilter = {
     range: { ...listRange },

@@ -49,6 +49,14 @@ Use Copy to source sheet with a starting cell such as G1 to create a separate re
 
 For a structured Excel table, select a table cell and use Insert → Slicer. Choose one or more columns in the panel. The table uses its AutoFilter criteria and the workbook stores a native slicer cache for each chosen column. Reopening matches the cache to the table and column IDs in the workbook. Selecting a cell outside a table or pivot source shows guidance when no report is active.
 
+### Source edits and visibility
+
+For an editable local report, inserting or deleting whole rows or columns updates the source rectangle, axes, measures and slicer fields. Refresh the report after changing its records. When a newly inserted column inside the source has no heading, CWS gives it a unique name such as `Column2` so Excel can refresh the range. Inserting a column before the source moves the range and leaves the new column blank. Operations that would delete a referenced field or split a report are rejected and rolled back. Table slicers follow the column ID when columns move.
+
+Renaming a sheet updates its dependent reports and slicer owners in the same undo entry. CWS rebinds the stored native parts on export. When a set of filters matches no records, the report retains its native fields, controls and source records. Clear a filter to restore the result.
+
+Clearing a filter releases only rows hidden by that filter. The grid combines manual, outline and filter visibility. Excel stores a single effective hidden flag per row. CWS saves overlapping causes in a worksheet extension. When that extension is absent, CWS infers filter-hidden rows from active criteria. For files from other editors a row that was both manually hidden and filtered out can be ambiguous.
+
 HTML retains the report configuration. For layouts that require the Excel table fallback, the workbook contains the visible table and a worksheet extension for CWS. The save warning allows cancellation before download. Other spreadsheet applications may remove that extension. In that case only the visible table is available to CWS. Keep the HTML if further editing in CWS is important.
 
 - `scripts/tests/excel-pivot-interactions.test.mjs` drives the ribbon, field panel, multi-select filters, undo, redo, source refresh and failure cases. It checks unchanged native report XML, repeated Excel saves, duplicate measures, column captions and continued filtering after HTML and XLSX reopen.
@@ -64,7 +72,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks eleven exported fixtures in read-only mode. The linked report set contains five files. The other six cover a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, and a filtered and cleared ordinary table. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks seventeen exported fixtures in read-only mode. These cover shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -79,6 +87,10 @@ Additional desktop tests use the following exported workbooks.
 - In `totals.xlsx`, check that the overall average is 40 across five records and that North and South show 20 and 70. Toggle subtotals and both grand totals.
 - In `connections.xlsx`, verify that Channel controls one report and Year controls two. In `styled.xlsx`, check the custom caption, dark slicer style and position after a filter change.
 - In `table.xlsx`, the two slicers leave only row 5 visible in the body. Clear both and compare with `table-cleared.xlsx`. Save, close and reopen each file before confirming the result.
+
+- In `shifted.xlsx`, confirm both reports use B1:E7 and the filtered North and South values still add up to 80. In `renamed.xlsx` refresh after the source and one report have changed names.
+- In `empty.xlsx`, clear the Channel filter and verify both reports recover their rows. In `table-shifted.xlsx`, confirm Product still filters the correct column after insertion.
+- In `single-control.xlsx`, only the first slicer should remain after undo. In `hidden.xlsx`, reopen in CWS and clear both filters. Rows 4 and 5 should remain hidden.
 
 Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com/ja-jp/excel/functions/phonetic-function), [REGEXEXTRACT](https://support.microsoft.com/en-us/excel/functions/regexextract-function), [GROUPBY](https://support.microsoft.com/en-us/excel/functions/groupby-function) and [PIVOTBY](https://support.microsoft.com/en-us/excel/functions/pivotby-function) documentation.
 

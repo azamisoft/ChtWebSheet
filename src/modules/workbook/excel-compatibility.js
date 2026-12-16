@@ -1,3 +1,4 @@
+import {overlappingHiddenRows,readHiddenRows,writeHiddenRows} from "./excel-row-visibility.js";
 import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-pivot-layout.js";
 import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
 import { writeNewPivots } from "./excel-pivot-writer.js";
@@ -112,6 +113,7 @@ export async function captureExcelParts(buffer, model, theme) {
       // Avoid building a second DOM for potentially millions of cells.
       const root = xml(text.replace(/<((?:[\w.-]+:)?sheetData)\b[^>]*>[\s\S]*?<\/\1\s*>/, ""));
       pivotOwners.push({path, name, root});
+      readHiddenRows(root,sheet);
       sheet.excelPrint = printSource(sheet, root);
       const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
       if (local.length) {
@@ -254,7 +256,9 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   const pivots = await restorePivots(zip, model, types, report, (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {report}));
   const styleIds = new Map();
   for (const [index, sheet] of model.sheets.entries()) {
+    const overlapping = overlappingHiddenRows(sheet);
     if (
+      !overlapping.length &&
       !sheet.tables?.some(t => t.pivotSource) &&
       !sheet.excelSlicerAnchors?.length &&
       !sheet.excelPrint &&
@@ -268,6 +272,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     // Do not reserialize cell data, phonetic runs or ExcelJS's inline XML.
     const data = text.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
     const root = xml(data ? text.replace(data, "<sheetData/>") : text);
+    writeHiddenRows(root,overlapping);
     writePivotLayouts(root, sheet, newPivots, model);
     restorePrint(sheet, root);
     restoreConditions(sheet, root, styles, styleIds);

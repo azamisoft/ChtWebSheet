@@ -1,3 +1,4 @@
+import {setManualHidden} from "../data/row-visibility.js";
 import { imageBoxToPixels } from '../editing/selection-and-cell-text.js';
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2792,7 +2793,7 @@ function init() {
         sheet.columns[targetIndex - 1].hidden = Boolean(hidden);
       } else {
         ensureSheetSize(sheet, targetIndex, sheet.colCount);
-        sheet.rows[targetIndex - 1].hidden = Boolean(hidden);
+        setManualHidden(sheet.rows[targetIndex - 1],hidden);
         if (hidden) sheet.rows[targetIndex - 1].height = 0;
         else sheet.rows[targetIndex - 1].height = sheet.rows[targetIndex - 1].height || sheet.defaultRowHeight || rowHeightToPixels(15);
       }

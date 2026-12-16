@@ -1,3 +1,4 @@
+import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
 import { clearSheetArrays, syncArrayDependents } from "../formula/excel-arrays.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2956,17 +2957,18 @@ function renameSheetAt(sheetIndex, requestedName) {
     setStatus("ワークシート名は変更されていません。");
     return;
   }
-  const sheetBefore = captureSheetForHistory(sheet);
+  const affected = dependentSheetIndexes(state.model,sheet);
+  const sheetsBefore = captureSheetsForHistory(affected);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
-  sheet.name = validation.name;
+  renameDependencies(state.model,sheet,validation.name);
   state.activeSheetIndex = sheetIndex;
   refreshWorkbookAfterSheetMetadataChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
     sheetIndex,
-    sheetBefore,
-    sheetAfter: captureSheetForHistory(sheet),
+    sheetsBefore,
+    sheetsAfter: captureSheetsForHistory(affected),
     selectionBefore,
     selectionAfter,
     selectionBeforeRanges,
@@ -2984,6 +2986,7 @@ function duplicateSheetAt(sheetIndex) {
   const activeSheetBefore = state.activeSheetIndex;
   const copy = cloneSheetModel(source);
   copy.name = uniqueCopiedSheetName(source.name);
+  detachCopiedSheet(copy,source);
   copy.state = "visible";
   state.model.sheets.splice(sheetIndex + 1, 0, copy);
   state.activeSheetIndex = sheetIndex + 1;
@@ -3239,6 +3242,7 @@ function copySheetToPosition(sourceIndex, beforeIndex) {
   const activeSheetBefore = state.activeSheetIndex;
   const copy = cloneSheetModel(source);
   copy.name = uniqueCopiedSheetName(source.name);
+  detachCopiedSheet(copy,source);
   copy.state = "visible";
   const insertAt = Math.max(0, Math.min(Number(beforeIndex) || 0, state.model.sheets.length));
   state.model.sheets.splice(insertAt, 0, copy);
@@ -3269,6 +3273,7 @@ function copySheetsToPosition(sourceIndexes, beforeIndex) {
     const source = state.model.sheets[index];
     const copy = cloneSheetModel(source);
     copy.name = uniqueCopiedSheetNameFromSet(source.name, existingNames);
+    detachCopiedSheet(copy,source);
     existingNames.add(copy.name);
     copy.state = "visible";
     return copy;

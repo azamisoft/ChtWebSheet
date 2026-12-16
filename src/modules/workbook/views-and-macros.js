@@ -1,3 +1,4 @@
+import {setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -3163,7 +3164,7 @@ function applyVbaHidden(target, value, context) {
   } else {
     for (let row = target.range.top; row <= target.range.bottom; row += 1) {
       const rowModel = sheet.rows[row - 1] ||= {};
-      rowModel.hidden = hidden;
+      setManualHidden(rowModel,hidden);
     }
     context.writeCount += Math.max(1, target.range.bottom - target.range.top + 1);
   }

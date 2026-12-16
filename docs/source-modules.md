@@ -28,6 +28,8 @@ This is a source-organization change, not yet a complete elimination of shared a
 - `src/modules/workbook/excel-compatibility.js` coordinates import, export and loss warnings. `excel-pivots.js` retains local pivot and slicer parts. `excel-pivot-writer.js` generates shared caches, grouped items and native PivotTables. `excel-slicer-writer.js` binds pivot and structured table slicer caches to worksheet controls, table column IDs and drawing anchors. The optional Microsoft SDK checks are in `scripts/tests/openxml/`.
 - `src/modules/formula/group-arguments.js` reads the aggregation and optional arguments from the formula tree. `grouping.js` calculates groups, totals, percentages and sort order for formulas and pivot reports.
 - `src/modules/ui/pivot-panel.js` handles drag, click and slicer controls. `src/modules/workbook/pivot-layout.js` maintains field assignments and report matrices. `pivot-update.js` validates linked destinations, copies reports to their source sheet and applies table filters with undo history. `excel-pivot-layout.js` restores editable layouts and separates changed reports from preserved native parts.
+- `src/modules/workbook/pivot-dependencies.js` resolves source sheets and table column identities, remaps references on structural edits, and rebinds the original Excel owners after a rename. Both the editor and agent use the same rename logic.
+- `src/modules/data/row-visibility.js` combines manual, outline and filter visibility. `src/modules/workbook/excel-row-visibility.js` preserves overlapping causes across XLSX saves.
 - [Excel round-trip tests](excel-roundtrip.md) cover saved files, reopened workbooks, actual editor rendering and live formula results. Run `npm run test:excel-roundtrip` after changes.
 
 ## CWS Agent

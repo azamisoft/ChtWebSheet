@@ -1,3 +1,4 @@
+import { resolvePivotSheet } from "./pivot-dependencies.js";
 import {
   add,
   child,
@@ -15,6 +16,7 @@ import { columnName } from "../ui/help-and-utilities.js";
 import {
   bounded,
   intersects,
+  pivotLabels,
   initialLayout,
   itemKey,
   reportMatrix,
@@ -60,7 +62,7 @@ function dictionary(records, field) {
 
 export function nativePivotPlan(model, sheet, table, resolve) {
   const spec = table.pivotSource;
-  const source = model.sheets.find((s) => s.name === spec.sheet);
+  const source = resolvePivotSheet(model, spec);
   const r = spec.range,
     t = table.range;
   if (
@@ -118,7 +120,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     layout,
     fields,
     records,
-    (key) => (key === "blank" ? "(空白)" : key),
+    (key) => pivotLabels[key]?.[0] ?? key,
     (rg, cg) => {
       rowItems = axis(rg, layout.rows);
       colItems = axis(cg, layout.columns);
@@ -142,6 +144,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
       const expected = matrix[i][j],
         actual = at(sheet, t.top + depth + i - 1, t.left + j);
       if ((expected ?? "") === (actual ?? "")) continue;
+      if (!rowItems.length && i === 1 && j === 0 && pivotLabels.empty.includes(actual)) continue;
       if (
         table.pivotNative &&
         !table.pivotLayout &&
@@ -165,7 +168,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   });
   if (captions.some((x) => x.length > 255)) return null;
   return {
-    source: spec.sheet,
+    source: source.name,
     range: ref(r),
     target: ref(t),
     destination: sheet.name,
@@ -289,7 +292,7 @@ function axisXml(axis, ids, tuples, measures) {
           axis + "Fields",
           fields.map((i) => '<field x="' + i + '"/>'),
         )
-      : "") + list(axis + "Items", entries)
+      : "") + (entries.length ? list(axis + "Items", entries) : "")
   );
 }
 

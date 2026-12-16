@@ -1,3 +1,5 @@
+import { ensureTableColumnMetadata } from "./tables-and-validation.js";
+import { resolvePivotSheet, bindPivotSource, tableControl } from "./pivot-dependencies.js";
 import {
   activateAutoFilterTable,
   reapplyVisibleTableAutoFilters,
@@ -34,7 +36,7 @@ import {
 } from "./pivot-layout.js";
 
 export function readPivotSource(spec) {
-  const source = state.model.sheets.find((s) => s.name === spec.sheet);
+  const source = resolvePivotSheet(state.model, spec);
   const r = spec.range;
   if (!source || !bounded(r, source) || r.bottom <= r.top) return null;
   const id = getSheetId(source.name);
@@ -167,7 +169,7 @@ export function copyToSource(target, address, label) {
   const { sheet: name, range, valueIndex } = target.pivotSource;
   const layout = structuredClone(target.pivotLayout || initialLayout(target.pivotSource));
   const table = {
-    pivotSource: { sheet: name, range: { ...range }, valueIndex },
+    pivotSource: bindPivotSource(sheet, { sheet: name, range: { ...range }, valueIndex }),
     name: "Pivot_" + crypto.randomUUID().replaceAll("-", ""),
     id: crypto.randomUUID(),
     range: { top: pos.row, left: pos.col, bottom: pos.row - 1, right: pos.col - 1 },
@@ -197,8 +199,9 @@ export function updateTableSlicer(table, field, selected, label) {
   )
     throw Error(label("invalid"));
   changeSheets([state.activeSheetIndex], label, () => {
+    ensureTableColumnMetadata(sheet, table);
     const controls = (table.tableSlicers ??= []);
-    if (!controls.some((s) => s.field === field)) controls.push({ field });
+    if (!controls.some((s) => s.field === field)) controls.push(tableControl(table, field));
     if (selected !== undefined) {
       const filter = activateAutoFilterTable(sheet, table);
       const col = table.range.left + field;

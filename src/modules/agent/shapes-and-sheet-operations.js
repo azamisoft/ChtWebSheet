@@ -1,3 +1,4 @@
+import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "../workbook/pivot-dependencies.js";
 import { registerDeclaredTable } from "./declared-table-ranges.js";
 import { cwsApplyExistingShapeEdit } from './existing-shape-model.js';
 // Feature module; shared bindings are imported explicitly.
@@ -2299,17 +2300,18 @@ function applyCwsAgentRenameSheetOp(op) {
     };
   }
 
-  const sheetBefore = captureSheetForHistory(sheet);
+  const affected = dependentSheetIndexes(state.model,sheet);
+  const sheetsBefore = captureSheetsForHistory(affected);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
-  sheet.name = op.newName;
+  renameDependencies(state.model,sheet,op.newName);
   state.activeSheetIndex = op.sheetIndex;
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
     sheetIndex: op.sheetIndex,
-    sheetBefore,
-    sheetAfter: captureSheetForHistory(sheet),
+    sheetsBefore,
+    sheetsAfter: captureSheetsForHistory(affected),
     selectionBefore,
     selectionAfter,
     selectionBeforeRanges,
@@ -2340,6 +2342,7 @@ function applyCwsAgentDuplicateSheetOp(op) {
   const insertAt = Math.max(0, Math.min(Number(op.index) || 0, state.model.sheets.length));
   const copy = cloneSheetModel(source);
   copy.name = op.name;
+  detachCopiedSheet(copy,source);
   copy.state = "visible";
   state.model.sheets.splice(insertAt, 0, copy);
   state.activeSheetIndex = insertAt;

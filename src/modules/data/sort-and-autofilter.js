@@ -1,3 +1,4 @@
+import {setFilterHidden,unclassifiedHiddenRows,finishFilterImport} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   AUTO_FILTER_HEADER_SCAN_LIMIT,
@@ -2678,7 +2679,7 @@ function removeAutoFilter(sheet) {
   const range = sheet.autoFilter?.range;
   if (range) {
     for (let row = range.top + 1; row <= range.bottom; row += 1) {
-      if (sheet.rows[row - 1]) sheet.rows[row - 1].hidden = false;
+      setFilterHidden(sheet.rows[row - 1],false);
     }
     syncAutoFilterStateToMatchingTable(sheet, { showFilterButton: false });
     clearSortStateFromMatchingTable(sheet, range);
@@ -2919,11 +2920,13 @@ function reapplyImportedAutoFiltersOnLoad() {
   state.model.sheets.forEach((sheet, sheetIndex) => {
     const hasCriteria = Boolean(sheet?.autoFilter?.range && Object.keys(sheet.autoFilter.criteria || {}).length);
     const hasSortState = Boolean(sheet?.sortState?.range && sheet.sortState?.keys?.length);
+    const unknown = unclassifiedHiddenRows(sheet);
     if (hasCriteria || hasSortState) {
       reapplyAutoFilter({ sheet, sheetIndex, silent: true, includeSort: hasSortState });
       reapplied = true;
     }
     if (reapplyTableAutoFiltersOnLoad(sheet)) reapplied = true;
+    finishFilterImport(unknown);
   });
   if (reapplied) state.hf = buildFormulaEngine(state.model);
 }
@@ -3023,7 +3026,7 @@ function reapplyVisibleTableSorts(sheet, options = {}) {
 function resetRowsForAutoFilterRange(sheet, range) {
   if (!sheet || !range) return;
   for (let row = range.top + 1; row <= range.bottom; row += 1) {
-    if (sheet.rows[row - 1]) sheet.rows[row - 1].hidden = false;
+    setFilterHidden(sheet.rows[row - 1],false);
   }
 }
 
@@ -3038,14 +3041,14 @@ function applyAutoFilterStateToRows(sheet, filter, options = {}) {
     : null;
   if (advancedVisibleRows) {
     for (let row = range.top + 1; row <= range.bottom; row += 1) {
-      if (!advancedVisibleRows.has(row) && sheet.rows[row - 1]) sheet.rows[row - 1].hidden = true;
+      if (!advancedVisibleRows.has(row)) setFilterHidden(sheet.rows[row - 1],true);
     }
   }
   Object.entries(filter.criteria || {}).forEach(([colText, allowedValues]) => {
     const col = Number(colText);
     const criterion = normalizeAutoFilterCriterion(allowedValues);
     for (let row = range.top + 1; row <= range.bottom; row += 1) {
-      if (!autoFilterCellMatchesCriterion(sheet, row, col, criterion) && sheet.rows[row - 1]) sheet.rows[row - 1].hidden = true;
+      if (!autoFilterCellMatchesCriterion(sheet, row, col, criterion)) setFilterHidden(sheet.rows[row - 1],true);
     }
   });
   return true;

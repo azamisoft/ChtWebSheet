@@ -1,4 +1,8 @@
 import { groupedMatrix } from "../formula/grouping.js";
+export const pivotLabels = {
+  empty: ["該当なし", "No matches", "无匹配数据"],
+  blank: ["(空白)", "(blank)", "(空白)"],
+};
 export const summaries = ["SUM", "COUNT", "COUNTA", "AVERAGE", "MIN", "MAX", "PRODUCT", "MEDIAN"];
 export const zones = ["rows", "columns", "values", "slicers"];
 export const itemKey = (value) => JSON.stringify(typeof value === "string" ? value.toLowerCase() : value);
@@ -117,11 +121,14 @@ export function reportMatrix(layout, headers, records, label, onGroups) {
   const selected = records.filter((row) => filters.every(([i, set]) => set.has(itemKey(row[i]))));
   const labels = rows.map((i) => headers[i]);
   const valueNames = values.map((v) => label(v.op) + " / " + headers[v.field]);
-  if (!selected.length)
+  if (!selected.length) {
+    // Empty intersections still have a valid report, source and cache.
+    onGroups?.([], columns.length ? [] : [{ items: [] }]);
     return [
       uniqueNames([...labels, ...valueNames]),
       [label("empty"), ...Array(labels.length + values.length - 1).fill("")],
     ];
+  }
   const keys = (fields) => selected.map((row) => fields.map((i) => row[i] ?? label("blank")));
   const totals = (grand) => ({
     grand,

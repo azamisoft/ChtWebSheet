@@ -1,3 +1,4 @@
+import {manualHidden,setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $ribbonPanels,
@@ -1809,8 +1810,8 @@ function applyHeaderHiddenToSheet(sheet, kind, ranges, hidden) {
     } else {
       for (let index = range.top; index <= range.bottom; index += 1) {
         const targetRow = sheet.rows[index - 1];
-        if (targetRow && targetRow.hidden !== hidden) {
-          targetRow.hidden = hidden;
+        if (targetRow && manualHidden(targetRow) !== hidden) {
+          setManualHidden(targetRow,hidden);
           targetRow.height = hidden ? 0 : targetRow.height || sheet.defaultRowHeight || rowHeightToPixels(15);
           changed += 1;
         }
@@ -2043,7 +2044,7 @@ function applyHeaderSizeToSheet(sheet, kind, ranges, size) {
         const targetRow = sheet.rows[index - 1];
         if (targetRow && targetRow.height !== size) {
           targetRow.height = size;
-          targetRow.hidden = false;
+          setManualHidden(targetRow,false);
           changed += 1;
         }
       }

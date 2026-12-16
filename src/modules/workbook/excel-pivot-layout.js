@@ -1,3 +1,4 @@
+import { bindPivotSource, rebindNativeOwners } from "./pivot-dependencies.js";
 import { add, child, children, xml, relativePart, descendants, relId, serialize } from "./excel-xml.js";
 import { bounded, intersects, reportStamp, itemKey, validLayout, initialLayout } from "./pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
@@ -51,7 +52,7 @@ export function readPivotLayouts(root, sheet, model) {
         reportStamp(sheet, range) !== pivotStamp
       )
         throw Error("Stale pivot layout");
-      Object.assign(table, { pivotSource, pivotLayout, pivotStamp });
+      Object.assign(table, { pivotSource: bindPivotSource(source, pivotSource), pivotLayout, pivotStamp });
     }
   } catch {
     model.excelWarnings.push("pivot");
@@ -246,13 +247,15 @@ export function adoptLocalPivots(model) {
         }
         if (controls.length) slicerViews[field] = controls;
       }
-      const pivotSource = {
+      const sourceSheet = model.sheets.find((s) => s.name === src.getAttribute("sheet"));
+      if (!sourceSheet) break;
+      const pivotSource = bindPivotSource(sourceSheet, {
         slicerViews,
         sheet: src.getAttribute("sheet"),
         range: from,
         layout,
         valueIndex: layout.values[0].field,
-      };
+      });
       const table = {
         pivotSource,
         range,
@@ -307,7 +310,7 @@ function withoutReferences(text, removed) {
 // Replace the complete linked graph once. The stored snapshot is immutable,
 // so cancelling an export or undoing an edit restores the original graph.
 export function retainedPivots(model) {
-  const saved = model.excelPivots;
+  const saved = rebindNativeOwners(model, model.excelPivots);
   if (!saved) return saved;
   const groups = changedGroups(model);
   const replaced = new Set(groups.flatMap((g) => g.paths));

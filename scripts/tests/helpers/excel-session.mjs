@@ -28,7 +28,7 @@ export async function session(t) {
     new URL(r.request().url()).origin === origin && r.request().method() === "GET" ? r.continue() : r.abort(),
   );
   await p.goto(origin);
-  async function open(name, buffer) {
+  async function open(name, buffer, sheetName = "Sales") {
     // Save As can already have set the target title. Require the previous
     // grid to be replaced before interacting with a reopened file.
     const previous = await p.locator(".sheet-cell[data-address]").first().elementHandles();
@@ -40,11 +40,11 @@ export async function session(t) {
       buffer,
     });
     await p.waitForFunction(
-      ([n, old]) =>
+      ([n, old, active]) =>
         !old?.isConnected &&
         document.title === n &&
-        document.querySelector(".sheet-tab.is-active")?.textContent === "Sales",
-      [name, previous[0] || null],
+        document.querySelector(".sheet-tab.is-active")?.textContent === active,
+      [name, previous[0] || null, sheetName],
     );
   }
   async function edit(addr, text) {

@@ -1,3 +1,4 @@
+import {setOutlineHidden} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   DATA_ANALYSIS_HELP,
@@ -296,8 +297,7 @@ function clearSubtotalOutlineMetadata(sheet, range) {
     delete rowModel.subtotalDetail;
     rowModel.outlineLevel = 0;
     if (rowModel.outlineHidden) {
-      rowModel.outlineHidden = false;
-      rowModel.hidden = false;
+      setOutlineHidden(rowModel,false);
     }
     changed += 1;
   }
