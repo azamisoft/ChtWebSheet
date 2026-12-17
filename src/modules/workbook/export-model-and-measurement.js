@@ -1,4 +1,4 @@
-import { storedFormula } from "./cell-content.js";
+import { storedFormula, storedScalar } from "./cell-content.js";
 import { columnNumber } from "../ui/help-and-utilities.js";
 import { shiftFormulaReferences } from "../editing/autofill.js";
 import { rebuildNative } from "./excel-pivot-layout.js";
@@ -2017,7 +2017,7 @@ function excelTableCellValue(sheet, row, col, options = {}) {
   if (!cell) return null;
   const formula = storedFormula(cell);
   if (formula) return { formula: excelFunctionNames(formula.replace(/^=/, ""), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
-  if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
+  if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
   return cell.display || "";
 }
@@ -2138,7 +2138,7 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   }
   const richText = excelExportRichTextValue(cell);
   if (richText) return richText;
-  if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
+  if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
   const display = getDisplayForCell(sheet, sheetId, cell.row, cell.col);
   return display === "" ? null : display;

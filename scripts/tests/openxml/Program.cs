@@ -23,6 +23,7 @@ names = [.. names,"compact","dependent","rank","running","changePct","yoy","hier
 names = [.. names, "design-connector", "design-paragraphs", "design-hierarchy", "design-advanced", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
+names = [.. names, "calculation-untouched", "calculation-edited"];
 var integrity = new[] {
     "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
     "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
@@ -57,7 +58,21 @@ foreach (var path in paths)
         var node = XDocument.Load(stream).Descendants().SingleOrDefault(x => x.Name.LocalName == tag);
         return node != null && attributes.All(a => (string?)node.Attribute(a.Key) == a.Value);
     }
+    bool CalculationCaches(string total) {
+        using var stream = sheets.Single().GetStream(FileMode.Open, FileAccess.Read);
+        var cells = XDocument.Load(stream).Descendants().Where(x => x.Name.LocalName == "c")
+            .ToDictionary(c => c.Attribute("r")!.Value);
+        bool Cached(string address, string type, string expected) =>
+            cells.TryGetValue(address, out var cell) && ((string?)cell.Attribute("t") ?? "n") == type &&
+            cell.Elements().SingleOrDefault(x => x.Name.LocalName == "v")?.Value == expected;
+        return Nodes(sheets.Single(),"f") == 28 && Cached("C1","n",total) && Cached("D1","n",total) &&
+            Cached("C5","e","#DIV/0!") && Cached("C6","str","") && Cached("D6","b","0") &&
+            Cached("D7","n","90") && Cached("E8","n","1") && Cached("D9","str","$1,234.57") &&
+            Cached("D10","n","-1.01");
+    }
     var linked = fixture switch {
+      "calculation-untouched" => CalculationCaches("3"),
+      "calculation-edited" => CalculationCaches("5"),
       "integrity-metadata" => HasAttributes(book,"workbookPr",("saveExternalLinkValues","0"),("autoCompressPictures","0")) &&
         HasAttributes(sheets.Single(),"sheetPr",("published","0"),("enableFormatConditionsCalculation","0"),("transitionEvaluation","1")),
       "integrity-shift-insert" or "integrity-shift-insertRow" =>

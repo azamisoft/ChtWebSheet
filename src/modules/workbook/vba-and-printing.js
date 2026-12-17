@@ -1,3 +1,4 @@
+import { roundDecimal } from "../formula/display-precision.js";
 import { assertWritable } from "./write-policy.js";
 import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
 import { fitCell } from "../rendering/office-text.js";
@@ -572,9 +573,9 @@ function evaluateVbaWorksheetFunctionExpression(text, context) {
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
-  if (name === "ROUND") return vbaRoundNumber(values[0], values[1], "nearest");
-  if (name === "ROUNDUP") return vbaRoundNumber(values[0], values[1], "up");
-  if (name === "ROUNDDOWN") return vbaRoundNumber(values[0], values[1], "down");
+  if (["ROUND", "ROUNDUP", "ROUNDDOWN"].includes(name)) {
+    return roundDecimal(Number(values[0]) || 0, Number(values[1]) || 0, name);
+  }
   if (name === "ABS") return Math.abs(Number(values[0]) || 0);
   if (name === "INT") return Math.floor(Number(values[0]) || 0);
   if (name === "LEN") return String(values[0] ?? "").length;
@@ -730,13 +731,13 @@ function vbaCriteriaMatches(value, criteria) {
   const match = criteriaText.match(/^(<=|>=|<>|=|<|>)([\s\S]*)$/);
   if (match) {
     const target = match[2].trim();
-    if ((match[1] === "=" || match[1] === "<>") && /[*?]/.test(target)) {
-      const matched = webSheetFormulaWildcardRegex(target.replace(/~([*?])/gu, "$1")).test(String(value ?? ""));
+    if ((match[1] === "=" || match[1] === "<>") && /[*?]|~~/.test(target)) {
+      const matched = webSheetFormulaWildcardRegex(target).test(String(value ?? ""));
       return match[1] === "<>" ? !matched : matched;
     }
     return compareVbaExpressionValues(value, target, match[1]);
   }
-  if (/[*?]/.test(criteriaText)) return webSheetFormulaWildcardRegex(criteriaText.replace(/~([*?])/gu, "$1")).test(String(value ?? ""));
+  if (/[*?]|~~/.test(criteriaText)) return webSheetFormulaWildcardRegex(criteriaText).test(String(value ?? ""));
   return compareVbaExpressionValues(value, criteria, "=");
 }
 

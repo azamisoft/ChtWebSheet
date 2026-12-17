@@ -743,10 +743,15 @@ WebSheetFormulaPlugin.implementedFunctions = {
     webSheetFormulaApplyLambda, webSheetFormulaLambdaSpec,
     string: WEBSHEET_FORMULA_STRING, integer: WEBSHEET_FORMULA_INTEGER, any: WEBSHEET_FORMULA_ANY,
     number: WEBSHEET_FORMULA_NUMBER, bool: WEBSHEET_FORMULA_BOOLEAN, rangeType: WEBSHEET_FORMULA_RANGE,
+    numericError: () => webSheetFormulaError(ErrorType.NUM),
     valueError: () => webSheetFormulaError(ErrorType.VALUE), referenceError: () => webSheetFormulaError(ErrorType.REF),
     notFound: () => webSheetFormulaError(ErrorType.NA), model: () => state.model,
     range: data => SimpleRangeValue.onlyValues(data), spillError: () => webSheetFormulaError(ErrorType.SPILL),
   }),
+  TEXT: {
+    method: "text",
+    parameters: [WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_STRING],
+  },
   CWSDISPLAYPRECISION: {
     method: "displayPrecision",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_STRING],

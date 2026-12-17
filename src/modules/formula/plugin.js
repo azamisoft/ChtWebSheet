@@ -47,7 +47,7 @@ import {
   webSheetFormulaAstStaticMatrix,
   webSheetFormulaAstStringLiteral,
   webSheetFormulaAverageDeviation,
-  webSheetFormulaAverageIf,
+  webSheetFormulaConditionalAggregate,
   webSheetFormulaBase,
   webSheetFormulaBesselI,
   webSheetFormulaBesselJ,
@@ -137,7 +137,7 @@ import {
   webSheetFormulaInverseStandardNormal,
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
-  webSheetFormulaIsEmptyValue,
+  webSheetFormulaIsBlankCell,
   webSheetFormulaIsoWeeknumValue,
   webSheetFormulaIspmt,
   webSheetFormulaKurt,
@@ -213,7 +213,6 @@ import {
   webSheetFormulaStudentTDistTwoTail,
   webSheetFormulaStudentTInv,
   webSheetFormulaStudentTPdf,
-  webSheetFormulaSumIf,
   webSheetFormulaSumPairwiseSquares,
   webSheetFormulaSumProduct,
   webSheetFormulaSyd,
@@ -252,6 +251,7 @@ import {
   chooseColsFormulaMatrix,
   chooseRowsFormulaMatrix,
   dropFormulaMatrix,
+  formatFormulaNumber,
   excelDatedif,
   expandFormulaMatrix,
   filterFormulaMatrix,
@@ -266,10 +266,36 @@ import {
   wrapColsFormulaMatrix,
   wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
+// Keep HyperFormula's indexed search and approximate-match ordering for
+// non-patterns. Its MATCH implementation skips wildcard matching entirely.
+export function registerExcelMatch(engine) {
+  const Lookup = engine.getFunctionPlugin("MATCH");
+  class ExcelMatch extends Lookup {
+    // Registration requires an own method. Reuse native argument coercion.
+    match(ast, context) {
+      return super.match(ast, context);
+    }
+
+    doMatch(key, range, type) {
+      if (type !== 0 || typeof key !== "string" || !/[*?]|~~/.test(key)) {
+        return super.doMatch(key, range, type);
+      }
+      if (range.width() > 1 && range.height() > 1) return webSheetFormulaError(ErrorType.NA);
+      const match = webSheetFormulaLookupMatchIndex(key, range, 2, 1);
+      return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
+    }
+  }
+  engine.registerFunction("MATCH", ExcelMatch);
+}
+
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
   displayPrecision(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("CWSDISPLAYPRECISION"), roundDisplayed);
+  }
+
+  text(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("TEXT"), formatFormulaNumber);
   }
 
   textjoin(ast, state) {
@@ -476,32 +502,30 @@ function createWebSheetFormulaPluginClass() {
     });
   }
 
+  conditionalAggregate(ast, state, name, average, multiple) {
+    return this.runFunction(ast.args, state, this.metadata(name), (range, ...args) => {
+      if (multiple) return webSheetFormulaConditionalAggregate(range, args, average);
+      const [criteria, target] = args;
+      return webSheetFormulaConditionalAggregate(
+        target === WEBSHEET_FORMULA_NA_SENTINEL ? range : target, [range, criteria], average,
+      );
+    });
+  }
+
   sumif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMIF"), (range, criteria, sumRange) =>
-      webSheetFormulaSumIf(range, criteria, sumRange === WEBSHEET_FORMULA_NA_SENTINEL ? range : sumRange),
-    );
+    return this.conditionalAggregate(ast, state, "SUMIF", false, false);
   }
 
   sumifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMIFS"), (sumRange, ...criteriaArgs) => {
-      const values = webSheetFormulaConditionalValues(sumRange, criteriaArgs);
-      return values instanceof CellError ? values : values.reduce((sum, value) => sum + value, 0);
-    });
+    return this.conditionalAggregate(ast, state, "SUMIFS", false, true);
   }
 
   averageif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEIF"), (range, criteria, averageRange) =>
-      webSheetFormulaAverageIf(range, criteria, averageRange === WEBSHEET_FORMULA_NA_SENTINEL ? range : averageRange),
-    );
+    return this.conditionalAggregate(ast, state, "AVERAGEIF", true, false);
   }
 
   averageifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEIFS"), (averageRange, ...criteriaArgs) => {
-      const matched = webSheetFormulaConditionalValues(averageRange, criteriaArgs);
-      if (matched instanceof CellError) return matched;
-      if (!matched.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-      return matched.reduce((sum, value) => sum + value, 0) / matched.length;
-    });
+    return this.conditionalAggregate(ast, state, "AVERAGEIFS", true, true);
   }
 
   averagea(ast, state) {
@@ -526,20 +550,30 @@ function createWebSheetFormulaPluginClass() {
     });
   }
 
+  numericStatistic(ast, state, name, compute, sample) {
+    return this.runFunction(ast.args, state, this.metadata(name), (...args) => {
+      // A1 is delivered as a scalar by the engine. It has the coercion
+      // rules of A1:A1, unlike a literal text or logical argument.
+      const inputs = args.map((value, i) => ast.args[i]?.type === "CELL_REFERENCE"
+        ? SimpleRangeValue.onlyValues([[value]]) : value);
+      return compute(inputs, sample);
+    });
+  }
+
   stdevS(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV.S"), (...args) => webSheetFormulaStdevFromArgs(args, true));
+    return this.numericStatistic(ast, state, "STDEV.S", webSheetFormulaStdevFromArgs, true);
   }
 
   stdevP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV.P"), (...args) => webSheetFormulaStdevFromArgs(args, false));
+    return this.numericStatistic(ast, state, "STDEV.P", webSheetFormulaStdevFromArgs, false);
   }
 
   stdev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV"), (...args) => webSheetFormulaStdevFromArgs(args, true));
+    return this.numericStatistic(ast, state, "STDEV", webSheetFormulaStdevFromArgs, true);
   }
 
   stdevp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVP"), (...args) => webSheetFormulaStdevFromArgs(args, false));
+    return this.numericStatistic(ast, state, "STDEVP", webSheetFormulaStdevFromArgs, false);
   }
 
   stdeva(ast, state) {
@@ -551,19 +585,19 @@ function createWebSheetFormulaPluginClass() {
   }
 
   varS(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR.S"), (...args) => webSheetFormulaVarianceFromArgs(args, true));
+    return this.numericStatistic(ast, state, "VAR.S", webSheetFormulaVarianceFromArgs, true);
   }
 
   varP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR.P"), (...args) => webSheetFormulaVarianceFromArgs(args, false));
+    return this.numericStatistic(ast, state, "VAR.P", webSheetFormulaVarianceFromArgs, false);
   }
 
   varLegacy(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR"), (...args) => webSheetFormulaVarianceFromArgs(args, true));
+    return this.numericStatistic(ast, state, "VAR", webSheetFormulaVarianceFromArgs, true);
   }
 
   varp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARP"), (...args) => webSheetFormulaVarianceFromArgs(args, false));
+    return this.numericStatistic(ast, state, "VARP", webSheetFormulaVarianceFromArgs, false);
   }
 
   vara(ast, state) {
@@ -1622,7 +1656,7 @@ function createWebSheetFormulaPluginClass() {
 
   isblank(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("ISBLANK"), (value) =>
-      webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(webSheetFormulaScalar(value))),
+      webSheetFormulaIsBlankCell(webSheetFormulaRawValue(webSheetFormulaScalar(value))),
     );
   }
 

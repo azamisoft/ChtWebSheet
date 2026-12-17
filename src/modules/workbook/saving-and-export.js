@@ -1,3 +1,4 @@
+import { roundDisplayed } from "../formula/display-precision.js";
 import {binaryWorkbook,originalBinary,editedBinary} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
@@ -40,8 +41,6 @@ import {
   autoFilterDateSerial,
 } from "../data/filter-and-text-tools.js";
 import {
-  applySummaryFunction,
-  decodeWorkbookRangeOrName,
 } from "../data/validation-and-consolidation.js";
 import {
   closeDataDialog,
@@ -72,8 +71,6 @@ import {
   formulaMatrixDimensions,
   formulaMatrixValue,
   formulaRangeValueMatrix,
-  formulaScalarValueForCell,
-  getDisplayForCell,
   invalidateSheetUsedRangeCache,
   normalizeFormulaMatrix,
   rangeToLabel,
@@ -101,7 +98,6 @@ import {
   cachedCoordinateToPixels,
   cellShowsValidationDropdown,
   crispCanvasLine,
-  forEachCellInRange,
   rangeIntersects,
   roundCssPx,
 } from "../rendering/grid-and-canvas.js";
@@ -846,12 +842,8 @@ function shouldHideZeroValueForSheet(sheet, cell, value = undefined) {
 
 
 function excelCompatibleFormulaValue(sheet, cell) {
-  // In displayed-precision mode the dependency graph holds rounded
-  // precedents, while the source model still holds their original values.
-  const summary = state.model?.calcProperties?.fullPrecision === false
-    ? { supported: false }
-    : evaluateExcelSummaryReferenceFormula(sheet, cell?.formula);
-  if (summary.supported) return summary;
+  // Aggregates belong to the typed dependency graph. Re-reading cell
+  // display strings here changes both type coercion and error propagation.
   const textPart = evaluateExcelTextPartFormula(sheet, cell?.formula);
   if (textPart.supported) return textPart;
   const datedif = evaluateExcelDatedifFormula(sheet, cell?.formula);
@@ -876,129 +868,6 @@ function evaluateExcelTextPartFormula(sheet, formula) {
     match[1].toUpperCase() === "TEXTAFTER",
   );
   return { supported: true, value };
-}
-
-
-
-function evaluateExcelSummaryReferenceFormula(sheet, formula) {
-  const match = String(formula || "").trim().match(/^=\s*(SUM|AVERAGE|MAX|MIN|PRODUCT|COUNT|COUNTA|STDEV(?:\.S|\.P)?|VAR(?:\.S|\.P)?)\s*\((.*)\)\s*$/i);
-  if (!match) return { supported: false, value: null };
-  const method = dataSummaryMethodForFormulaName(match[1]);
-  if (!method) return { supported: false, value: null };
-  const values = [];
-  const invalid = [];
-  splitFormulaArgumentList(match[2]).forEach((token) => {
-    const range = decodeWorkbookRangeOrName(token, sheet);
-    if (!range) {
-      invalid.push(token);
-      return;
-    }
-    const sourceSheet = state.model?.sheets?.[range.sheetIndex ?? state.activeSheetIndex];
-    if (!sourceSheet) {
-      invalid.push(token);
-      return;
-    }
-    const sourceSheetId = getSheetId(sourceSheet.name);
-    forEachCellInRange(range, (row, col) => {
-      const cell = sourceSheet.cells[cellKey(row, col)];
-      values.push(
-        cell?.formula
-          ? formulaScalarValueForCell(sourceSheet, sourceSheetId, row, col)
-          : cell?.raw ?? cell?.cached ?? getDisplayForCell(sourceSheet, sourceSheetId, row, col),
-      );
-    });
-  });
-  if (invalid.length) return { supported: false, value: null };
-  return { supported: true, value: applySummaryFunction(values, method) };
-}
-
-
-
-function dataSummaryMethodForFormulaName(name) {
-  switch (String(name || "").toUpperCase()) {
-    case "AVERAGE":
-      return "average";
-    case "MAX":
-      return "max";
-    case "MIN":
-      return "min";
-    case "PRODUCT":
-      return "product";
-    case "COUNT":
-      return "countNums";
-    case "COUNTA":
-      return "count";
-    case "STDEV":
-    case "STDEV.S":
-      return "stdDev";
-    case "STDEV.P":
-      return "stdDevP";
-    case "VAR":
-    case "VAR.S":
-      return "var";
-    case "VAR.P":
-      return "varP";
-    case "SUM":
-      return "sum";
-    default:
-      return "";
-  }
-}
-
-
-
-function splitFormulaArgumentList(text) {
-  const tokens = [];
-  let current = "";
-  let depth = 0;
-  let inString = false;
-  let inQuotedSheet = false;
-  const source = String(text || "");
-  const push = () => {
-    const token = current.trim();
-    if (token) tokens.push(token);
-    current = "";
-  };
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index];
-    if (char === "\"" && !inQuotedSheet) {
-      if (inString && source[index + 1] === "\"") {
-        current += "\"\"";
-        index += 1;
-        continue;
-      }
-      inString = !inString;
-      current += char;
-      continue;
-    }
-    if (char === "'" && !inString) {
-      if (inQuotedSheet && source[index + 1] === "'") {
-        current += "''";
-        index += 1;
-        continue;
-      }
-      inQuotedSheet = !inQuotedSheet;
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && "([{".includes(char)) {
-      depth += 1;
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && ")]}".includes(char)) {
-      depth = Math.max(0, depth - 1);
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && depth === 0 && (char === "," || char === ";")) {
-      push();
-      continue;
-    }
-    current += char;
-  }
-  push();
-  return tokens;
 }
 
 
@@ -1730,6 +1599,13 @@ function borderLineHtml(line, className = "sheet-border-line", offsetLeft = 0, o
 
 
 
+function formatFormulaNumber(value, numFmt) {
+  if (!numFmt) return "";
+  if (/^(general|@)$/i.test(numFmt)) return XLSX.SSF.format(numFmt, value);
+  const macDate = workbookUses1904DateSystem() && isDateFormat(numFmt) && !isElapsedTimeFormat(numFmt);
+  return displayValue(macDate ? value + 1462 : value, numFmt);
+}
+
 function displayValue(value, numFmt = "") {
   if (value == null || numFmt === ";;;") return "";
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
@@ -1751,7 +1627,10 @@ function displayValue(value, numFmt = "") {
     // negative/zero sections). Keep the local calendar and elapsed-time code.
     if (numFmt && !/^(?:general|@)$/i.test(numFmt)) {
       try {
-        return XLSX.SSF.format(numFmt, value);
+        // SSF rounds binary fractions inconsistently at decimal ties.
+        // Keep the original sign and conditional section selection intact.
+        const rounded = /\[[<>=]/.test(numFmt) ? value : roundDisplayed(value, numFmt);
+        return XLSX.SSF.format(numFmt, rounded === 0 ? value : rounded);
       } catch {
         // Some locale-specific formats aren't understood by SSF.
       }
@@ -3597,7 +3476,6 @@ export {
   currentSaveFallbackTargetForFile,
   currentSaveTargetForFile,
   currentWorkbookSaveType,
-  dataSummaryMethodForFormulaName,
   dateFormatTokenIsMinute,
   datePartsForDatedif,
   datePartsToUtcDay,
@@ -3606,11 +3484,11 @@ export {
   defaultSaveAsFileType,
   defaultSaveTypeForLoadedFile,
   displayValue,
+  formatFormulaNumber,
   downloadBlob,
   dropFormulaMatrix,
   escapeExcelHeaderFooterText,
   evaluateExcelDatedifFormula,
-  evaluateExcelSummaryReferenceFormula,
   evaluateExcelTextPartFormula,
   excelCompatibleFormulaValue,
   excelDatedif,
@@ -3725,7 +3603,6 @@ export {
   shouldUseSourceSaveTypeForCurrentDocument,
   sortByFormulaMatrix,
   sortFormulaMatrix,
-  splitFormulaArgumentList,
   splitFormulaComparisonExpression,
   standaloneCellIsStyleOnly,
   standaloneImageAssetCanUseGzip,

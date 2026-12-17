@@ -1,3 +1,4 @@
+import { registerExcelMatch } from "../formula/plugin.js";
 import { declaredTableRanges, withDeclaredTableRanges } from "./declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -169,6 +170,7 @@ function registerWebSheetFormulaPlugin() {
   if (typeof HyperFormula.getFunctionPlugin === "function" && HyperFormula.getFunctionPlugin("TEXTJOIN")) return;
   try {
     HyperFormula.registerFunctionPlugin(WebSheetFormulaPlugin, WEBSHEET_FORMULA_TRANSLATIONS);
+    registerExcelMatch(HyperFormula);
   } catch (error) {
     console.warn("WebSheet formula plugin registration skipped:", error);
   }

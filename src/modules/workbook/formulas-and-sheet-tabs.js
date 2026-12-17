@@ -1,5 +1,5 @@
 import { precisionInput } from "../formula/display-precision.js";
-import { storedFormula, engineLiteral } from "./cell-content.js";
+import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
 import { iterateFormulas } from "../formula/iterations.js";
@@ -736,7 +736,7 @@ function formulaCellRawValue(cell) {
   if (!cell) return null;
   const formula = storedFormula(cell);
   if (formula) return formula;
-  if (cell.raw != null) return engineLiteral(formulaEngineValueForCell(cell, cell.raw));
+  if (cell.raw != null) return engineLiteral(formulaEngineValueForCell(cell, storedScalar(cell)));
   return null;
 }
 
@@ -960,7 +960,7 @@ function definedNameExpressionForFormulaEngine(refersTo, definedNameAliases = nu
 
 
 function formulaEngineDefinedNameAliases(model) {
-  const aliases = { byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
+  const aliases = { references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
   const usedGeneratedAliases = new Set();
   (model?.definedNames || []).forEach((definition, index) => {
     if (!definition?.name || definition.hidden) return;
@@ -969,6 +969,11 @@ function formulaEngineDefinedNameAliases(model) {
       : hyperFormulaSafeDefinedName(definition.name, index, usedGeneratedAliases);
     usedGeneratedAliases.add(engineName.toLowerCase());
     aliases.byKey.set(definedNameEngineKey(definition), engineName);
+    if (definition.refersTo) {
+      const source = "=" + String(definition.refersTo).replace(/^=/, "");
+      const reference = qualifySheetLocalDefinedNameExpression(source, model, definition.sheetIndex);
+      aliases.references.set(engineName.toUpperCase(), reference.replace(/^=/, ""));
+    }
     if (definition.scope === "sheet") {
       const sheetIndex = Number(definition.sheetIndex);
       if (!aliases.bySheetName.has(sheetIndex)) aliases.bySheetName.set(sheetIndex, new Map());
@@ -1608,8 +1613,8 @@ function structuredReferenceA1(sheet, range) {
 
 
 
-function rewriteStaticCellInfoFormulaReferencesForFormulaEngine(formula, context = {}) {
-  if (typeof formula !== "string" || !formula.startsWith("=") || !/cell\s*\(/i.test(formula)) return formula;
+function rewriteStaticFormulaReferences(formula, context = {}) {
+  if (!/(?:CELL|SUMIF|AVERAGEIF)\s*\(/i.test(formula)) return formula;
   let output = "";
   let index = 0;
   while (index < formula.length) {
@@ -1626,12 +1631,15 @@ function rewriteStaticCellInfoFormulaReferencesForFormulaEngine(formula, context
       index = end;
       continue;
     }
-    const match = formula.slice(index).match(/^(?:_xlfn\.)?cell\s*\(/i);
+    const match = formula.slice(index).match(/^(?:_xlfn\.)?(CELL|SUMIF|AVERAGEIF)\s*\(/i);
     if (match && !isDefinedNameTokenChar(formula[index - 1])) {
       const openIndex = index + match[0].lastIndexOf("(");
       const closeIndex = formulaEngineFindClosingParen(formula, openIndex);
       if (closeIndex > openIndex) {
-        const replacement = formulaEngineStaticCellInfoReplacement(formula.slice(openIndex + 1, closeIndex), context);
+        const args = formula.slice(openIndex + 1, closeIndex);
+        const replacement = match[1].toUpperCase() === "CELL"
+          ? formulaEngineStaticCellInfoReplacement(args, context)
+          : conditionalRangeCall(match[1], args, context);
         if (replacement != null) {
           output += replacement;
           index = closeIndex + 1;
@@ -1669,6 +1677,47 @@ function formulaEngineFindClosingParen(formula, openIndex) {
 }
 
 
+
+// SUMIF and AVERAGEIF size the result area from the criteria area, even
+// if the user supplied a single anchor or an oversized range. Resolve it
+// before building the graph so edits to the implicit cells invalidate the
+// formula. Never rewrite the user's expression or expand plural *IFS.
+function conditionalRangeCall(name, argsSource, context) {
+  const args = splitFormulaArguments(argsSource);
+  if (args.length !== 3 || !args[2]) return null;
+  const resolve = (arg) => {
+    const def = context.names?.get(arg.toUpperCase());
+    const text = formulaEngineStripOuterParentheses(def || arg);
+    const prefix = text.slice(0, formulaEngineLastSheetBangIndex(text) + 1);
+    const address = text.slice(prefix.length).trim();
+    const columns = address.match(/^\$?([a-z]{1,3}):\$?([a-z]{1,3})$/i);
+    const rows = address.match(/^\$?(\d+):\$?(\d+)$/);
+    const range = columns
+      ? decodeRange(columns[1] + "1:" + columns[2] + EXCEL_MAX_ROWS)
+      : rows
+        ? decodeRange("A" + rows[1] + ":" + columnName(EXCEL_MAX_COLS) + rows[2])
+        : formulaEngineStaticA1ReferenceRange(text, context);
+    return range && { ...range, prefix };
+  };
+  const criteria = resolve(args[0]);
+  const target = resolve(args[2]);
+  if (!criteria || !target) return null;
+  const bottom = target.top + criteria.bottom - criteria.top;
+  const right = target.left + criteria.right - criteria.left;
+  if (bottom === target.bottom && right === target.right) return null;
+  if (bottom > EXCEL_MAX_ROWS || right > EXCEL_MAX_COLS) return "#REF!";
+  const first = columnName(target.left) + target.top;
+  const last = columnName(right) + bottom;
+  // Keep entire axes symbolic so the graph can limit reads to the used area.
+  const address = target.top === 1 && bottom === EXCEL_MAX_ROWS
+    ? columnName(target.left) + ":" + columnName(right)
+    : target.left === 1 && right === EXCEL_MAX_COLS
+      ? target.top + ":" + bottom
+      : first + ":" + last;
+  const area = target.prefix + address;
+  const condition = rewriteStaticFormulaReferences(args[1], context);
+  return name + "(" + args[0] + "," + condition + "," + area + ")";
+}
 
 function formulaEngineStaticCellInfoReplacement(argsSource, context = {}) {
   const args = splitFormulaArguments(argsSource);
@@ -1786,8 +1835,9 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   const sheetIndex = options.sheetIndex ?? state.activeSheetIndex;
   const normalized = compileFunctions(expandReferences(excelFunctionNames(formula),model),model,sheetIndex);
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
-  const definedNames = translateDefinedNamesForFormulaEngine(structured, options.definedNameAliases || formulaEngineDefinedNameAliases(model), sheetIndex);
-  return rewriteStaticCellInfoFormulaReferencesForFormulaEngine(definedNames, { row: options.row, col: options.col, model });
+  const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
+  const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
+  return rewriteStaticFormulaReferences(definedNames, { row: options.row, col: options.col, model, names: aliases.references });
 }
 
 
@@ -3519,7 +3569,7 @@ export {
   renderWorkbook,
   resizeSheetTabRenameInput,
   restoreFormulaReferenceNavigationEditor,
-  rewriteStaticCellInfoFormulaReferencesForFormulaEngine,
+  rewriteStaticFormulaReferences,
   rgbToHex,
   runSheetTabDragAutoScroll,
   scheduleFocusSheetTabByIndex,

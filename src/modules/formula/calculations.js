@@ -1,3 +1,5 @@
+import { roundDecimal } from "./display-precision.js";
+import { wildcardPattern } from "./excel-text.js";
 import { parseCalendar, serialForCalendar } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
@@ -67,8 +69,13 @@ function warmWorkbookIoModules() {
 
 
 
+function webSheetFormulaIsBlankCell(value) {
+  return value == null || typeof value === "symbol";
+}
+
+// COUNTBLANK and conversions include empty text, ISBLANK only accepts missing cells.
 function webSheetFormulaIsEmptyValue(value) {
-  return value == null || value === "" || typeof value === "symbol";
+  return value === "" || webSheetFormulaIsBlankCell(value);
 }
 
 
@@ -115,8 +122,9 @@ function webSheetFormulaNumber(value) {
 function webSheetFormulaNumericValues(args) {
   const numbers = [];
   for (const arg of args) {
+    const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      const number = webSheetFormulaNumber(value);
+      const number = reference ? webSheetFormulaRawValue(value) : webSheetFormulaNumber(value);
       if (number instanceof CellError) return number;
       if (Number.isFinite(number)) numbers.push(number);
     }
@@ -288,15 +296,8 @@ function webSheetFormulaByColArraySize(ast, state, plugin) {
 
 
 function webSheetFormulaWildcardRegex(pattern) {
-  const source = [...String(pattern)].map((char) => {
-    if (char === "*") return ".*";
-    if (char === "?") return ".";
-    return char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }).join("");
-  return new RegExp(`^${source}$`, "iu");
+  return new RegExp("^" + wildcardPattern(String(pattern)) + "$", "isu");
 }
-
-
 
 function webSheetFormulaCriteriaMatcher(criteria) {
   const rawCriteria = webSheetFormulaRawValue(criteria);
@@ -305,18 +306,21 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const match = text.match(/^(<=|>=|<>|=|<|>)(.*)$/u);
   const operator = match ? match[1] : "=";
   const targetText = match ? match[2].trim() : text;
-  const hasWildcard = /(?<!~)[*?]/u.test(targetText);
-  const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText.replace(/~([*?])/gu, "$1")) : null;
+  const hasWildcard = (operator === "=" || operator === "<>") && /[*?]|~~/u.test(targetText);
+  const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
   const numericTarget = targetText === "" ? null : Number(targetText.replace(/,/g, ""));
   return (value) => {
     if (value instanceof CellError) return false;
     if (regex) {
-      const actual = webSheetFormulaText(value);
-      if (actual instanceof CellError) return false;
-      const matched = regex.test(actual);
+      const actual = webSheetFormulaRawValue(value);
+      const matched = typeof actual === "string" && regex.test(actual);
       return operator === "<>" ? !matched : matched;
     }
     const target = Number.isFinite(numericTarget) ? numericTarget : targetText;
+    // A relational number criterion must not compare text lexicographically
+    // or turn logical values into 1/0. Equality still accepts numeric strings.
+    if (typeof target === "number" && operator !== "=" && operator !== "<>" &&
+        !Number.isFinite(webSheetFormulaRawValue(value))) return false;
     const comparison = webSheetFormulaCompareValues(value, target);
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
@@ -357,9 +361,8 @@ function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { numericOn
         values.push(value);
         return;
       }
-      const number = webSheetFormulaNumber(value);
-      if (number instanceof CellError) values.push(number);
-      else if (Number.isFinite(number)) values.push(number);
+      const number = webSheetFormulaRawValue(value);
+      if (number instanceof CellError || Number.isFinite(number)) values.push(number);
     });
   });
   const error = values.find((value) => value instanceof CellError);
@@ -402,44 +405,13 @@ function webSheetFormulaCountBlank(range) {
 
 
 
-function webSheetFormulaSumIf(range, criteria, sumRange = range) {
-  const criteriaData = webSheetFormulaRangeData(range);
-  const sumData = webSheetFormulaRangeData(sumRange);
-  const matcher = webSheetFormulaCriteriaMatcher(criteria);
-  let total = 0;
-  criteriaData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!matcher(value)) return;
-      const number = webSheetFormulaNumericOrZero(sumData[rowIndex]?.[colIndex]);
-      if (number instanceof CellError) return;
-      total += number;
-    });
-  });
-  return total;
+function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = false) {
+  const values = webSheetFormulaConditionalValues(target, criteriaArgs);
+  if (values instanceof CellError) return values;
+  if (average && !values.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const sum = values.reduce((total, value) => total + value, 0);
+  return average ? sum / values.length : sum;
 }
-
-
-
-function webSheetFormulaAverageIf(range, criteria, averageRange = range) {
-  const criteriaData = webSheetFormulaRangeData(range);
-  const averageData = webSheetFormulaRangeData(averageRange);
-  const matcher = webSheetFormulaCriteriaMatcher(criteria);
-  const matched = [];
-  criteriaData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!matcher(value)) return;
-      const number = webSheetFormulaNumber(averageData[rowIndex]?.[colIndex]);
-      if (number instanceof CellError) matched.push(number);
-      else if (Number.isFinite(number)) matched.push(number);
-    });
-  });
-  const error = matched.find((value) => value instanceof CellError);
-  if (error) return error;
-  if (!matched.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  return matched.reduce((sum, value) => sum + value, 0) / matched.length;
-}
-
-
 
 function webSheetFormulaDateSerial(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
@@ -3967,13 +3939,7 @@ function webSheetFormulaFrequency(dataArray, binsArray) {
 
 
 function webSheetFormulaRoundToDecimals(value, decimals = 0) {
-  const places = Math.trunc(Number(decimals) || 0);
-  if (places >= 0) {
-    const factor = 10 ** places;
-    return Math.round((Number(value) + Number.EPSILON) * factor) / factor;
-  }
-  const factor = 10 ** Math.abs(places);
-  return Math.round(Number(value) / factor) * factor;
+  return roundDecimal(Number(value), Number(decimals) || 0);
 }
 
 
@@ -4451,13 +4417,13 @@ function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, r
   const step = reverse ? -1 : 1;
   const matcher =
     wildcard && typeof webSheetFormulaRawValue(lookupValue) === "string"
-      ? webSheetFormulaWildcardRegex(String(webSheetFormulaRawValue(lookupValue)).replace(/~([*?])/gu, "$1"))
+      ? webSheetFormulaWildcardRegex(String(webSheetFormulaRawValue(lookupValue)))
       : null;
   for (let index = 0; index < source.length; index += 1) {
     const value = source[index];
     if (value instanceof CellError) continue;
     if (matcher) {
-      if (matcher.test(webSheetFormulaText(value))) return offset + index * step;
+      if (typeof value === "string" && matcher.test(value)) return offset + index * step;
       continue;
     }
     if (webSheetFormulaCompareValues(value, lookupValue) === 0) return offset + index * step;
@@ -4792,7 +4758,7 @@ export {
   webSheetFormulaAstStaticValue,
   webSheetFormulaAstStringLiteral,
   webSheetFormulaAverageDeviation,
-  webSheetFormulaAverageIf,
+  webSheetFormulaConditionalAggregate,
   webSheetFormulaBase,
   webSheetFormulaBesselI,
   webSheetFormulaBesselI0,
@@ -4914,6 +4880,7 @@ export {
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
   webSheetFormulaIsEmptyValue,
+  webSheetFormulaIsBlankCell,
   webSheetFormulaIsWorkday,
   webSheetFormulaIsoWeeknumValue,
   webSheetFormulaIspmt,
@@ -5025,7 +4992,6 @@ export {
   webSheetFormulaStudentTDistTwoTail,
   webSheetFormulaStudentTInv,
   webSheetFormulaStudentTPdf,
-  webSheetFormulaSumIf,
   webSheetFormulaSumPairwiseSquares,
   webSheetFormulaSumProduct,
   webSheetFormulaSyd,

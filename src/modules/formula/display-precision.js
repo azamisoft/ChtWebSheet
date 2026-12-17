@@ -25,12 +25,24 @@ export function roundDisplayed(value, format) {
   const sections = precisionSections(format);
   const section = sections[value < 0 ? 1 : value === 0 ? 2 : 0] ?? sections[0];
   const digits = places(section);
-  if (digits == null || digits > 15) return value;
-  // Shift decimal exponents instead of multiplying binary fractions (1.005).
-  const [mantissa, exponent = 0] = String(Math.abs(value)).split("e");
-  const shifted = Number(mantissa + "e" + (+exponent + digits));
-  if (!Number.isFinite(shifted) || shifted >= 1e16) return value;
-  return Math.sign(value) * Number(Math.round(shifted) + "e" + -digits);
+  if (digits == null) return value;
+  const result = roundDecimal(value, digits);
+  return Number.isFinite(result) ? result : value;
+}
+
+// Shift the decimal exponent, not the binary fraction. A 15-significant-digit
+// operand removes arithmetic noise (e.g. 0.29 * 100) at integer boundaries.
+// Keep the original cell unchanged if there are no digits to discard.
+export function roundDecimal(value, places, mode = "ROUND") {
+  if (!Number.isFinite(value) || !Number.isFinite(places) || value === 0) return value;
+  const digits = Math.trunc(places);
+  const [mantissa, exponent] = Math.abs(value).toExponential(14).split("e");
+  const shift = Number(exponent) + digits;
+  if (shift >= 15) return value;
+  const shifted = shift < -1 ? 0 : Number(mantissa + "e" + shift);
+  const whole = mode === "ROUNDUP" ? Math.ceil(shifted || 1)
+    : mode === "ROUNDDOWN" ? Math.floor(shifted) : Math.round(shifted);
+  return whole === 0 ? 0 : Math.sign(value) * Number(whole + "e" + -digits);
 }
 
 export function precisionInput(model, cell, input) {

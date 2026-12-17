@@ -22,8 +22,8 @@ import { add, child, children, serialize, signature, xml, descendants } from "./
 import { workbookSheetPaths } from "./ooxml-drawings.js";
 import { readConditions, restoreConditions } from "./excel-conditions.js";
 import { readDrawings, writeDrawings } from "./excel-drawings.js";
-import { excelCompatibleFormulaValue, getSheetId } from "./saving-and-export.js";
-import { evaluateExcelArraySpillFormula } from "../editing/pointers-and-formula-evaluation.js";
+import { getSheetId } from "./saving-and-export.js";
+import { calculatedCellValue } from "../editing/pointers-and-formula-evaluation.js";
 
 function printSignature(sheet) {
   const {
@@ -367,18 +367,7 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
         options.report?.("formula",address);
         return undefined;
       }
-      const spill = evaluateExcelArraySpillFormula(
-        sheet,
-        state.model.sheets.indexOf(sheet),
-        cell.formula || cell.raw,
-        cell,
-      );
-      const special = !spill.supported && excelCompatibleFormulaValue(sheet, cell);
-      value = spill.supported
-        ? spill.data[0]?.[0]
-        : special?.supported
-          ? special.value
-          : state.hf.getCellValue({ sheet: sheetId, row: cell.row - 1, col: cell.col - 1 });
+      value = calculatedCellValue(sheet, sheetId, cell);
     } catch {
       value = null;
     }
@@ -388,8 +377,8 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
     (typeof value !== "number" || Number.isFinite(value))
   )
     return state.model?.calcProperties?.fullPrecision === false ? roundDisplayed(value, cell.numFmt) : value;
-  if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!"].includes(value?.value))
-    return { error: value.value };
+  const error = value?.error ?? value?.value;
+  if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!"].includes(error)) return { error };
   options.report?.("formula", address);
   // A cache we cannot verify is more dangerous than an absent one.
   return undefined;

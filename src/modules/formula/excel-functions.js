@@ -1,3 +1,4 @@
+import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalValue } from "../workbook/excel-external-links.js";
 import { registerClosures } from "./lexical.js";
@@ -167,6 +168,12 @@ export function registerExcelFunctions(Plugin, api) {
       return this.runFunction(ast.args, context, this.metadata(name), (...args) => finish(evaluator(args)));
     };
     definitions[name] = { method, parameters, ...options };
+  }
+  for (const name of ["ROUND", "ROUNDUP", "ROUNDDOWN"]) {
+    add(name, [N, N], ([number, digits]) => {
+      const result = roundDecimal(number, digits, name);
+      return Number.isFinite(result) ? result : api.numericError();
+    });
   }
   for (const name of ["JIS", "DBCS", "ASC"]) add(name, [S], ([s]) => convertJapaneseWidth(s, name !== "ASC"));
   for (const [name, params] of Object.entries({

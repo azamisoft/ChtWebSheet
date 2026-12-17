@@ -1,3 +1,4 @@
+import { roundDecimal } from "../formula/display-precision.js";
 // Postfix instructions are data. Only {ref} tokens carry source identities,
 // so moving a field never requires rewriting expression text.
 const rank = { "=": 1, "<>": 1, ">": 1, "<": 1, ">=": 1, "<=": 1, "+": 2, "-": 2, "*": 3, "/": 3, "^": 4 };
@@ -121,14 +122,8 @@ function operation(op, x) {
       return +!a;
     case "ROUND":
     case "ROUNDUP":
-    case "ROUNDDOWN": {
-      const scale = 10 ** Math.trunc(b);
-      const v = Number((Math.abs(a) * scale).toPrecision(15));
-      return (
-        (Math.sign(a) * (op === "ROUND" ? Math.round(v) : op === "ROUNDUP" ? Math.ceil(v) : Math.floor(v))) /
-        scale
-      );
-    }
+    case "ROUNDDOWN":
+      return roundDecimal(a, b, op);
     case "SUM":
     case "AVERAGE":
       return x.reduce((s, v) => s + v, 0) / (op === "SUM" ? 1 : x.length);

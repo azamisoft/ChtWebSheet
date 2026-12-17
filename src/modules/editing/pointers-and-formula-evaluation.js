@@ -1,4 +1,4 @@
-import { engineLiteral } from "../workbook/cell-content.js";
+import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
@@ -3054,19 +3054,9 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
   if (state.model?.calcProperties?.calcMode === "manual" && cell.cached != null) {
     return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayValue(cell.cached, cell.numFmt);
   }
-  const formulaSpill = evaluateExcelArraySpillFormula(sheet, state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, cell.formula, {row, col});
-  if (formulaSpill.supported) {
-    const value = formulaSpill.data[0]?.[0] ?? "";
-    return shouldHideZeroValueForSheet(sheet, cell, value) ? "" : displayValue(value, cell?.numFmt);
-  }
-  const compatibleValue = excelCompatibleFormulaValue(sheet, cell);
-  if (compatibleValue.supported) return shouldHideZeroValueForSheet(sheet, cell, compatibleValue.value) ? "" : displayValue(compatibleValue.value, cell?.numFmt);
-  if (!state.hf || sheetId == null) {
-    return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
-  }
-
   try {
-    const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
+    const value = calculatedCellValue(sheet, sheetId, cell);
+    if (value === undefined) return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     if (shouldHideZeroValueForSheet(sheet, cell, value)) return "";
     const macDate = typeof value === "number" && state.model?.workbookProperties?.date1904 && isDateFormat(cell.numFmt) && !isElapsedTimeFormat(cell.numFmt);
     return displayValue(macDate ? value+1462 : value, cell?.numFmt);
@@ -3076,6 +3066,18 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
 }
 
 
+
+// The grid and Excel cache must resolve the same typed value. Manual
+// calculation, unavailable-engine warnings and formatting are caller policy.
+function calculatedCellValue(sheet, sheetId, cell) {
+  const index = state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex;
+  const spill = evaluateExcelArraySpillFormula(sheet, index, cell.formula, cell);
+  if (spill.supported) return spill.data[0]?.[0] ?? "";
+  const special = excelCompatibleFormulaValue(sheet, cell);
+  if (special.supported) return special.value;
+  if (!state.hf || sheetId == null) return undefined;
+  return state.hf.getCellValue({ sheet: sheetId, row: cell.row - 1, col: cell.col - 1 });
+}
 
 function createFormulaSpillRenderCache(sheet) {
   return {
@@ -3459,7 +3461,7 @@ function formulaScalarValueForCell(sheet, sheetId, row, col) {
       return cell.cached ?? cellDisplayText(cell);
     }
   }
-  return cell?.raw ?? cell?.cached ?? cellDisplayText(cell);
+  return storedScalar(cell) ?? cell?.cached ?? cellDisplayText(cell);
 }
 
 
@@ -3719,6 +3721,7 @@ export {
   decodeFormulaRangeForSheet,
   editedDateSerialForCell,
   editedTimeSerialForFormat,
+  calculatedCellValue,
   evaluateExcelArraySpillFormula,
   evaluateExcelArraySpillFormulaCached,
   excelCompatibleFormulaSpillValueAt,

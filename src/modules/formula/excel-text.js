@@ -64,14 +64,17 @@ function slice(text, from, until) {
   return result;
 }
 
-function wildcardPattern(search) {
+export function wildcardPattern(search) {
+  let star = false;
   let source = "";
   for (let i = 0; i < search.length; i++) {
     let ch = search[i];
     if (ch === "*") {
-      if (search[i - 1] !== "*") source += ".*";
+      if (!star) source += ".*";
+      star = true;
       continue;
     }
+    star = false;
     if (ch === "?") {
       source += ".";
       continue;

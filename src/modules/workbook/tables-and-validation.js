@@ -2670,7 +2670,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
     return {
       ...base,
       raw: value.error,
-      cached: value.error,
+      cached: { error: value.error },
       display: value.error,
     };
   }
@@ -2757,7 +2757,7 @@ function normalizeRawValue(value, numFmt = "", workbookProperties = {}) {
     return excelSerial1904To1900(value);
   }
   if (typeof value === "object") {
-    if (value.error) return value.error;
+    if (value.error) return { error: value.error };
     if (value.text) return value.text;
     if (value.result !== undefined) return normalizeRawValue(value.result, numFmt, workbookProperties);
     return String(value);
