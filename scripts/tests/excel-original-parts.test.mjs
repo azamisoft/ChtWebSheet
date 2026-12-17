@@ -114,7 +114,7 @@ async function inspect(z, name) {
       all(cell(s, ref), "f")[0].textContent,
       name === "threed" ? /Sales:Other!A2/ : /GETPIVOTDATA/,
     );
-    assert.equal(value(s, ref), undefined);
+    assert.equal(value(s, ref), name === "getpivot" ? "30" : "11");
     if (name === "getpivot") assert.equal(z.file(/^xl\/pivotTables\/pivotTable\d+\.xml$/).length, 1);
   }
 }
@@ -122,6 +122,8 @@ async function inspect(z, name) {
 test("Independent audit workbooks retain objects, row-aware caches and formula warnings after unrelated edits", async (t) => {
   const { open, save, edit, p, grid, prompts, errors } = await session(t);
   const visible = async (name) => {
+    if (name === "getpivot") assert.equal(await grid("E1"), "30");
+    if (name === "threed") assert.equal(await grid("C1"), "11");
     if (name === "inline")
       await p.waitForFunction(
         () => document.querySelector('.sheet-cell[data-address="C2"] img')?.naturalWidth === 2,
@@ -161,14 +163,12 @@ test("Independent audit workbooks retain objects, row-aware caches and formula w
       const file = await save();
       await exportCase(name, file);
       await inspect(await JSZip.loadAsync(file), name);
-      const unsupported = ["getpivot", "threed"].includes(name);
-      if (unsupported) assert.match(prompts.join(" "), /Sales![CE]1/);
-      else assert.deepEqual(prompts, []);
+      assert.deepEqual(prompts, []);
       await open(name + "-again.xlsx", file);
       await visible(name);
       assert.equal(await grid("H2"), "ok");
       await inspect(await JSZip.loadAsync(await save()), name);
-      if (!unsupported) assert.deepEqual(prompts, []);
+      assert.deepEqual(prompts, []);
       assert.deepEqual(errors, []);
     });
   }

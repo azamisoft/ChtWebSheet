@@ -1,3 +1,5 @@
+import { parseCalendar, serialForCalendar } from "./calendar.js";
+import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
@@ -202,15 +204,6 @@ function webSheetFormulaLetName(ast) {
 
 
 
-function webSheetFormulaLetAstContainsEnvName(ast, env) {
-  if (!ast || typeof ast !== "object") return false;
-  if (ast.type === "NAMED_EXPRESSION") return env.has(String(ast.expressionName || "").toLocaleUpperCase());
-  if (Array.isArray(ast.args)) return ast.args.flat().some((item) => webSheetFormulaLetAstContainsEnvName(item, env));
-  return Object.values(ast).some((value) => webSheetFormulaLetAstContainsEnvName(value, env));
-}
-
-
-
 function webSheetFormulaLetScalarNumber(value) {
   const number = webSheetFormulaNumber(value instanceof SimpleRangeValue ? value.valuesFromTopLeftCorner()[0] : value);
   return number instanceof CellError ? number : Number(number);
@@ -233,180 +226,40 @@ function webSheetFormulaLetLogical(value) {
 
 
 
-function webSheetFormulaLetApplyBinary(ast, state, plugin, env, operation) {
-  const left = webSheetFormulaLetAstValue(ast.left, state, plugin, env);
-  if (left instanceof CellError) return left;
-  const right = webSheetFormulaLetAstValue(ast.right, state, plugin, env);
-  if (right instanceof CellError) return right;
-  if (operation === "CONCATENATE_OP") {
-    const leftText = webSheetFormulaText(left);
-    const rightText = webSheetFormulaText(right);
-    if (leftText instanceof CellError) return leftText;
-    if (rightText instanceof CellError) return rightText;
-    return `${leftText}${rightText}`;
-  }
-  if (/^(EQUALS|NOT_EQUAL|GREATER_THAN|LESS_THAN|GREATER_THAN_OR_EQUAL|LESS_THAN_OR_EQUAL)_OP$/u.test(operation)) {
-    const comparison = webSheetFormulaCompareValues(left, right);
-    if (!Number.isFinite(comparison)) return webSheetFormulaError(ErrorType.VALUE);
-    if (operation === "EQUALS_OP") return comparison === 0;
-    if (operation === "NOT_EQUAL_OP") return comparison !== 0;
-    if (operation === "GREATER_THAN_OP") return comparison > 0;
-    if (operation === "LESS_THAN_OP") return comparison < 0;
-    if (operation === "GREATER_THAN_OR_EQUAL_OP") return comparison >= 0;
-    if (operation === "LESS_THAN_OR_EQUAL_OP") return comparison <= 0;
-  }
-  const leftNumber = webSheetFormulaLetScalarNumber(left);
-  if (!Number.isFinite(leftNumber)) return leftNumber instanceof CellError ? leftNumber : webSheetFormulaError(ErrorType.VALUE);
-  const rightNumber = webSheetFormulaLetScalarNumber(right);
-  if (!Number.isFinite(rightNumber)) return rightNumber instanceof CellError ? rightNumber : webSheetFormulaError(ErrorType.VALUE);
-  if (operation === "PLUS_OP") return leftNumber + rightNumber;
-  if (operation === "MINUS_OP") return leftNumber - rightNumber;
-  if (operation === "TIMES_OP") return leftNumber * rightNumber;
-  if (operation === "DIV_OP") return rightNumber === 0 ? webSheetFormulaError(ErrorType.DIV_BY_ZERO) : leftNumber / rightNumber;
-  if (operation === "POWER_OP") return leftNumber ** rightNumber;
-  return webSheetFormulaError(ErrorType.VALUE);
-}
-
-
-
-function webSheetFormulaLetFunctionValue(name, args) {
-  const functionName = String(name || "").toLocaleUpperCase();
-  if (args.some((value) => value instanceof CellError)) return args.find((value) => value instanceof CellError);
-  if (functionName === "SUM") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.reduce((sum, value) => sum + value, 0);
-  }
-  if (functionName === "AVERAGE") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  }
-  if (functionName === "COUNT") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.length;
-  }
-  if (functionName === "COUNTA") {
-    return args.flatMap((item) => webSheetFormulaFlattenValues(item)).filter((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))).length;
-  }
-  if (functionName === "MAX" || functionName === "MIN") {
-    const values = webSheetFormulaNumericValues(args);
-    if (values instanceof CellError) return values;
-    if (!values.length) return 0;
-    return functionName === "MAX" ? Math.max(...values) : Math.min(...values);
-  }
-  if (functionName === "PRODUCT") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.reduce((product, value) => product * value, 1);
-  }
-  if (functionName === "IF") return webSheetFormulaLetLogical(args[0]) ? args[1] : args[2];
-  if (functionName === "IFS") {
-    for (let index = 0; index < args.length; index += 2) {
-      if (webSheetFormulaLetLogical(args[index])) return args[index + 1];
-    }
-    return webSheetFormulaError(ErrorType.NA);
-  }
-  if (functionName === "AND") return args.every((value) => webSheetFormulaLetLogical(value));
-  if (functionName === "OR") return args.some((value) => webSheetFormulaLetLogical(value));
-  if (functionName === "XOR") return args.filter((value) => webSheetFormulaLetLogical(value)).length % 2 === 1;
-  if (functionName === "NOT") return !webSheetFormulaLetLogical(args[0]);
-  if (functionName === "CONCAT") return args.flatMap((item) => webSheetFormulaFlattenValues(item)).map((value) => webSheetFormulaText(value)).join("");
-  if (functionName === "TEXTJOIN") {
-    const delimiter = webSheetFormulaText(args[0]);
-    if (delimiter instanceof CellError) return delimiter;
-    const ignoreEmpty = webSheetFormulaLetLogical(args[1]);
-    const parts = [];
-    args.slice(2).forEach((item) => {
-      webSheetFormulaFlattenValues(item).forEach((value) => {
-        const text = webSheetFormulaText(value);
-        if (!(ignoreEmpty && text === "")) parts.push(text);
-      });
-    });
-    return parts.find((item) => item instanceof CellError) || parts.join(delimiter);
-  }
-  if (functionName === "AGGREGATE") return webSheetFormulaAggregate(args[0], args[1], args.slice(2));
-  return null;
-}
-
-
-
 function webSheetFormulaLetAstValue(ast, state, plugin, env) {
-  if (!ast || typeof ast !== "object") return null;
-  switch (ast.type) {
-    case "EMPTY":
-      return null;
-    case "NUMBER":
-    case "STRING":
-      return ast.value;
-    case "NAMED_EXPRESSION": {
-      const name = String(ast.expressionName || "").toLocaleUpperCase();
-      if (name === "TRUE") return true;
-      if (name === "FALSE") return false;
-      if (env.has(name)) return env.get(name);
-      return plugin.evaluateAst(ast, state);
-    }
-    case "CELL_REFERENCE":
-    case "CELL_RANGE":
-    case "COLUMN_RANGE":
-    case "ROW_RANGE":
-      return plugin.evaluateAst(ast, state);
-    case "PARENTHESIS":
-      return webSheetFormulaLetAstValue(ast.expression, state, plugin, env);
-    case "PLUS_UNARY_OP":
-      return webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-    case "MINUS_UNARY_OP": {
-      const value = webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-      return value instanceof CellError ? value : -value;
-    }
-    case "PERCENT_OP": {
-      const value = webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-      return value instanceof CellError ? value : value / 100;
-    }
-    case "ARRAY":
-      return SimpleRangeValue.onlyValues((ast.args || []).map((row) => row.map((item) => webSheetFormulaLetAstValue(item, state, plugin, env))));
-    case "FUNCTION_CALL": {
-      if (!webSheetFormulaLetAstContainsEnvName(ast, env)) return plugin.evaluateAst(ast, state);
-      const args = (ast.args || []).map((arg) => webSheetFormulaLetAstValue(arg, state, plugin, env));
-      const value = webSheetFormulaLetFunctionValue(ast.procedureName, args);
-      return value == null ? webSheetFormulaError(ErrorType.NAME) : value;
-    }
-    case "PLUS_OP":
-    case "MINUS_OP":
-    case "TIMES_OP":
-    case "DIV_OP":
-    case "POWER_OP":
-    case "CONCATENATE_OP":
-    case "EQUALS_OP":
-    case "NOT_EQUAL_OP":
-    case "GREATER_THAN_OP":
-    case "LESS_THAN_OP":
-    case "GREATER_THAN_OR_EQUAL_OP":
-    case "LESS_THAN_OR_EQUAL_OP":
-      return webSheetFormulaLetApplyBinary(ast, state, plugin, env, ast.type);
-    default:
-      return plugin.evaluateAst(ast, state);
-  }
+  const bound = bindExpression(ast, env);
+  if (bound?.procedureName === "LAMBDA") return bound;
+  return plugin.evaluateAst(bound, state);
 }
-
-
 
 function webSheetFormulaLambdaSpec(lambdaAst) {
   if (!lambdaAst || lambdaAst.type !== "FUNCTION_CALL" || String(lambdaAst.procedureName || "").toLocaleUpperCase() !== "LAMBDA") {
     return null;
   }
   const args = lambdaAst.args || [];
-  if (args.length < 2) return null;
+  if (!args.length) return null;
   const names = args.slice(0, -1).map(webSheetFormulaLetName);
-  if (names.some((name) => !name)) return null;
+  if (new Set(names).size !== names.length || names.some((name) => !name)) return null;
   return { names, body: args[args.length - 1] };
 }
 
 
 
 function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
+  if(lambdaAst?.procedureName==="CWSNAMED")lambdaAst={...lambdaAst.args[1],self:lambdaAst.args[0].value};
   const spec = webSheetFormulaLambdaSpec(lambdaAst);
   if (!spec || values.length !== spec.names.length) return webSheetFormulaError(ErrorType.VALUE);
-  const env = new Map();
+  const env = new Map(lambdaAst.scope);
+  if (lambdaAst.self) env.set(lambdaAst.self, lambdaAst);
+  const depth = plugin.lambdaDepth || 0;
+  if (depth >= 128) return webSheetFormulaError(ErrorType.NUM);
+  plugin.lambdaDepth = depth + 1;
   spec.names.forEach((name, index) => env.set(name, values[index]));
-  return webSheetFormulaLetAstValue(spec.body, state, plugin, env);
+  try {
+    return webSheetFormulaLetAstValue(spec.body, state, plugin, env);
+  } finally {
+    plugin.lambdaDepth = depth;
+  }
 }
 
 
@@ -605,14 +458,16 @@ function webSheetFormulaDateParts(value) {
   }
   const serial = webSheetFormulaDateSerial(raw);
   if (serial instanceof CellError) return serial;
-  const date = excelSerialToDate(serial);
+  const mac = state.model?.workbookProperties?.date1904;
+  if(!mac && serial === 60) return datePartsForDatedif(1900,2,29);
+  const date = excelSerialToDate(serial + (mac ? 1462 : serial < 60 ? 1 : 0));
   return datePartsForDatedif(date.getFullYear(), date.getMonth() + 1, date.getDate());
 }
 
 
 
 function webSheetFormulaDatePartsToSerial(parts) {
-  return Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000) + 25569;
+  return serialForCalendar(parts, state.model?.workbookProperties?.date1904);
 }
 
 
@@ -631,20 +486,9 @@ function webSheetFormulaValidDateParts(year, month, day) {
 function webSheetFormulaParseDateText(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  const text = String(raw ?? "").trim();
-  if (!text) return webSheetFormulaError(ErrorType.VALUE);
-  let match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/u);
-  if (match) return webSheetFormulaValidDateParts(match[1], match[2], match[3]) || webSheetFormulaError(ErrorType.VALUE);
-  match = text.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日$/u);
-  if (match) return webSheetFormulaValidDateParts(match[1], match[2], match[3]) || webSheetFormulaError(ErrorType.VALUE);
-  match = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/u);
-  if (match) return webSheetFormulaValidDateParts(match[3], match[1], match[2]) || webSheetFormulaError(ErrorType.VALUE);
-  const parsed = Date.parse(text);
-  if (Number.isFinite(parsed)) {
-    const date = new Date(parsed);
-    return webSheetFormulaValidDateParts(date.getFullYear(), date.getMonth() + 1, date.getDate()) || webSheetFormulaError(ErrorType.VALUE);
-  }
-  return webSheetFormulaError(ErrorType.VALUE);
+  const parts = parseCalendar(raw, globalThis.navigator?.language);
+  return parts && serialForCalendar(parts,state.model?.workbookProperties?.date1904) >= 0 ? parts : webSheetFormulaError(ErrorType.VALUE);
+
 }
 
 
@@ -829,7 +673,7 @@ function webSheetFormulaHolidaySet(holidays) {
 function webSheetFormulaDateSerialWeekday(serial) {
   const value = Math.trunc(Number(serial));
   if (!Number.isFinite(value)) return NaN;
-  return ((value + 6) % 7 + 7) % 7;
+  return ((value + (state.model?.workbookProperties?.date1904 ? 5 : 6)) % 7 + 7) % 7;
 }
 
 
@@ -5078,10 +4922,7 @@ export {
   webSheetFormulaKurt,
   webSheetFormulaLambdaSpec,
   webSheetFormulaLeastCommonMultiple,
-  webSheetFormulaLetApplyBinary,
-  webSheetFormulaLetAstContainsEnvName,
   webSheetFormulaLetAstValue,
-  webSheetFormulaLetFunctionValue,
   webSheetFormulaLetLogical,
   webSheetFormulaLetName,
   webSheetFormulaLetScalarNumber,

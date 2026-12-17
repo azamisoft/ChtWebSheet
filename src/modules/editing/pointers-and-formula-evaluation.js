@@ -2686,7 +2686,8 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
     afterArrayEdit(sheet);
   }
   updateCellModel(sheet, row, col, content, options);
-  if (!formulaEngineError) syncArrayDependents(state.hf, state.model, { sheet, row, col });
+  if (state.model?.calcProperties?.iterate) state.hf = buildFormulaEngine(state.model);
+  else if (!formulaEngineError) syncArrayDependents(state.hf, state.model, { sheet, row, col });
   if (formulaEngineError) {
     const cell = sheet.cells[cellKey(row, col)];
     if (cell) cell.formulaEngineError = formulaEngineError.message || String(formulaEngineError);
@@ -3051,7 +3052,8 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
   try {
     const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
     if (shouldHideZeroValueForSheet(sheet, cell, value)) return "";
-    return displayValue(value, cell?.numFmt);
+    const macDate = typeof value === "number" && state.model?.workbookProperties?.date1904 && isDateFormat(cell.numFmt) && !isElapsedTimeFormat(cell.numFmt);
+    return displayValue(macDate ? value+1462 : value, cell?.numFmt);
   } catch {
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }

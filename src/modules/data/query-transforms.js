@@ -1,3 +1,5 @@
+import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
+import {ExcelJS} from "../../app-core.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   RECENT_DATA_SOURCES_LIMIT,
@@ -2080,11 +2082,12 @@ function externalFormulaLinkSources(formula) {
   const text = String(formula || "");
   if (!text.startsWith("=") && !text.startsWith("{=")) return [];
   const sources = new Set();
-  const workbookPattern = /\[([^\]]+)\]/g;
-  let match = workbookPattern.exec(text);
+  const references=text.replace(/"(?:[^"]|"")*"/g,"");
+  const workbookPattern = /\[([^\]]+)\](?:[\p{L}\p{N}_.]+|(?:[^'!]|'')+')!/gu;
+  let match = workbookPattern.exec(references);
   while (match) {
     if (match[1]) sources.add(match[1]);
-    match = workbookPattern.exec(text);
+    match = workbookPattern.exec(references);
   }
   const urlPattern = /https?:\/\/[^"'\s,)]+/gi;
   match = urlPattern.exec(text);
@@ -2195,7 +2198,7 @@ function openWorkbookLinksDialog(selectedId = "") {
 
 function workbookLinkOptionLabel(link) {
   if (!link) return "";
-  const source = String(link.source || "").replace(/\s+/g, " ");
+  const source = String((link.kind==="formulaExternal" && externalBook(state.model,link.source)?.name) || link.source || "").replace(/\s+/g, " ");
   return `${workbookLinkKindLabel(link.kind)} - ${link.location} - ${source}`;
 }
 
@@ -2225,7 +2228,7 @@ function workbookLinkDetailsHtml(link) {
 
 function workbookLinkStatusLabel(link) {
   if (!link) return "";
-  if (link.kind === "formulaExternal") return "外部ブック参照";
+  if (link.kind === "formulaExternal") return externalBook(state.model,link.source) ? "外部ブック参照（保存済みの値）" : "外部ブック参照";
   if (link.kind === "query") return "接続情報あり";
   if (String(link.source || "").startsWith("#")) return "このドキュメント内";
   if (/^mailto:/i.test(link.source || "")) return "電子メール アドレス";
@@ -2276,6 +2279,35 @@ async function handleWorkbookLinksDialogAction(dialog, action) {
   }
   if (action === "workbook-link-open") {
     openWorkbookLink(link);
+    return;
+  }
+  const book=link.kind==="formulaExternal" && externalBook(state.model,link.source);
+  if (book && (action==="workbook-link-update" || action==="workbook-link-change")) {
+    const model=state.model;
+    const picker=document.createElement("input");
+    picker.type="file";
+    picker.accept=".xlsx,.xlsm";
+    picker.onchange=async()=>{
+      const file=picker.files?.[0];
+      if(!file)return;
+      try {
+        const w=new ExcelJS.Workbook();
+        await w.xlsx.load(await file.arrayBuffer());
+        if(state.model!==model||externalBook(model,link.source)!==book)return;
+        const next=refreshExternalBook(book,w,file.name,action==="workbook-link-change");
+        const before=model.excelExternalBooks;
+        model.excelExternalBooks=before.map(b=>b===book?next:b);
+        state.hf=buildFormulaEngine(model);
+        pushHistory({sheetIndex:link.sheetIndex,externalBefore:before,externalAfter:model.excelExternalBooks,label:"外部ブックの更新"});
+        scheduleWorkbookPersistence();
+        renderWorkbook();
+        openWorkbookLinksDialog(link.id);
+        setStatus("外部ブックの参照値を更新しました。");
+      } catch {
+        showMessageBox("参照元ファイルを確認してください。保存済みの値は変更されていません。",{title:"Cht WebSheet"});
+      }
+    };
+    picker.click();
     return;
   }
   if (action === "workbook-link-update") {
@@ -2354,7 +2386,7 @@ async function updateWorkbookLink(link) {
   if (link.kind === "formulaExternal") {
     state.hf = buildFormulaEngine(state.model);
     renderWorkbook();
-    setStatus("外部参照を再計算しました。");
+    setStatus("参照元のキャッシュがないため、外部参照を更新できません。");
     return;
   }
   setStatus(`${workbookLinkKindLabel(link.kind)} の状態を確認しました。`);

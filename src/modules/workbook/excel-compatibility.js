@@ -1,3 +1,5 @@
+import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
+import { iterationStatus } from "../formula/iterations.js";
 import {readOriginals,restoreAndCheck} from "./excel-original-parts.js";
 import {prepareChartNames,readPivotCharts} from "./excel-pivot-charts.js";
 import {overlappingHiddenRows,readHiddenRows,writeHiddenRows} from "./excel-row-visibility.js";
@@ -138,8 +140,10 @@ export async function captureExcelParts(buffer, model, theme) {
     if (warnings.length) sheet.excelWarnings = [...new Set(warnings)];
   }
   const pathsInZip = Object.keys(zip.files);
+  let hasLinks=false;
+  try { hasLinks=await readExternalBooks(zip,model,bookXml); } catch { /* reported below */ }
   const unsupported = [
-    ["links", /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
+    ["links", hasLinks ? /^xl\/(connections\.xml|queryTables\/|model\/)/i : /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
     ["objects", /^xl\/(activeX|embeddings|ctrlProps|threadedComments|diagrams|webextensions)\//i],
     ["signature", /^_xmlsignatures\//i],
   ];
@@ -297,6 +301,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await writeNewPivots(zip, model, newPivots, types);
   await writeTableSlicers(zip,model,types,report);
   await markDynamicArrays(zip,model,types);
+  await writeExternalBooks(zip,model,types);
   const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
   if (orderFontProperties(styles) || styleIds.size || changedStyles) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
@@ -308,10 +313,15 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
   let value;
   if (state.hf && sheetId != null && !state.formulaEngineFallback) {
     try {
+      if(iterationStatus(state.hf,{sheet:sheetId,row:cell.row-1,col:cell.col-1})==="failed"){
+        options.report?.("formula",address);
+        return undefined;
+      }
       const spill = evaluateExcelArraySpillFormula(
         sheet,
         state.model.sheets.indexOf(sheet),
         cell.formula || cell.raw,
+        cell,
       );
       const special = !spill.supported && excelCompatibleFormulaValue(sheet, cell);
       value = spill.supported

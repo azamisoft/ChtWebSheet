@@ -1,4 +1,6 @@
 import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
+import { iterateFormulas } from "../formula/iterations.js";
+import { expandReferences, compileFunctions, renameFormulaSheet } from "../formula/excel-references.js";
 import { clearSheetArrays, syncArrayDependents } from "../formula/excel-arrays.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 // Feature module; shared bindings are imported explicitly.
@@ -737,7 +739,7 @@ function formulaCellRawValue(cell) {
 
 function formulaEngineValueForCell(cell, value) {
   if (typeof value === "number" && isDateFormat(cell?.numFmt)) {
-    return excelSerialToDate(value);
+    return value < 61 ? value : excelSerialToDate(value);
   }
   return value;
 }
@@ -779,7 +781,8 @@ function shouldUseCachedWebSheetSpillFormulaForEngine(cell, raw, options = {}) {
 function hyperFormulaBuildConfig() {
   return {
     licenseKey: HYPERFORMULA_LICENSE,
-    leapYear1900: false,
+    leapYear1900: !state.model?.workbookProperties?.date1904,
+    nullDate: state.model?.workbookProperties?.date1904 ? {year:1904,month:1,day:1} : {year:1899,month:12,day:31},
     useArrayArithmetic: true,
     maxRows: EXCEL_MAX_ROWS,
     maxColumns: EXCEL_MAX_COLS,
@@ -870,6 +873,7 @@ function buildFormulaEngine(model) {
     const hf = HyperFormula.buildFromSheets(sourceSheets, hyperFormulaBuildConfig());
     applyFormulaEngineIntrinsicNames(hf);
     applyDefinedNamesToFormulaEngine(hf, model, definedNameAliases);
+    iterateFormulas(hf,model);
     syncArrayDependents(hf, model);
     return hf;
   } catch (error) {
@@ -924,7 +928,7 @@ function isFormulaEngineArrayResizeError(error) {
 
 function applyDefinedNamesToFormulaEngine(hf, model, definedNameAliases = formulaEngineDefinedNameAliases(model)) {
   (model.definedNames || []).forEach((definition) => {
-    if (!definition?.name || definition.hidden) return;
+    if (!definition?.name || definition.hidden || /^=?\s*(?:_xlfn\.)?LAMBDA\s*\(/i.test(definition.refersTo)) return;
     const engineName = definedNameAliases.byKey.get(definedNameEngineKey(definition)) || definition.name;
     const expression = definedNameExpressionForFormulaEngine(definition.refersTo, definedNameAliases, definition.sheetIndex, model);
     if (!expression) return;
@@ -1238,8 +1242,11 @@ function translateStructuredReferencesForFormulaEngine(formula, model, sheetInde
     if (namedRef) {
       const token = structuredReferenceTokenAt(formula, index + namedRef.name.length);
       const replacement = token ? structuredReferenceToA1(token.text, namedRef, context) : "";
-      if (replacement) {
-        output += replacement;
+      if (token) {
+        const qualifier=output.match(/('(?:[^']|'')+'|[\p{L}\p{N}_.]+)!$/u);
+        if(qualifier) output=output.slice(0,-qualifier[0].length);
+        const valid=!qualifier||qualifier[1].replace(/^'|'$/g,"").replaceAll("''","'").toLowerCase()===namedRef.sheet.name.toLowerCase();
+        output += valid ? (replacement||"#REF!") : "#REF!";
         index = token.end;
         continue;
       }
@@ -1322,8 +1329,8 @@ function structuredReferenceContextTable(refs, sheetIndex, context = {}) {
     const range = ref.table?.range;
     if (!range || !Number.isFinite(row)) return false;
     const rows = structuredReferenceRows(ref.table, "thisRow", row);
-    return row >= rows.top && row <= rows.bottom && (!Number.isFinite(col) || (col >= range.left && col <= range.right));
-  }) || refs.find((ref) => ref.sheetIndex === Number(sheetIndex));
+    return rows && row >= rows.top && row <= rows.bottom && (!Number.isFinite(col) || (col >= range.left && col <= range.right));
+  });
 }
 
 
@@ -1530,7 +1537,7 @@ function structuredReferenceRows(table, rowKind = "data", currentRow = null) {
       return hasTotals ? { top: range.bottom, bottom: range.bottom } : null;
     case "thisRow": {
       const row = Number(currentRow);
-      if (!Number.isFinite(row)) return null;
+      if (!Number.isInteger(row) || row<dataTop || row>dataBottom) return null;
       return { top: row, bottom: row };
     }
     case "data":
@@ -1771,7 +1778,7 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   if (typeof formula !== "string" || !formula.startsWith("=")) return formula;
   const model = options.model || state.model;
   const sheetIndex = options.sheetIndex ?? state.activeSheetIndex;
-  const normalized = excelFunctionNames(formula);
+  const normalized = compileFunctions(expandReferences(excelFunctionNames(formula),model),model,sheetIndex);
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const definedNames = translateDefinedNamesForFormulaEngine(structured, options.definedNameAliases || formulaEngineDefinedNameAliases(model), sheetIndex);
   return rewriteStaticCellInfoFormulaReferencesForFormulaEngine(definedNames, { row: options.row, col: options.col, model });
@@ -2958,7 +2965,23 @@ function renameSheetAt(sheetIndex, requestedName) {
     return;
   }
   const affected = dependentSheetIndexes(state.model,sheet);
+  const rename = value=>renameFormulaSheet(value,oldName,validation.name);
+  const edits=[];
+  state.model.sheets.forEach((tab,index)=>{
+    for(const cell of Object.values(tab.cells||{})){
+      const updated=rename(cell.formula);
+      if(updated===cell.formula)continue;
+      if(!affected.includes(index))affected.push(index);
+      edits.push({cell,updated});
+    }
+  });
   const sheetsBefore = captureSheetsForHistory(affected);
+  const definedNamesBefore=structuredClone(state.model.definedNames||[]);
+  for(const {cell,updated} of edits){
+    if(cell.raw===cell.formula)cell.raw=updated;
+    cell.formula=updated;
+  }
+  for(const definition of state.model.definedNames||[])definition.refersTo=rename(definition.refersTo);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   renameDependencies(state.model,sheet,validation.name);
@@ -2966,7 +2989,7 @@ function renameSheetAt(sheetIndex, requestedName) {
   refreshWorkbookAfterSheetMetadataChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
-    sheetIndex,
+    sheetIndex, definedNamesBefore, definedNamesAfter:structuredClone(state.model.definedNames||[]),
     sheetsBefore,
     sheetsAfter: captureSheetsForHistory(affected),
     selectionBefore,

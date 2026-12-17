@@ -2290,7 +2290,7 @@ function normalizeWorkbookCalcProperties(properties = {}) {
     fullPrecision: source.fullPrecision !== false && source.fullPrecision !== "0" && source.fullPrecision !== 0,
     iterate: source.iterate === true || source.iterate === "1" || source.iterate === 1,
     iterateCount: Math.max(1, Math.round(numberAttr("iterateCount", 100) || 100)),
-    iterateDelta: Math.max(0, numberAttr("iterateDelta", 0.001) || 0.001),
+    iterateDelta: Math.max(0, source.iterateDelta === "" ? 0.001 : numberAttr("iterateDelta", 0.001)),
   };
 }
 

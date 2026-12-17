@@ -1,3 +1,8 @@
+import { exportSpillReferences } from "./excel-references.js";
+import { externalValue } from "../workbook/excel-external-links.js";
+import { registerClosures } from "./lexical.js";
+import { pivotValue } from "./pivot-value.js";
+import { activeSpill } from "./excel-arrays.js";
 import { aggregate } from "./grouping.js";
 import { evaluateGroup } from "./group-arguments.js";
 import { arrayCell, arrayTarget, trimMatrix } from "./excel-arrays.js";
@@ -18,15 +23,33 @@ const modern = new Set([
   "HSTACK",
   "VSTACK",
   "LAMBDA",
+  "LET",
+  "MAP",
+  "SCAN",
+  "REDUCE",
+  "BYROW",
+  "BYCOL",
+  "MAKEARRAY",
+  "SEQUENCE",
+  "UNIQUE",
+  "SORTBY",
+  "TAKE",
+  "DROP",
+  "TOCOL",
+  "TOROW",
+  "CHOOSECOLS",
+  "CHOOSEROWS",
   "PERCENTOF",
 ]);
 export function excelFunctionNames(text, output = false) {
   if (typeof text !== "string") return text;
+  if (output) text = exportSpillReferences(text);
   return text.replace(
     /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\w.])(?:_xlfn\.)?(?:_xlws\.)?([A-Z][A-Z\d.]*)(?=\s*\()/gi,
     (token, name) => {
       if (!name) return token;
       const key = name.toUpperCase();
+      if (key === "FILTER" || key === "SORT") return output ? "_xlfn._xlws." + key : key;
       if (modern.has(key)) return output ? "_xlfn." + key : key;
       if (key === "JIS" || key === "DBCS") return output ? "JIS" : "DBCS";
       return token;
@@ -50,11 +73,60 @@ export function registerExcelFunctions(Plugin, api) {
   const opt = (type, defaultValue) => ({ ...type, defaultValue });
   const zero = opt(I, 0),
     one = opt(I, 1);
-  const definitions = {};
+  const definitions = registerClosures(Plugin, api);
+  const refAddress = (arg, context) =>
+    (arg?.reference || arg?.start)?.toSimpleCellAddress(context.formulaAddress);
+  definitions.GETPIVOTDATA = {
+    method: "pivotData",
+    parameters: [A, A],
+    repeatLastArgs: 1,
+    vectorizationForbidden: true,
+    isVolatile: true,
+  };
+  Plugin.prototype.pivotData = function (ast, ctx) {
+    const at = refAddress(ast.args[1], ctx);
+    if (!at || !model()) return referenceError();
+    const scalar = (node) => {
+      const v = this.evaluateAst(node, ctx);
+      return v?.data?.[0]?.[0] ?? v;
+    };
+    return pivotValue(
+      model(),
+      this.dependencyGraph.sheetMapping.getSheetName(at.sheet),
+      at.row + 1,
+      at.col + 1,
+      scalar(ast.args[0]),
+      ast.args.slice(2).map(scalar),
+      referenceError(),
+    );
+  };
+  // A follower can change while the anchor value stays constant.
+  definitions.CWSSPILL = {
+    method: "spillRange",
+    parameters: [A],
+    vectorizationForbidden: true,
+    isVolatile: true,
+  };
+  add("CWSEXTERNAL", [S, S], ([book, ref]) => externalValue(model(), book, ref, api), {
+    vectorizationForbidden: true,
+  });
+  Plugin.prototype.spillRange = function (ast, ctx) {
+    const at = refAddress(ast.args[0], ctx);
+    if (!at) return referenceError();
+    const sheet = model()?.sheets.find(
+      (s) => s.name === this.dependencyGraph.sheetMapping.getSheetName(at.sheet),
+    );
+    const data = sheet && activeSpill(sheet, at);
+    if (data) return range(data);
+    const anchor = this.dependencyGraph.arrayMapping.getArrayByCorner(at);
+    return anchor?.valueOrUndef() || referenceError();
+  };
   function add(name, parameters, evaluator, options = {}) {
     const method = "excel_" + name;
     Plugin.prototype[method] = function (ast, context) {
-      const dynamic = ["REGEXEXTRACT", "TRIMRANGE", "GROUPBY", "PIVOTBY", "RANDARRAY"].includes(name);
+      const dynamic = ["REGEXEXTRACT", "TRIMRANGE", "GROUPBY", "PIVOTBY", "RANDARRAY", "CWSMATRIX"].includes(
+        name,
+      );
       const address = context.formulaAddress;
       const sheet =
         dynamic &&
@@ -86,6 +158,10 @@ export function registerExcelFunctions(Plugin, api) {
         remember(value);
         return value[0][0];
       };
+      if (name === "CWSMATRIX") {
+        const result = this.evaluateAst(ast.args[0], context);
+        return result?.data ? finish(result.data) : result;
+      }
       if (name === "GROUPBY" || name === "PIVOTBY")
         return finish(evaluateGroup(this, ast, context, api, name === "PIVOTBY"));
       return this.runFunction(ast.args, context, this.metadata(name), (...args) => finish(evaluator(args)));
@@ -134,6 +210,7 @@ export function registerExcelFunctions(Plugin, api) {
   const R = api.rangeType,
     optional = (type) => ({ ...type, optionalArg: true });
   const scalar = { vectorizationForbidden: true };
+  add("CWSMATRIX", [A], null, { ...scalar, enableArrayArithmeticForArguments: true });
   add(
     "TRIMRANGE",
     [R, opt(I, 3), opt(I, 3)],

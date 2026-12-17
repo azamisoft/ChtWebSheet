@@ -3020,7 +3020,7 @@ function syncDataRibbonControls() {
   setRibbonCommandDisabled("data-filter", !hasWorkbook || !protectionAllowsFilter);
   setRibbonCommandDisabled("data-advanced-filter", !hasWorkbook || !protectionAllowsFilter);
   setRibbonCommandDisabled("data-recent-sources", !hasWorkbook || !hasRecentSources);
-  setRibbonCommandDisabled("data-refresh-menu", !hasWorkbook || !hasQueries);
+  setRibbonCommandDisabled("data-refresh-menu", !hasWorkbook || (!hasQueries && !state.model?.excelExternalBooks?.length));
   setRibbonCommandDisabled("data-refresh-all", !hasWorkbook || !canRefreshAll);
   setRibbonCommandDisabled("data-existing-connections", !hasWorkbook || !hasQueries);
   setRibbonCommandDisabled("data-queries-connections", !hasWorkbook || !hasQueries);

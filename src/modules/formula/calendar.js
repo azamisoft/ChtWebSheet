@@ -1,0 +1,75 @@
+// Use civil dates, never Date.parse (time zones and silent rollover differ
+// between browsers). Use the locale only for genuinely ambiguous numbers.
+const eras = [
+  ["明治", "M", 18680908],
+  ["大正", "T", 19120730],
+  ["昭和", "S", 19261225],
+  ["平成", "H", 19890108],
+  ["令和", "R", 20190501],
+];
+const monthNames = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const fullNames =
+  "january february march april may june july august september october november december".split(" ");
+const shortYear = (y) => (y < 30 ? y + 2000 : y < 100 ? y + 1900 : y);
+export function parseCalendar(text, locale) {
+  const s = String(text)
+    .normalize("NFKC")
+    .trim()
+    .replace(/[T ]\d{1,2}:[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?$/i, (s) =>
+      Number(s.slice(1).split(":")[0]) < 24 ? "" : s,
+    );
+  let y, m, d;
+  const jp = s.match(
+    /^(明治|大正|昭和|平成|令和|[MTSHR])\s*(元|\d{1,2})[年./-]\s*(\d{1,2})[月./-]\s*(\d{1,2})日?$/i,
+  );
+  const iso =
+    s.match(/^(\d{4})[年./-]\s*(\d{1,2})[月./-]\s*(\d{1,2})日?$/) || s.match(/^(\d{4})(\d\d)(\d\d)$/);
+  const numeric = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (jp) {
+    const i = eras.findIndex(([name, initial]) => jp[1] === name || jp[1].toUpperCase() === initial);
+    const start = eras[i][2];
+    y = Math.trunc(start / 10000) + (jp[2] === "元" ? 1 : +jp[2]) - 1;
+    m = +jp[3];
+    d = +jp[4];
+    const date = y * 10000 + m * 100 + d;
+    if (date < start || date >= (eras[i + 1]?.[2] ?? Infinity)) return null;
+  } else if (iso) {
+    [, y, m, d] = iso.map(Number);
+  } else if (numeric) {
+    const first = new Intl.DateTimeFormat(locale)
+      .formatToParts(new Date(2001, 1, 3))
+      .find((p) => p.type !== "literal").type;
+    const [a, b, c] = numeric.slice(1).map(Number);
+    if (first === "year" && numeric[3].length === 2) {
+      y = shortYear(a);
+      m = b;
+      d = c;
+    } else {
+      y = shortYear(c);
+      [d, m] = a > 12 || (first === "day" && b <= 12) ? [a, b] : [b, a];
+    }
+  } else {
+    const en =
+      s.match(/^(\d{1,2})[\s-]+([A-Za-z]+)[,\s-]+(\d{2}|\d{4})$/) ||
+      s.replace(/^([A-Za-z]+)\s+(\d{1,2}),?\s+/, "$2 $1 ").match(/^(\d{1,2}) ([A-Za-z]+) (\d{2}|\d{4})$/);
+    if (!en) return null;
+    m = monthNames.findIndex((a, i) => [a, fullNames[i]].includes(en[2].toLowerCase())) + 1;
+    d = +en[1];
+    y = shortYear(+en[3]);
+  }
+  if (
+    y < 1900 ||
+    y > 9999 ||
+    m < 1 ||
+    m > 12 ||
+    d < 1 ||
+    d > (y === 1900 && m === 2 ? 29 : new Date(Date.UTC(y, m, 0)).getUTCDate())
+  )
+    return null;
+  return { year: y, month: m, day: d };
+}
+export function serialForCalendar({ year, month, day }, mac) {
+  if (year === 1900 && month === 2 && day === 29) return 60;
+  const serial = Date.UTC(year, month - 1, day) / 86400000 + 25569;
+  return serial - (mac ? 1462 : serial <= 60 ? 1 : 0);
+}

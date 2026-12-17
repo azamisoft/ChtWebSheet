@@ -31,6 +31,13 @@ export function spillFor(sheet, row, col, formula) {
   if (!entry || entry.blocked || entry.source !== formula) return null;
   return entry.data;
 }
+export function activeSpill(sheet, address) {
+  const id = address.row + 1 + ":" + (address.col + 1);
+  const entry = matrices.get(sheet)?.get(id);
+  if (!entry || entry.blocked) return null;
+  const edit = pending.get(sheet);
+  return entry.source === (edit?.key === id ? edit.source : sheet.cells[id]?.formula) ? entry.data : null;
+}
 export function hasArrayResults(sheet) {
   return Boolean(matrices.get(sheet)?.size);
 }
@@ -42,19 +49,22 @@ export function arrayTarget(sheet, address, name) {
   const key = address.row + 1 + ":" + (address.col + 1);
   const edit = pending.get(sheet);
   const source = edit?.key === key ? edit.source : sheet.cells?.[key]?.formula;
-  if (!source || !new RegExp("^=\\s*(?:_xlfn\\.)?" + name + "\\s*\\(", "i").test(source)) return null;
-  // Exclude compound expressions such as REGEXEXTRACT(...,2)&"-suffix".
-  let depth = 0,
-    quote = "";
-  for (let i = source.indexOf("("); i < source.length; i++) {
-    const c = source[i];
-    if (quote) {
-      if (c === quote) quote = "";
-      continue;
+  if (!source) return null;
+  if (name !== "CWSMATRIX") {
+    if (!new RegExp("^=\\s*(?:_xlfn\\.)?" + name + "\\s*\\(", "i").test(source)) return null;
+    // Exclude compound expressions such as REGEXEXTRACT(...,2)&"-suffix".
+    let depth = 0,
+      quote = "";
+    for (let i = source.indexOf("("); i < source.length; i++) {
+      const c = source[i];
+      if (quote) {
+        if (c === quote) quote = "";
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      if (c === "(") depth++;
+      if (c === ")" && --depth === 0 && source.slice(i + 1).trim()) return null;
     }
-    if (c === '"' || c === "'") quote = c;
-    if (c === "(") depth++;
-    if (c === ")" && --depth === 0 && source.slice(i + 1).trim()) return null;
   }
   if (!matrices.has(sheet)) matrices.set(sheet, new Map());
   const cache = matrices.get(sheet);
@@ -91,10 +101,10 @@ export function syncArrayDependents(hf, model, edited) {
       break;
     }
   }
-  const sheets = model.sheets.filter((s) => matrices.has(s));
-  if (!sheets.length && !injected.has(hf)) return;
-  const maxDepth = sheets.reduce((n, s) => n + matrices.get(s).size, 0) + 1;
-  for (let round = 0; round <= maxDepth; round++) {
+  if (!model.sheets.some((s) => matrices.has(s)) && !injected.has(hf)) return;
+  for (let round = 0; ; round++) {
+    const sheets = model.sheets.filter((s) => matrices.has(s));
+    const maxDepth = sheets.reduce((n, s) => n + matrices.get(s).size, 0) + 1;
     const prev = injected.get(hf) || new Map(),
       next = new Map(),
       changes = [];
@@ -124,7 +134,7 @@ export function syncArrayDependents(hf, model, edited) {
       if (!actual?.formula && (actual?.raw == null || actual.raw === "")) changes.push([at, null]);
     }
     if (!changes.length) return;
-    if (round === maxDepth) throw new Error("Circular array references");
+    if (round >= maxDepth) throw new Error("Circular array references");
     sheets.forEach((s) => synchronizing.add(s));
     try {
       hf.batch(() => {

@@ -22,11 +22,29 @@ The thirteen synthetic workbooks under `scripts/tests/fixtures/office/` reproduc
 | btn, check | Retain the VML form button and its macro name. Keep the checkbox style extension and original boolean value separate from ordinary cell styles. CWS displays the checkbox as a read-only indicator. The browser never runs the imported form button. |
 | spark, prop | Retain the sparkline group and range, and the original custom document properties. |
 | table, visibility | Keep structured calculations, sheet visibility, calculation mode and local names. |
-| getpivot, threed | Preserve unsupported formulas and warn before omitting their unverified caches. These are guard tests, with no claim of formula evaluation. |
+| getpivot, threed | Verify the visible results 30 and 11, preserve the source formulas, and inspect both saved caches after editing H2 and reopening. |
 
 The suite also combines controls with notes, cell pictures with dynamic arrays, and a local PivotTable with an external cache. A separate binary metadata test checks printer settings on two different worksheets, including the actual relationship targets and byte content. External sources remain opaque and are never fetched by these tests. CWS retains supported connection definitions and warns about the unavailable refresh. It does not implement the external provider. The cancellation case adds an unhandled XML part and a worksheet extension and verifies that declining the compatibility dialog prevents the download.
 
 Use a fresh fixture directory for each SDK run. Keep original files when the compatibility dialog flags unhandled parts. The package inventory covers identifiable parts and worksheet extensions. It cannot infer every semantic change within a rebuilt XML element.
+
+## Formula calculation and reference coverage
+
+`scripts/tests/excel-formula-engine.test.mjs` exercises nine areas in the browser and in focused parser tests. With `CWS_NATIVE_FIXTURE_DIR` set, six additional `engine-*.xlsx` packages go through the Open XML SDK. The SDK verifies structure and relationships. Desktop Excel recalculation remains a separate manual check.
+
+| Area | Acceptance checks |
+| --- | --- |
+| GETPIVOTDATA | Resolve the requested measure and member using the visible report. Reference arguments can supply field and item names. An unavailable member returns `#REF!`. |
+| 3D references | Expand inclusive tab spans in aggregates. Check reversed order, spaces, renamed endpoints, text literals, a missing sheet and recalculation after an edit on the middle sheet. |
+| Table references | Resolve qualified columns, nested data ranges and current-row spans against the correct table. Change a precedent on the source sheet. |
+| Dynamic arrays | Recalculate spills, direct follower ranges and `#` dependents on another sheet when the shape changes but the first value does not. Resize `SEQUENCE` from a cell and nest `FILTER`, `UNIQUE` and `SORT`. Write Excel's `ANCHORARRAY` reference and verify the reopened values. |
+| LET and LAMBDA | Check local shadowing, captured parameters, immediate invocation, a recursive workbook name, lazy termination and a nested REDUCE. A recursion guard returns a numeric error for excessive recursion. |
+| GROUPBY and PIVOTBY | Check nested horizontal and vertical reducer vectors, variance, standard deviation, named and two-argument reducers, sorting, filters, and totals. |
+| External workbooks | Read cached worksheet cells without opening target URLs. Use Data → Refresh menu → Workbook Links to select a local source file for update or replacement. Verify the unchanged original parts, refresh, undo, redo and reimport. An address absent from the cache returns `#REF!`. This does not run external queries or macros. |
+| Circular calculation | Use the workbook iteration settings for numeric cycles. Check a cross-sheet cycle, an independent cycle, dependent edits, source formula persistence and cancellation after failure to converge. A nonconvergent cycle displays `#NUM!` and does not save an invented numeric result. |
+| Date systems | Check Japanese era transitions, full-width characters, locale-dependent month and day order, invalid dates, Excel serial 60, the 1904 epoch, and numeric and formatted results after reload. |
+
+The negative save tests also enter an unsupported function and decline the compatibility prompt. No new download may be created.
 
 ## Where to look
 
@@ -106,7 +124,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks forty-three exported fixtures in read-only mode. These cover structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 49 exported fixtures in read-only mode. These cover the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 

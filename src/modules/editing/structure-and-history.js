@@ -3048,6 +3048,7 @@ function hasHistoryPayload(entry) {
         entry.scenariosAfter ||
         entry.relationshipsBefore ||
         entry.relationshipsAfter ||
+        entry.externalBefore ||
         entry.dataModelBefore ||
         entry.dataModelAfter ||
         entry.workbookThemeBefore ||
@@ -3139,6 +3140,8 @@ function applyHistoryEntry(entry, direction) {
     const sheet = activeSheet();
     let restoredWorkbookView = null;
     let restoredWorkbookWindowRecord = null;
+    const external = direction==="undo" ? entry.externalBefore : entry.externalAfter;
+    if(external) state.model.excelExternalBooks=external;
     const sheetSnapshots = direction === "undo" ? entry.sheetsBefore : entry.sheetsAfter;
     const sheetSnapshot = direction === "undo" ? entry.sheetBefore : entry.sheetAfter;
 	    if (sheetSnapshots?.length) {

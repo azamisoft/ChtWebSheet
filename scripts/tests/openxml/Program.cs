@@ -18,6 +18,7 @@ names = [.. names, "timeline", "dynamic", "floating","percent"];
 names = [.. names, "timeline-again", "members", "members-again", "grouped", "calendar", "subtotal-field"];
 names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","btn","check","spark","prop","table","visibility","getpivot","threed" }.Select(n => "office-" + n)];
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
+names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -51,6 +52,11 @@ foreach (var path in paths)
       "office-spark" => Nodes(sheets[0], "sparkline")==1,
       "office-prop" => doc.CustomFilePropertiesPart != null,
       "office-getpivot" => SharesCache(1),
+      "engine-external" => book.ExternalWorkbookParts.Count()==1 && book.ExternalWorkbookParts.Single().ExternalRelationships.Count()==1,
+      "engine-references" => sheets.SelectMany(s => s.TableDefinitionParts).Count()==1,
+      "engine-nested" or "engine-groups" => book.CellMetadataPart != null && Nodes(sheets[0],"f")>0,
+      "engine-iterations" => book.Workbook.CalculationProperties?.Iterate?.Value == true,
+      "engine-dates" => book.Workbook.WorkbookProperties?.Date1904?.Value == true,
       "office-table" => sheets[0].TableDefinitionParts.Count()==1,
       "office-hidden" or "office-filter" or "office-visibility" or "office-threed" => pivots.Count==0,
       "dynamic" => SharesCache(1) && sheets.SelectMany(s => s.TableDefinitionParts).Count() == 1,

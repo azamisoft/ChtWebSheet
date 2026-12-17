@@ -23,6 +23,7 @@ This is a source-organization change, not yet a complete elimination of shared a
 
 ## Excel compatibility and tests
 
+- `src/modules/formula/excel-references.js` expands 3D, spill, external and callable-name references for the engine. `lexical.js` binds local expressions, `pivot-value.js` reads visible pivot results, `iterations.js` recalculates cyclic numeric components, and `calendar.js` parses civil dates. `src/modules/workbook/excel-external-links.js` owns Excel link parts, caches and staged local refresh. See `scripts/tests/excel-formula-engine.test.mjs` for the browser checks.
 - `src/modules/formula/excel-functions.js` registers the extra Excel functions and translates formula names. `excel-text.js` handles Japanese character widths and phonetic runs. `excel-regex.js` owns the embedded PCRE2 engine.
 - `src/modules/formula/excel-arrays.js` keeps calculated matrices and derived engine cells scoped to the active calculation. `src/modules/workbook/excel-arrays.js` handles Excel dynamic-array metadata.
 - `src/modules/workbook/excel-compatibility.js` coordinates import, export and loss warnings. `excel-pivots.js` retains local pivot and slicer parts. `excel-pivot-writer.js` generates shared caches, grouped items and native PivotTables. `excel-slicer-writer.js` binds pivot and structured table slicer caches to worksheet controls, table column IDs and drawing anchors. The optional Microsoft SDK checks are in `scripts/tests/openxml/`.

@@ -6,7 +6,27 @@ function key(items) {
   return JSON.stringify(items.map((x) => (typeof x === "string" ? x.toLowerCase() : x)));
 }
 
+function variance(nums, sample) {
+  if (nums.length <= Number(sample)) return null;
+  let mean = 0,
+    ss = 0,
+    index = 0;
+  for (const v of nums) {
+    const delta = v - mean;
+    mean += delta / ++index;
+    ss += delta * (v - mean);
+  }
+  return ss / (index - Number(sample));
+}
 const reducers = {
+  "VAR.S": (nums) => variance(nums, true),
+  "VAR.P": (nums) => variance(nums, false),
+  "STDEV.S": (nums) => (nums.length > 1 ? Math.sqrt(variance(nums, true)) : null),
+  "STDEV.P": (nums) => (nums.length ? Math.sqrt(variance(nums, false)) : null),
+  VAR: (nums) => variance(nums, true),
+  VARP: (nums) => variance(nums, false),
+  STDEV: (nums) => reducers["STDEV.S"](nums),
+  STDEVP: (nums) => reducers["STDEV.P"](nums),
   SUM: (nums) => nums.reduce((a, b) => a + b, 0),
   COUNT: (nums) => nums.length,
   COUNTA: (_, values) => values.filter((v) => !blank(v)).length,
@@ -183,8 +203,9 @@ export function groupedMatrix(
     if (filter) {
       const include = filter[i][0];
       if (include?.type) return include;
-      if (!include || blank(include)) continue;
+      if (blank(include)) continue;
       if (!["boolean", "number"].includes(typeof include)) return invalid;
+      if (!include) continue;
     }
     data.push({ row: rows[i].map(field), col: columns?.[i].map(field), val: values[i] });
   }

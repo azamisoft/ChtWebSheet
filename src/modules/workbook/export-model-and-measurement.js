@@ -318,7 +318,7 @@ function excelWorkbookCalcPrXml(model) {
     properties.fullPrecision === false ? 'fullPrecision="0"' : "",
     properties.iterate ? 'iterate="1"' : "",
     properties.iterate ? `iterateCount="${Math.max(1, Math.round(Number(properties.iterateCount) || 100))}"` : "",
-    properties.iterate ? `iterateDelta="${Number(properties.iterateDelta) || 0.001}"` : "",
+    properties.iterate ? `iterateDelta="${Number(properties.iterateDelta ?? 0.001)}"` : "",
   ].filter(Boolean);
   return `<calcPr ${attributes.join(" ")}/>`;
 }
@@ -2125,7 +2125,7 @@ function excelExportScalarValue(value, cell = {}, options = {}) {
     const serial = dateToExcelSerial(value);
     return options.date1904 && isDateFormat(cell.numFmt) ? excelSerial1900To1904(serial) : serial;
   }
-  if (typeof value === "number" && options.date1904 && isDateFormat(cell.numFmt)) {
+  if (typeof value === "number" && !cell.formula && options.date1904 && isDateFormat(cell.numFmt)) {
     return excelSerial1900To1904(value);
   }
   return value;

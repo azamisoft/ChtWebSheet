@@ -4,6 +4,7 @@ import { groupedMatrix } from "./grouping.js";
 // defined name. Evaluating it as a range first would produce #NAME?.
 function operation(node, plugin, context, api) {
   if (node?.type === "NAMED_EXPRESSION") return node.expressionName.replace(/^_(?:xlfn|xleta)\./i, "");
+  if (node?.procedureName === "CWSNAMED") node = { ...node.args[1], self: node.args[0].value };
   const lambda = api.webSheetFormulaLambdaSpec(node);
   if (lambda) {
     if (![1, 2].includes(lambda.names.length)) return null;
@@ -40,8 +41,9 @@ export function evaluateGroup(plugin, ast, context, api, pivot) {
   const fn = args[pos];
   let nodes = [[fn]];
   if (fn.type === "ARRAY") nodes = fn.args;
-  if (fn.procedureName === "HSTACK") nodes = [fn.args];
-  if (fn.procedureName === "VSTACK") nodes = fn.args.map((x) => [x]);
+  const flatten = (node) => (node?.procedureName === fn.procedureName ? node.args.flatMap(flatten) : [node]);
+  if (fn.procedureName === "HSTACK") nodes = [flatten(fn)];
+  if (fn.procedureName === "VSTACK") nodes = flatten(fn).map((x) => [x]);
   if (nodes.length > 1 && nodes.some((row) => row.length !== 1)) return invalid;
   const ops = nodes.flat().map((node) => operation(node, plugin, context, api));
   if (ops.some((x) => !x)) return invalid;

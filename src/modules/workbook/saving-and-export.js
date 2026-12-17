@@ -1,3 +1,4 @@
+import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
 import { excelReport } from "./excel-compatibility.js";
@@ -1187,7 +1188,9 @@ function implicitCellDisplayText(cell) {
 function getCellFormula(sheetId, row, col) {
   if (!state.hf || sheetId == null) return null;
   try {
-    return state.hf.getCellFormula({ sheet: sheetId, row: row - 1, col: col - 1 });
+    const at = { sheet: sheetId, row: row - 1, col: col - 1 };
+    if (iterationStatus(state.hf,at)) return state.model.sheets.find(s=>s.name===state.hf.getSheetName(sheetId))?.cells[cellKey(row,col)]?.formula;
+    return state.hf.getCellFormula(at);
   } catch {
     return null;
   }
@@ -1733,7 +1736,7 @@ function displayValue(value, numFmt = "") {
   if (typeof value === "number") {
     const primaryFormat = primaryExcelFormatSection(numFmt);
     if (isElapsedTimeFormat(primaryFormat)) return formatElapsedTimeForFormat(value, primaryFormat);
-    if (isDateFormat(primaryFormat)) return formatDateForFormat(excelSerialToDate(value), primaryFormat);
+    if (isDateFormat(primaryFormat)) return formatDateForFormat(excelSerialToDate(value>=0 && value<60 ? value+1 : value), primaryFormat, Math.floor(value)===60);
     if (/%/.test(primaryFormat)) return `${formatNumberForFormat(value * 100, primaryFormat)}%`;
     const currency = currencySymbol(primaryFormat);
     if (currency) return `${currency}${formatNumberForFormat(value, primaryFormat)}`;
@@ -1817,7 +1820,7 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
 
 
 
-function formatDateForFormat(date, numFmt = "") {
+function formatDateForFormat(date, numFmt = "", phantomLeapDay = false) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
   const section = primaryExcelFormatSection(numFmt);
   if (!isDateFormat(section)) return date.toLocaleDateString();
@@ -1853,8 +1856,8 @@ function formatDateForFormat(date, numFmt = "") {
     m: String(date.getMonth() + 1),
     dddd: weekdayNamesLong[date.getDay()],
     ddd: weekdayNamesShort[date.getDay()],
-    dd: pad2(date.getDate()),
-    d: String(date.getDate()),
+    dd: pad2(phantomLeapDay ? 29 : date.getDate()),
+    d: String(phantomLeapDay ? 29 : date.getDate()),
     hh: pad2(uses12HourClock ? hour12 : hour24),
     h: String(uses12HourClock ? hour12 : hour24),
     ss: pad2(date.getSeconds()),

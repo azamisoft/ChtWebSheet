@@ -430,13 +430,15 @@ function createWebSheetFormulaPluginClass() {
   letFunction(ast, state) {
     const args = ast.args || [];
     if (args.length < 3 || args.length % 2 === 0) return webSheetFormulaError(ErrorType.VALUE);
-    const env = new Map();
+    const env = new Map(ast.scope);
+    const local = new Set();
     for (let index = 0; index < args.length - 1; index += 2) {
       const name = webSheetFormulaLetName(args[index]);
-      if (!name) return webSheetFormulaError(ErrorType.VALUE);
+      if (!name || local.has(name)) return webSheetFormulaError(ErrorType.VALUE);
+      local.add(name);
       const value = webSheetFormulaLetAstValue(args[index + 1], state, this, env);
       if (value instanceof CellError) return value;
-      env.set(name, value);
+      env.set(name, value?.procedureName === 'LAMBDA' ? {...value, self:name} : value);
     }
     return webSheetFormulaLetAstValue(args[args.length - 1], state, this, env);
   }

@@ -700,7 +700,7 @@ function worksheetToModel(
     for (let colNumber = 1; colNumber <= colCount; colNumber += 1) {
       const cell = worksheet.getCell(rowNumber, colNumber);
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
-      if (dynamicCall.test(cellModel.formula) && cell.value?.shareType === "array") {
+      if ((dynamicCall.test(cellModel.formula) || /(?:#|\b(?:LET|MAP|FILTER|UNIQUE|SORT|VSTACK|HSTACK|SEQUENCE|ANCHORARRAY)\s*\()/i.test(cellModel.formula)) && cell.value?.shareType === "array") {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
         if (bounds?.top === rowNumber && bounds.left === colNumber) arrayRanges.push(bounds);
       }
