@@ -1,5 +1,6 @@
 import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
 import { iterationStatus } from "../formula/iterations.js";
+import { readModelManifest, writeModelManifest } from "./pivot-model.js";
 import {readOriginals,restoreAndCheck} from "./excel-original-parts.js";
 import {prepareChartNames,readPivotCharts} from "./excel-pivot-charts.js";
 import {overlappingHiddenRows,readHiddenRows,writeHiddenRows} from "./excel-row-visibility.js";
@@ -151,6 +152,7 @@ export async function captureExcelParts(buffer, model, theme) {
     .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
     .map(([key]) => key);
   await readOriginals(zip,model,styleXml,pivotOwners);
+  readModelManifest(model, bookXml);
   await capturePivots(zip, model, bookXml, pivotOwners);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
   for (const { name, root } of pivotOwners) {readPivotLayouts(root, sheets.get(name), model);readPivotCharts(sheets.get(name))}
@@ -302,6 +304,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await writeTableSlicers(zip,model,types,report);
   await markDynamicArrays(zip,model,types);
   await writeExternalBooks(zip,model,types);
+  await writeModelManifest(model, zip, report);
   const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
   if (orderFontProperties(styles) || styleIds.size || changedStyles) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
@@ -375,6 +378,11 @@ export function excelReport() {
         "マクロは XLSM で保存してください",
         "Use XLSM to keep VBA macros",
         "请保存为 XLSM 以保留宏",
+      ),
+      pivotSnapshot: pick(
+        "複数テーブルのピボットはスナップショットです。元データの更新には CWS を使用してください",
+        "Multi-table pivots use a snapshot. Refresh the joined data in CWS",
+        "多表透视表使用快照，请在 CWS 刷新关联数据",
       ),
       pivotRefresh: pick(
         "元データが変更されています。Excel でピボットテーブルを更新してください",

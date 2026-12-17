@@ -1,3 +1,4 @@
+import {rowWidth} from "../workbook/pivot-analytics.js";
 import {bindPivotSource} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
 import { reportStamp,initialLayout } from "../workbook/pivot-layout.js";
@@ -1662,7 +1663,7 @@ function recommendedChartTypeForSelection() {
 export function pivotChartData(sheet, report, type) {
   const l = report.pivotLayout || initialLayout(report.pivotSource);
   const depth = report.pivotLayout ? 1 : report.pivotHeaderDepth || 1;
-  const n = l.display === "compact" && l.rows.length ? 1 : l.rows.length;
+  const n = rowWidth(l);
   const { top, left, bottom, right } = report.range;
   const first = top + depth,
     last = bottom - Number(!!l.totals?.bottom && !!l.rows.length && bottom > first);

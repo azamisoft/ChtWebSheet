@@ -275,3 +275,63 @@
   line-height: 1;
   padding: 2px;
 }
+
+.pivot-chart-fields {
+  display: flex;
+  position: absolute;
+  flex-wrap: wrap;
+  align-content: space-between;
+  pointer-events: none;
+  padding: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+  gap: 3px;
+}
+.pivot-chart-fields > div {
+  display: flex;
+  max-width: 100%;
+  gap: 3px;
+}
+.pivot-chart-fields > div:empty {
+  display: none;
+}
+.pivot-chart-fields select {
+  pointer-events: auto;
+  max-width: 140px;
+  min-width: 42px;
+  height: 23px;
+  padding: 0 4px;
+  font: 11px system-ui;
+  border: 1px solid #a2afbf;
+  color: #1e3547;
+  background: #f4f7fa;
+  border-radius: 4px;
+}
+.pivot-chart-fields select:focus-visible {
+  outline: 2px solid #137c74;
+}
+.pivot-chart-rows {
+  flex-basis: 100%;
+}
+#pivotPanel [data-timeline-connections] {
+  min-width: 0;
+  border: 1px solid #c7d6df;
+  border-radius: 5px;
+}
+#pivotPanel [data-period-levels] {
+  flex-wrap: wrap;
+}
+
+.pivot-cache-body {
+  overflow: auto;
+}
+.pivot-cache-body table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.pivot-cache-body :is(td, th) {
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid #dadfe6;
+  white-space: nowrap;
+}

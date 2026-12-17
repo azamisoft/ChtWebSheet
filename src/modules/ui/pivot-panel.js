@@ -1,3 +1,4 @@
+import { externalRows } from "../workbook/excel-pivot-layout.js";
 import { renderOptions, optionsText, rememberOptions } from "./pivot-options.js";
 import { editSlicer } from "./pivot-slicer.js";
 import { styleTableSlicer } from "../workbook/pivot-update.js";
@@ -11,6 +12,7 @@ import { autoFilterCellValue, normalizeAutoFilterCriterion } from "../data/filte
 import { tableAutoFilterRange } from "../workbook/tables-and-validation.js";
 import { readPivotSource, updateReport, copyToSource, updateTableSlicer } from "../workbook/pivot-update.js";
 import {
+  reportMatrix,
   pivotLabels,
   sourceKey,
   zones,
@@ -22,6 +24,22 @@ import {
 } from "../workbook/pivot-layout.js";
 
 const messages = {
+  offline: [
+    "外部キャッシュの分析（オフライン）",
+    "External cache analysis (offline)",
+    "外部缓存分析（离线）",
+  ],
+  noCache: [
+    "利用可能な明細がありません。外部接続は更新されていません。",
+    "No usable detail records. The connection was not refreshed.",
+    "没有可用的明细记录，未刷新外部连接。",
+  ],
+  localOnly: [
+    "保存済みの明細のみ。元のレポートには反映されません。",
+    "Saved rows only. The original report is unchanged.",
+    "仅分析已保存的明细，不修改原报表。",
+  ],
+  all: ["すべて", "All", "全部"],
   title: ["ピボットテーブル", "PivotTable", "数据透视表"],
   rows: ["行", "Rows", "行"],
   columns: ["列", "Columns", "列"],
@@ -95,6 +113,7 @@ let panel,
   chooser = false;
 function mount() {
   const host = document.getElementById("sheetHost");
+  bindChartFields(host);
   panel = document.createElement("aside");
   panel.id = "pivotPanel";
   panel.dataset.cwsNoTranslate = "";
@@ -119,9 +138,12 @@ function mount() {
   position();
 }
 function target() {
-  const tables = activeSheet()?.tables;
-  if (!tables?.length) return;
-  const first = tables.find((t) => t.pivotSource) || tables.find((t) => t.tableSlicers?.length);
+  const { tables = [], externalPivotViews = [] } = activeSheet() || {};
+  const selectedCache = selectedTable(externalPivotViews);
+  if (selectedCache) return selectedCache;
+  if (!tables.length) return externalPivotViews[0];
+  const first =
+    tables.find((t) => t.pivotSource) || tables.find((t) => t.tableSlicers?.length) || externalPivotViews[0];
   const selected = selectedTable(tables);
   if (selected && (selected.tableSlicers?.length || (chooser && !selected.pivotSource))) return selected;
   if (!first || !state.selected || tables.length === 1) return first;
@@ -283,6 +305,12 @@ export function renderPivotPanel(force = false) {
   close.title = label("close");
   const alert = element(panel, "div", null, "pivot-alert");
   alert.setAttribute("role", "alert");
+  if (table.externalCache) {
+    head.querySelector("strong").textContent = label("offline");
+    refresh.remove();
+    renderCache(table, alert);
+    return;
+  }
   if (!table.pivotSource) {
     refresh.onclick = () => renderPivotPanel(true);
     renderTableSlicers(table, alert);
@@ -470,6 +498,15 @@ export function renderPivotPanel(force = false) {
     });
   }
   renderOptions({
+    related: state.model.sheets.flatMap((sheet) =>
+      (sheet.tables || [])
+        .filter((t) => t.pivotSource && sourceKey(t.pivotSource) === sourceKey(table.pivotSource))
+        .map((t) => ({
+          sheet,
+          t,
+          layout: t === table ? layout : t.pivotLayout || initialLayout(t.pivotSource),
+        })),
+    ),
     panel,
     table,
     layout,
@@ -520,4 +557,150 @@ export function renderPivotPanel(force = false) {
   ).dataset.pivotCopy = "";
   element(panel, "p", label("link"), "pivot-hint");
   panel.scrollTop = chooser ? 0 : top;
+}
+
+// Chart controls address a report by identity, including when several
+// reports share a sheet. Use the same validation and undo path as the panel.
+export function chartFields(sheet, image, style) {
+  const chart = image.chart;
+  if (!chart?.pivotId || chart.pivotButtons?.dropZonesVisible === false) return "";
+  const table = sheet.tables?.find((t) => t.pivotSource && t.id === chart.pivotId);
+  if (!table) return "";
+  const layout = table.pivotLayout || initialLayout(table.pivotSource);
+  const data = readPivotSource(table.pivotSource);
+  if (!data) return "";
+  const layer = document.createElement("div");
+  layer.className = "pivot-chart-fields";
+  layer.setAttribute("style", style);
+  layer.dataset.report = table.id;
+  for (const [mode, flag, fields] of [
+    [
+      "filters",
+      "dropZoneFilter",
+      Object.keys(layout.filters || {})
+        .map(Number)
+        .filter((i) => !layout.rows.includes(i) && !layout.columns.includes(i)),
+    ],
+    ["values", "dropZoneData", layout.values.map((v, i) => i)],
+    ["columns", "dropZoneSeries", layout.columns],
+    ["rows", "dropZoneCategories", layout.rows],
+  ]) {
+    if (chart.pivotButtons?.[flag] === false) continue;
+    const line = element(layer, "div", null, "pivot-chart-" + mode);
+    for (const id of fields) {
+      const measure = mode === "values" ? layout.values[id] : null;
+      const field = measure ? measure.field : id;
+      const title = measure?.caption || data.headers[field];
+      const sel = element(line, "select");
+      sel.dataset.pivotButton = mode;
+      sel.dataset.index = id;
+      sel.setAttribute("aria-label", label(mode) + " · " + title);
+      if (measure) {
+        for (const op of summaries) sel.add(new Option(label(op) + " / " + title, op, measure.op === op));
+      } else {
+        const selected = layout.filters?.[id] || [];
+        const values = new Map(data.records.map((r) => [itemKey(r[id]), r[id] ?? label("blank")]));
+        sel.add(new Option(title + " · " + label("all"), "", !selected.length));
+        if (selected.length > 1) sel.add(new Option(title + " · " + selected.length, "multi", true));
+        for (const [k, v] of values)
+          sel.add(new Option(title + " · " + v, k, selected.length === 1 && selected.includes(k)));
+      }
+      sel.title = sel.querySelector("[selected]")?.textContent || title;
+    }
+  }
+  return layer.outerHTML;
+}
+function bindChartFields(host) {
+  for (const ev of ["mousedown", "pointerdown", "click", "keydown"])
+    host.addEventListener(
+      ev,
+      (e) => {
+        if (e.target.closest("[data-pivot-button]")) e.stopPropagation();
+      },
+      true,
+    );
+  host.addEventListener(
+    "change",
+    (e) => {
+      const el = e.target.closest("[data-pivot-button]");
+      if (!el) return;
+      e.stopPropagation();
+      const table = activeSheet()?.tables?.find(
+        (t) => t.pivotSource && String(t.id) === el.closest("[data-report]").dataset.report,
+      );
+      if (!table || el.value === "multi") return;
+      const next = structuredClone(table.pivotLayout || initialLayout(table.pivotSource)),
+        id = Number(el.dataset.index);
+      if (el.dataset.pivotButton === "values") next.values[id].op = el.value;
+      else if (el.value) (next.filters ??= {})[id] = [el.value];
+      else if (next.filters) {
+        if (el.dataset.pivotButton === "filters") next.filters[id] = [];
+        else delete next.filters[id];
+      }
+      try {
+        updateReport(table, next, false, label);
+        renderPivotPanel(true);
+      } catch (error) {
+        renderPivotPanel(true);
+        panel.querySelector(".pivot-alert").textContent = error.message;
+      }
+    },
+    true,
+  );
+}
+
+function renderCache(view, alert) {
+  let data;
+  try {
+    data = externalRows(state.model, view.externalCache);
+  } catch {
+    data = null;
+  }
+  if (!data) {
+    alert.textContent = label("noCache");
+    return;
+  }
+  const { headers, records } = data;
+  element(panel, "strong", view.name);
+  element(panel, "p", label("localOnly"));
+  function choice(zone, names, selected) {
+    const line = element(panel, "label", label(zone), "pivot-row");
+    const sel = element(line, "select");
+    sel.dataset.cacheField = zone;
+    names.forEach((name, i) => sel.add(new Option(name, String(i))));
+    sel.selectedIndex = Math.max(0, selected);
+    sel.onchange = update;
+    return sel;
+  }
+  const index = headers.findIndex((_, i) => records.some((r) => Number.isFinite(r[i])));
+  const row = choice(
+    "rows",
+    headers,
+    headers.findIndex((_, i) => i !== index),
+  );
+  const col = choice("columns", ["—", ...headers], 0);
+  const dataField = choice("values", headers, index);
+  const op = choice("values", summaries.map(label), index < 0 ? 2 : 0);
+  const results = element(panel, "div", null, "pivot-cache-body");
+  function update() {
+    results.replaceChildren();
+    const layout = {
+      ...initialLayout({}),
+      rows: [+row.value],
+      columns: col.value === "0" ? [] : [+col.value - 1],
+      values: [{ field: +dataField.value, op: summaries[+op.value] }],
+    };
+    let matrix;
+    try {
+      if (validLayout(layout, headers.length)) matrix = reportMatrix(layout, headers, records, label);
+    } catch {}
+    alert.textContent = matrix ? "" : label("invalid");
+    if (!matrix) return;
+    const grid = element(results, "table");
+    matrix.forEach((values, i) => {
+      const line = element(grid, "tr");
+      for (const value of values) element(line, i ? "td" : "th", value);
+    });
+  }
+  update();
 }

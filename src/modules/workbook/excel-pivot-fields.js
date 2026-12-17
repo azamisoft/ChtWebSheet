@@ -1,7 +1,7 @@
 import { escapeXml, child, children, descendants } from "./excel-xml.js";
 import { itemKey } from "./pivot-layout.js";
 import { groupValue, isoDay, periods } from "./pivot-analytics.js";
-import { compileCalculation } from "./pivot-calculations.js";
+import { compileCalculation, excelCalculation as formula, orderedItems } from "./pivot-calculations.js";
 
 // Cache indexes address source dictionary entries. A grouped pivot field can
 // have a different index as well as a different item dictionary.
@@ -10,18 +10,6 @@ const quote = (name) =>
   /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^[a-z]{1,3}\d+$/i.test(name)
     ? name
     : "'" + name.replaceAll("'", "''") + "'";
-function formula(tokens, ref) {
-  const stack = [];
-  for (const t of tokens) {
-    if (typeof t === "number") stack.push(String(t));
-    else if (typeof t === "object") stack.push(ref(t.ref));
-    else {
-      const right = stack.pop();
-      stack.push(t === "neg" ? "(-" + right + ")" : "(" + stack.pop() + t + right + ")");
-    }
-  }
-  return stack[0];
-}
 function distinct(values) {
   const keys = new Map();
   for (const [i, v] of values.entries()) {
@@ -73,13 +61,13 @@ function calendarBins(days, g) {
     attrs: 'groupBy="' + g.kind + 's" startDate="' + low + 'T00:00:00" endDate="' + high + 'T00:00:00"',
   };
 }
-function dateStamp(value) {
+export function dateStamp(value) {
   const day = isoDay(value);
   if (!day || day === "1900-02-29" || day.startsWith("9999-") || Number(day.slice(0, 4)) < 1900) return;
   const time =
     typeof value === "number"
       ? new Date(Math.round((value - Math.floor(value)) * 86400000)).toISOString().slice(11, 19)
-      : String(value).match(/[T ](\d\d:\d\d:\d\d)/)?.[1] || "00:00:00";
+      : String(value).match(/[T ](\d\d:\d\d:\d\d)/i)?.[1] || "00:00:00";
   return day + "T" + time;
 }
 export function compileNativeFields(l, fields, dicts) {
@@ -103,13 +91,7 @@ export function compileNativeFields(l, fields, dicts) {
     const stamps = column.dict.values.map(dateStamp);
     const t = l.timelines?.[i];
     if (t && ((t.start && !dateStamp(t.start)) || (t.end && !dateStamp(t.end)))) return null;
-    if (
-      !stamps.length ||
-      stamps.some((x) => !x) ||
-      new Set(stamps).size !== stamps.length ||
-      l.slicers.includes(i)
-    )
-      return null;
+    if (!stamps.length || stamps.some((x) => !x) || new Set(stamps).size !== stamps.length) return null;
     const sorted = [...stamps].sort();
     column.dates = { stamps, first: sorted[0], last: sorted.at(-1) };
   }
@@ -117,14 +99,15 @@ export function compileNativeFields(l, fields, dicts) {
     const i = +k,
       c = columns[i],
       raw = c.dict.values;
-    if (l.slicers.includes(i) || raw.some((v) => v == null)) return null;
+    if (raw.some((v) => v == null)) return null;
+    const separate = l.slicers.includes(i) || !!l.filters?.[i] || g.levels?.length;
     const range =
       g.kind === "number"
         ? numericBins(raw, g)
         : c.dates && g.kind !== "custom"
           ? calendarBins([c.dates.first.slice(0, 10), c.dates.last.slice(0, 10)], g)
           : null;
-    if (range) {
+    if (range && !separate) {
       const members = distinct(range.names);
       if (!members || !raw.every((v) => members.keys.has(itemKey(groupValue(v, g))))) return null;
       c.group =
@@ -139,36 +122,42 @@ export function compileNativeFields(l, fields, dicts) {
     } else {
       // Month/quarter buckets spanning years are composite keys in CWS.
       // Excel's single month axis would silently merge January across years.
-      if (g.kind === "number") return null;
-      const grouped = raw.map((v) => String(groupValue(v, g)));
-      const members = distinct([...new Map(grouped.map((v) => [itemKey(v), v])).values()]);
-      if (!members || members.values.some((v) => v.length > 255)) return null;
-      const links = grouped.map((v) => '<x v="' + members.keys.get(itemKey(v)) + '"/>').join("");
-      const mode = g.kind === "custom" ? "Group" : g.kind;
-      let name = c.name.slice(0, 228) + " (" + mode + ")",
-        suffix = 1;
-      while (names.has(itemKey(name))) name = c.name.slice(0, 228) + " (" + mode + " " + ++suffix + ")";
-      names.add(itemKey(name));
-      axes[i] = columns.length;
-      c.group = '<fieldGroup par="' + axes[i] + '"/>';
-      columns.push({
-        name,
-        source: i,
-        members,
-        group:
-          '<fieldGroup base="' +
-          i +
-          '"><discretePr count="' +
-          raw.length +
-          '">' +
-          links +
-          "</discretePr>" +
-          stringItems(members.values) +
-          "</fieldGroup>",
-      });
+      const levels = g.levels || [g.kind];
+      axes[i] = [];
+      for (const kind of levels) {
+        const grouped = raw.map((v) => String(groupValue(v, { ...g, kind })));
+        const members = distinct([...new Map(grouped.map((v) => [itemKey(v), v])).values()]);
+        if (!members || members.values.some((v) => v.length > 255)) return null;
+        const links = grouped.map((v) => '<x v="' + members.keys.get(itemKey(v)) + '"/>').join("");
+        const mode = kind === "custom" ? "Group" : kind;
+        let name = c.name.slice(0, 228) + " (" + mode + ")",
+          suffix = 1;
+        while (names.has(itemKey(name))) name = c.name.slice(0, 228) + " (" + mode + " " + ++suffix + ")";
+        names.add(itemKey(name));
+        const parent = axes[i].at(-1);
+        axes[i].push(columns.length);
+        c.group = '<fieldGroup par="' + columns.length + '"/>';
+        columns.push({
+          name,
+          source: i,
+          members,
+          group:
+            "<fieldGroup " +
+            (parent == null ? "" : 'par="' + parent + '" ') +
+            'base="' +
+            i +
+            '"><discretePr count="' +
+            raw.length +
+            '">' +
+            links +
+            "</discretePr>" +
+            stringItems(members.values) +
+            "</fieldGroup>",
+        });
+      }
     }
   }
-  for (const it of l.items || []) {
+  for (const it of orderedItems(l.items)) {
     const i = it.field,
       c = columns[i];
     if (!dimensions.includes(i)) continue;
@@ -181,9 +170,9 @@ export function compileNativeFields(l, fields, dicts) {
     )
       return null;
     const labels = new Map(
-      c.dict.values.filter((v) => v != null).map((v) => [String(v).toLowerCase(), String(v)]),
+      c.members.values.filter((v) => v != null).map((v) => [String(v).toLowerCase(), String(v)]),
     );
-    if (labels.size !== c.dict.values.filter((v) => v != null).length) return null;
+    if (labels.size !== c.members.values.filter((v) => v != null).length) return null;
     if (
       it.calc.some((t) => typeof t === "object" && (!labels.has(t.ref) || /[\[\]]/.test(labels.get(t.ref))))
     )
@@ -212,7 +201,7 @@ export function compileNativeFields(l, fields, dicts) {
       measures.push(v);
       continue;
     }
-    if (v.op !== "SUM" || v.caption.length > 255) return null;
+    if (v.caption.length > 255) return null;
     const expr = formula(v.calc, (i) => quote(fields[i]));
     if (expr.length > 8192) return null;
     let field = columns.findIndex((c) => c.name === v.caption && c.formula === expr);
@@ -224,11 +213,11 @@ export function compileNativeFields(l, fields, dicts) {
     }
     measures.push({ ...v, field });
   }
-  const rows = l.rows.map((i) => axes[i]),
-    columnsAxis = l.columns.map((i) => axes[i]);
+  const rows = l.rows.flatMap((i) => axes[i]),
+    columnsAxis = l.columns.flatMap((i) => axes[i]);
   const indexes = (ids, groups) =>
     groups.map((g) => {
-      const indexes = ids.slice(0, g.totalLevel ?? ids.length).map((id, j) => {
+      const indexes = ids.slice(0, g.heading ?? g.totalLevel ?? ids.length).map((id, j) => {
         const c = columns[id];
         if (c.group || g.calc)
           return (
@@ -275,7 +264,7 @@ function parseFormula(expr, names, memberField) {
   let at = 0,
     s = "";
   const ident = /'(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*/uy;
-  const scalar = /\s+|[()+*/-]|\d*\.?\d+(?:e[-+]?\d+)?/iy;
+  const scalar = /\s+|[(),^=<>+*/-]|\d*\.?\d+(?:e[-+]?\d+)?/iy;
   function take(pattern) {
     pattern.lastIndex = at;
     const match = pattern.exec(expr);
@@ -295,6 +284,10 @@ function parseFormula(expr, names, memberField) {
       continue;
     }
     let n = name();
+    if (expr.slice(at).trimStart().startsWith("(")) {
+      s += n;
+      continue;
+    }
     if (memberField != null) {
       if (itemKey(n) !== itemKey(memberField) || expr[at++] !== "[")
         throw Error("Unsupported member reference");
@@ -337,7 +330,7 @@ export function readNativeFields(cache, layout, width) {
       continue;
     }
     const base = Number(group.getAttribute("base"));
-    if (!group.hasAttribute("base") || base >= width || !fields[base] || linked.has(base)) return false;
+    if (!group.hasAttribute("base") || base >= width || !fields[base]) return false;
     const r = child(group, "rangePr");
     let cfg;
     if (r) {
@@ -361,7 +354,7 @@ export function readNativeFields(cache, layout, width) {
       const values = children(child(fields[base], "sharedItems")).map(cached);
       if (!links.length || links.length !== values.length) return false;
       const sets = new Map();
-      let calendar = ["month", "quarter", "day"];
+      let calendar = ["year", "month", "quarter", "day"];
       links.forEach((x, i) => {
         const name = labels[Number(x.getAttribute("v"))];
         if (name == null) throw Error("Missing group");
@@ -370,18 +363,36 @@ export function readNativeFields(cache, layout, width) {
         if (!sets.has(name)) sets.set(name, []);
         sets.get(name).push(itemKey(value));
       });
-      cfg = calendar.length
-        ? { kind: calendar[0] }
-        : {
-            kind: "custom",
-            sets: [...sets]
-              .map(([name, keys]) => ({ name: String(name), keys }))
-              .filter((s) => s.keys.length !== 1 || s.keys[0] !== itemKey(s.name)),
-          };
+      const first = String(labels[0]).split(" – <").map(Number);
+      const bins = { kind: "number", origin: first[0], step: Number((first[1] - first[0]).toPrecision(14)) };
+      const numeric =
+        first.length === 2 &&
+        Number.isFinite(bins.step) &&
+        bins.step > 0 &&
+        values.every(
+          (v, i) => Number.isFinite(v) && groupValue(v, bins) === labels[Number(links[i].getAttribute("v"))],
+        );
+      cfg = numeric
+        ? bins
+        : calendar.length
+          ? { kind: calendar[0] }
+          : {
+              kind: "custom",
+              sets: [...sets]
+                .map(([name, keys]) => ({ name: String(name), keys }))
+                .filter((s) => s.keys.length !== 1 || s.keys[0] !== itemKey(s.name)),
+            };
+    }
+    if (linked.has(base)) {
+      const prev = layout.groups[base];
+      if (!periods.includes(prev.kind) || !periods.includes(cfg.kind)) return false;
+      cfg.levels = [...(prev.levels || [prev.kind]), cfg.kind];
     }
     linked.set(base, id);
     (layout.groups ??= {})[base] = cfg;
-    for (const axis of ["rows", "columns"]) layout[axis] = layout[axis].map((i) => (i === id ? base : i));
+    for (const v of layout.values) if (v.base === id) v.base = base;
+    for (const axis of ["rows", "columns"])
+      layout[axis] = [...new Set(layout[axis].map((i) => (i === id ? base : i)))];
   }
   for (const it of children(child(cache, "calculatedItems"), "calculatedItem")) {
     const refs = descendants(it, "reference"),

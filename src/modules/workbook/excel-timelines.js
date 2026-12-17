@@ -205,8 +205,22 @@ export async function writeTimelines(zip, book, rels, types, caches, model) {
             view: { ...linked[0], index, sheetPath: "xl/worksheets/sheet" + (index + 1) + ".xml" },
           };
         })
-        .filter((v) => v.view.index >= 0);
-      for (const { view, original } of locations?.length ? locations : linked.map((view) => ({ view }))) {
+        .filter(
+          ({ view, original }) =>
+            view.index >= 0 && (!original.reportOwner || linked.some((v) => v.index === view.index)),
+        );
+      // Keep existing dashboard anchors, but a report connected after
+      // import also needs its own control if it had no saved view.
+      const targets = locations || [];
+      const addAll = !targets.length;
+      for (const view of linked) {
+        if (
+          (addAll || !view.plan.timelineViews?.[field]?.length) &&
+          !targets.some((t) => t.view.index === view.index)
+        )
+          targets.push({ view });
+      }
+      for (const { view, original } of targets) {
         if (!bySheet.has(view.index)) bySheet.set(view.index, { view, controls: [] });
         const bucket = bySheet.get(view.index);
         if (!original && bucket.controls.some((c) => c.cache === name)) continue;

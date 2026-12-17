@@ -27,7 +27,8 @@ const device = /^xl\/printerSettings\/[\w.-]+\.bin$/i;
 // A producer may add a binary workbook metadata leaf without a file extension.
 // It is unrelated to Excel's typed metadata.xml and must stay byte-for-byte.
 function opaqueMetadata(path, type) {
-  return /^xl\/[\w-]+$/i.test(path) && /\/workbookmetadata$/i.test(type);
+  return (/^xl\/[\w-]+$/i.test(path) && /\/workbookmetadata$/i.test(type)) ||
+    (/^xl\/model\/[\w.-]+\.data$/i.test(path) && /\/model$/i.test(type));
 }
 async function captureDevice(zip, sheet, path, saved) {
   const id = sheet.excelPrint?.printerId;

@@ -1,4 +1,6 @@
-import { readNativeFields } from "./excel-pivot-fields.js";
+import { restoreRelationships } from "./pivot-model.js";
+import { readPresentation } from "./pivot-presentation.js";
+import { readNativeFields, dateStamp } from "./excel-pivot-fields.js";
 import { readTimelines } from "./excel-timelines.js";
 import { validStyle } from "./pivot-analytics.js";
 import { bindPivotSource, tableDataRange, rebindNativeOwners } from "./pivot-dependencies.js";
@@ -15,6 +17,15 @@ const uri = "{939AC294-8328-4F28-ABB7-005F133E9D72}";
 export function writePivotLayouts(root, sheet, plans, model) {
   const saved = [];
   for (const table of sheet.tables || []) {
+    if (table.pivotSource?.modelEdges?.length) {
+      const plan = plans?.find((p) => p.destination === sheet.name && p.tableId === table.id);
+      const snapshot = plan?.projection ? plan.source : table.pivotSource.snapshot;
+      if (snapshot && (!rebuildNative(model, table) || plan?.projection)) {
+        const { sourceTable, sheet: name, modelEdges } = table.pivotSource;
+        saved.push({ join: { sourceTable, name, modelEdges, snapshot }, range: table.range });
+        continue;
+      }
+    }
     if (
       !table.pivotSource ||
       (table.pivotNative && !rebuildNative(model, table)) ||
@@ -60,16 +71,47 @@ export function readPivotLayouts(root, sheet, model) {
   if (entry?.namespaceURI !== namespace) return;
   try {
     const payload = JSON.parse(entry.textContent);
-    for (const { pivotSource, pivotLayout, range, pivotStamp } of payload.reports || payload) {
+    for (const { pivotSource, pivotLayout, range, pivotStamp, join } of payload.reports || payload) {
+      if (join) {
+        const { sourceTable, name, modelEdges, snapshot } = join;
+        const attached = sheet.tables?.find(
+          (t) => t.pivotNative && same(t.range, range) && t.pivotSource.sheet === snapshot,
+        );
+        const primary = model.sheets.find((s) => s.name === name);
+        const root = primary?.tables?.find((t) => !t.pivotSource && t.name === sourceTable);
+        if (
+          !attached ||
+          !root ||
+          !Array.isArray(modelEdges) ||
+          !modelEdges.every((e) => Array.isArray(e?.labels))
+        )
+          throw Error("Missing model source");
+        restoreRelationships(model, modelEdges);
+        attached.pivotSource = bindPivotSource(primary, {
+          ...attached.pivotSource,
+          sourceTable,
+          modelEdges,
+          snapshot,
+          range: tableDataRange(root),
+        });
+        continue;
+      }
       const source = model.sheets.find((s) => s.name === pivotSource.sheet);
       const table = sheet.tables?.find((t) => t.range && same(t.range, range));
+      if (pivotSource.modelEdges) restoreRelationships(model, pivotSource.modelEdges);
       if (
         !table ||
         !source ||
         (source === sheet && intersects(range, pivotSource.range)) ||
         !bounded(range, sheet) ||
         !bounded(pivotSource.range, source) ||
-        !validLayout(pivotLayout, pivotSource.range.right - pivotSource.range.left + 1) ||
+        !validLayout(
+          pivotLayout,
+          pivotSource.range.right -
+            pivotSource.range.left +
+            1 +
+            (pivotSource.modelEdges || []).reduce((n, e) => n + e.labels.length, 0),
+        ) ||
         reportStamp(sheet, range) !== pivotStamp
       )
         throw Error("Stale pivot layout");
@@ -125,6 +167,7 @@ const indexOfField = (el) => Number(el.getAttribute("x"));
 function sharedValue(node) {
   const text = node?.getAttribute("v");
   switch (node?.localName) {
+    case "d":
     case "s":
       return text;
     case "n":
@@ -142,9 +185,58 @@ function targetPart(parts, part, kind) {
   const link = children(xml(part.links)).find((el) => el.getAttribute("Type")?.endsWith("/" + kind));
   if (link) return parts.get(relativePart(part.path, link.getAttribute("Target")));
 }
+// Only analyze complete row caches. An OLAP hierarchy or a model binary
+// alone cannot identify a measure's aggregation or reconstruct its facts.
+export function externalRows(model, path) {
+  const parts = new Map((model.excelPivots?.parts || []).map((p) => [p.path, p]));
+  const cache = parts.get(path),
+    file = targetPart(parts, cache, "pivotCacheRecords");
+  if (!file) return null;
+  const root = xml(cache.source);
+  if (
+    child(root, "cacheSource")?.getAttribute("type") !== "external" ||
+    ["false", "0"].includes(root.getAttribute("saveData"))
+  )
+    return null;
+  const fields = children(child(root, "cacheFields"), "cacheField").filter(
+    (f) => !["0", "false"].includes(f.getAttribute("databaseField")),
+  );
+  const headers = fields.map((f) => f.getAttribute("name"));
+  if (
+    !fields.length ||
+    fields.some((f) => f.hasAttribute("formula")) ||
+    headers.some((h) => !h) ||
+    new Set(headers.map(itemKey)).size !== headers.length
+  )
+    return null;
+  const dictionaries = fields.map((f) => children(child(f, "sharedItems")));
+  const rows = children(xml(file.source), "r");
+  if (
+    !rows.length ||
+    (root.hasAttribute("recordCount") && rows.length !== Number(root.getAttribute("recordCount")))
+  )
+    return null;
+  const records = [];
+  for (const row of rows) {
+    const values = children(row);
+    if (values.length !== fields.length) return null;
+    records.push(
+      values.map((el, i) => {
+        const v = el.getAttribute("v");
+        const entry = el.localName === "x" && /^\d+$/.test(v) ? dictionaries[i][Number(v)] : el;
+        if (!entry || (entry.localName !== "m" && !entry.hasAttribute("v")))
+          throw Error("Missing cache value");
+        const x = sharedValue(entry);
+        if (typeof x === "number" && !Number.isFinite(x)) throw Error("Bad cache value");
+        return x;
+      }),
+    );
+  }
+  return { headers, records };
+}
 function recoverLayout(def, cache, filters, times, files, width) {
   if (
-    ["pivotFilters", "pageFields", "calculatedItems", "calculatedMembers"].some((tag) => child(def, tag)) ||
+    ["pivotFilters", "calculatedItems", "calculatedMembers"].some((tag) => child(def, tag)) ||
     flag(def, "dataOnRows")
   )
     return;
@@ -153,18 +245,9 @@ function recoverLayout(def, cache, filters, times, files, width) {
   const columns = children(child(def, "colFields")).map(indexOfField);
   if (columns.at(-1) === -2) columns.pop();
   const measures = children(child(def, "dataFields"));
-  const displays = { percentOfTotal: "totalPct", percentOfRow: "rowPct", percentOfCol: "columnPct" };
-  if (
-    measures.some(
-      (v) =>
-        !["normal", null, ""].includes(v.getAttribute("showDataAs")) &&
-        !Object.hasOwn(displays, v.getAttribute("showDataAs")),
-    )
-  )
-    return;
   const values = measures.map((v) => ({
     field: Number(v.getAttribute("fld")),
-    ...(displays[v.getAttribute("showDataAs")] ? { show: displays[v.getAttribute("showDataAs")] } : {}),
+    ...readPresentation(v),
     op: ops[v.getAttribute("subtotal") || "sum"],
   }));
   const slicers = [],
@@ -196,8 +279,23 @@ function recoverLayout(def, cache, filters, times, files, width) {
     if (active.length !== shared.length) selections[i] = active;
     slicers.push(i);
   }
+  const reportFilters = {};
+  const pages = new Map(
+    children(child(def, "pageFields")).map((node) => [Number(node.getAttribute("fld")), node]),
+  );
   for (const [i, f] of children(child(def, "pivotFields")).entries()) {
-    if (!slicers.includes(i) && children(child(f, "items")).some((n) => flag(n, "h"))) return;
+    const page = pages.get(i),
+      items = children(child(f, "items")).filter((n) => n.hasAttribute("x"));
+    const shared = children(child(fields[i], "sharedItems"));
+    const hidden = items.some((n) => flag(n, "h"));
+    if (!page && (!hidden || slicers.includes(i))) continue;
+    if (!items.length || !shared.length) return;
+    const active = page?.hasAttribute("item")
+      ? [items[Number(page.getAttribute("item"))]]
+      : items.filter((n) => !flag(n, "h"));
+    if (!active.length || active.some((n) => !n || !shared[indexOfField(n)])) return;
+    reportFilters[i] =
+      active.length === items.length ? [] : active.map((n) => itemKey(sharedValue(shared[indexOfField(n)])));
   }
   const enabled = (el, attr) => !!el && (!el.hasAttribute(attr) || flag(el, attr));
   const pivotFields = children(child(def, "pivotFields"));
@@ -209,6 +307,13 @@ function recoverLayout(def, cache, filters, times, files, width) {
     ),
   };
   const layout = { rows, columns, values, slicers, selections, totals };
+  if (Object.keys(reportFilters).length) layout.filters = reportFilters;
+  if (flag(def, "compact")) layout.display = "compact";
+  else if (flag(def, "outline")) layout.display = "outline";
+  if (layout.display || rows.length > 1)
+    layout.repeat = rows.some((i) =>
+      descendants(pivotFields[i], "pivotField").some((node) => flag(node, "fillDownLabels")),
+    );
   const parents = [...rows.slice(0, -1), ...columns.slice(0, -1)];
   if (!readNativeFields(cache, layout, width) || !readTimelines(def, cache, times, files, layout)) return;
   const aggregateNames = {
@@ -227,7 +332,8 @@ function recoverLayout(def, cache, filters, times, files, width) {
     if (ops.length > 1) return;
     const enabledHere = enabled(field, "defaultSubtotal") || ops.length;
     if (!ops.length && enabledHere === totals.subtotals && !flag(field, "subtotalTop")) continue;
-    const key = rows.includes(id) ? layout.rows[rows.indexOf(id)] : layout.columns[columns.indexOf(id)];
+    const group = child(fields[id], "fieldGroup");
+    const key = group?.hasAttribute("base") ? Number(group.getAttribute("base")) : id;
     (layout.subtotals ??= {})[key] = {
       op: aggregateNames[ops[0]] || "auto",
       position: enabledHere ? (flag(field, "subtotalTop") ? "above" : "below") : "none",
@@ -236,6 +342,32 @@ function recoverLayout(def, cache, filters, times, files, width) {
   return validLayout(layout, width) ? layout : null;
 }
 
+// Excel stores selected date members as timestamps. Recover the corresponding
+// source keys (serial, text, or both) before comparing or refreshing a report.
+function restoreDateSelection(layout, sheet, range) {
+  for (const map of [layout.selections, layout.filters]) {
+    for (const [id, list] of Object.entries(map || {})) {
+      if (
+        !list.length ||
+        (!layout.timelines?.[id] && !["year", "month", "quarter", "day"].includes(layout.groups?.[id]?.kind))
+      )
+        continue;
+      const selected = new Set(list),
+        matched = new Set(),
+        keys = new Set();
+      for (let i = range.top + 1; i <= range.bottom; i++) {
+        const c = sheet.cells[i + ":" + (range.left + Number(id))];
+        const v = c?.formula ? c.cached : c?.raw;
+        const k = itemKey(dateStamp(v));
+        if (selected.has(k)) {
+          keys.add(itemKey(v));
+          matched.add(k);
+        }
+      }
+      map[id] = [...keys, ...list.filter((k) => !matched.has(k))];
+    }
+  }
+}
 export function adoptLocalPivots(model) {
   const saved = model.excelPivots;
   if (!saved) return;
@@ -274,7 +406,15 @@ export function adoptLocalPivots(model) {
   }
   saved.groups = [];
   for (const [cache, members] of caches) {
-    if(cache.key==null) continue;
+    if (cache.key == null) {
+      const root = xml(cache.source);
+      if (child(root, "cacheSource")?.getAttribute("type") === "external")
+        for (const { sheet, def, name } of members) {
+          const range = decodeRange(child(def, "location")?.getAttribute("ref")?.replaceAll("$", ""));
+          if (range) (sheet.externalPivotViews ??= []).push({ externalCache: cache.path, range, name });
+        }
+      continue;
+    }
     const records = targetPart(parts, cache, "pivotCacheRecords");
     if (!records) continue;
     const root = xml(cache.source);
@@ -355,13 +495,21 @@ export function adoptLocalPivots(model) {
                 (el) => el.getAttribute("name") === name,
               ),
             );
-            if (tab) controls.push({ sheet: tab.name, name, anchor, view: serialize(node) });
+            if (tab)
+              controls.push({
+                sheet: tab.name,
+                name,
+                anchor,
+                view: serialize(node),
+                ...(filter.time && members.some((m) => m.sheet === tab) ? { reportOwner: true } : {}),
+              });
           }
         }
         if (controls.length) (filter.time ? timelineViews : slicerViews)[field] = controls;
       }
       const sourceSheet = owner || model.sheets.find((s) => s.name === src.getAttribute("sheet"));
       if (!sourceSheet) break;
+      restoreDateSelection(layout, sourceSheet, from);
       const pivotSource = bindPivotSource(sourceSheet, {
         slicerViews,
         timelineViews,

@@ -1,4 +1,4 @@
-import { needsAnalysis, analyze, matchesTime, validOptions } from "./pivot-analytics.js";
+import { axisIds, needsAnalysis, analyze, matchesTime, validOptions } from "./pivot-analytics.js";
 import { groupedMatrix } from "../formula/grouping.js";
 export const pivotLabels = {
   empty: ["該当なし", "No matches", "无匹配数据"],
@@ -142,7 +142,9 @@ export function reportMatrix(layout, headers, records, label, onGroups) {
   const labels =
     layout.display === "compact" && rows.length
       ? [rows.map((i) => headers[i]).join(" / ")]
-      : rows.map((i) => headers[i]);
+      : axisIds(rows, layout).map((i) =>
+          typeof i === "string" ? headers[i.split("/")[0]] + " (" + i.split("/")[1] + ")" : headers[i],
+        );
   const valueNames = values.map(
     (v) =>
       (v.show && v.show !== "normal" ? label(v.show) + " · " : "") +

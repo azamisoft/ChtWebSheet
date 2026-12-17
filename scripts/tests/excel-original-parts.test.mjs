@@ -444,3 +444,64 @@ test("Opaque workbook metadata and per-sheet printer settings retain their bytes
     assert.deepEqual(await exported.file(file).async("nodebuffer"), Buffer.from([i, ...payload]));
   }
 });
+
+test("P1B external cache can be analyzed offline without rewriting the binary model", async (t) => {
+  const z = await JSZip.loadAsync(await fixture("getpivot"));
+  const cache = "xl/pivotCache/pivotCacheDefinition1.xml";
+  const def = (await part(z, cache)).replace(
+    /<cacheSource.*?<\/cacheSource>/,
+    '<cacheSource type="external" connectionId="1"/>',
+  );
+  z.file(cache, def);
+  const data = Buffer.from([0, 128, 255, 34, 0, 32, 19]);
+  z.file("xl/model/item.data", data);
+  await append(
+    z,
+    "xl/workbook.xml",
+    "workbook",
+    '<extLst><ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}"><x15:dataModel xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:modelRelationships><x15:modelRelationship fromTable="Facts" fromColumn="Region" toTable="Areas" toColumn="Region"/></x15:modelRelationships></x15:dataModel></ext></extLst>',
+  );
+  z.file(
+    "xl/connections.xml",
+    '<connections xmlns="' +
+      main +
+      '"><connection id="1" name="Offline" type="1" refreshedVersion="6"><dbPr connection="DSN=Offline" command="Sales"/></connection></connections>',
+  );
+  await append(
+    z,
+    "xl/_rels/workbook.xml.rels",
+    "Relationships",
+    '<Relationship Id="offlineDS" Type="' +
+      office +
+      'connections" Target="connections.xml"/><Relationship Id="modelBin" Type="http://schemas.microsoft.com/office/2007/relationships/model" Target="model/item.data"/>',
+  );
+  await append(
+    z,
+    "[Content_Types].xml",
+    "Types",
+    '<Override PartName="/xl/model/item.data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/>',
+  );
+  const { open, p, save, errors } = await session(t);
+  let file = await bytes(z);
+  for (let i = 0; i < 2; i++) {
+    await open("external.xlsx", file);
+    await p.click('.sheet-tab[data-sheet-index="1"]');
+    const grid = p.locator(".pivot-cache-body table");
+    await grid.waitFor();
+    assert.match(await grid.innerText(), /North\s+30/);
+    await p.locator("[data-cache-field=values]").first().selectOption("3");
+    assert.match(await grid.innerText(), /North\s+17/);
+    await p.click('.sheet-tab[data-sheet-index="0"]');
+    file = await save();
+    const result = await JSZip.loadAsync(file);
+    assert.equal(await part(result, cache), def);
+    assert.equal(
+      all(parse(await part(result, "xl/workbook.xml")), "modelRelationship")[0].getAttribute("toTable"),
+      "Areas",
+    );
+    assert.deepEqual(await result.file("xl/model/item.data").async("nodebuffer"), data);
+    await links(result);
+  }
+  await exportCase("model", file);
+  assert.deepEqual(errors, []);
+});

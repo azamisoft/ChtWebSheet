@@ -97,7 +97,7 @@ export async function assertNativeReports(buffer, name, selected) {
       all(def, "dataField").map((n) => n.getAttribute("subtotal")),
       ["count", rowFields.length === 1 ? "sum" : "average"],
     );
-    const hidden = all(all(def, "pivotField")[3], "item")
+    const hidden = all(one(def, "pivotFields").children[3], "item")
       .filter((n) => n.getAttribute("h") === "1")
       .map((n) => fields[3][1][Number(n.getAttribute("x"))]);
     assert.deepEqual(

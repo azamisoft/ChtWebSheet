@@ -1,4 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
+import { bindPivotSource } from "../workbook/pivot-dependencies.js";
 import {
   $horizontalScrollbar,
   $sheetHost,
@@ -3170,6 +3171,9 @@ function createPivotReportFromQuery(ref, options = {}) {
     return;
   }
   const summary = pivotSummaryFromRange(querySheet.sheet, querySheet.range);
+  if (summary.pivotSource && ref.sheet && ref.query.range) {
+    summary.pivotSource = bindPivotSource(ref.sheet, { range: { ...ref.query.range }, valueIndex: summary.pivotSource.valueIndex });
+  }
   if (!summary.rows.length) {
     showMessageBox("ピボットテーブルを作成するためのデータが見つかりません。", { title: "Cht WebSheet" });
     return;

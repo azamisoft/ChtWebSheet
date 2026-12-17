@@ -1,3 +1,5 @@
+import { projectModel } from "./pivot-model.js";
+import { rowWidth } from "./pivot-analytics.js";
 import { ensureTableColumnMetadata } from "./tables-and-validation.js";
 import { resolvePivotSheet, livePivotRange, bindPivotSource, tableControl } from "./pivot-dependencies.js";
 import {
@@ -50,7 +52,24 @@ export function readPivotSource(spec) {
     records.push(values);
   }
   const headers = records.shift().map((x, i) => String(x ?? "Field " + (i + 1)));
-  return { headers, records, source, range: r };
+  const ids = new Map();
+  const edges = projectModel(state.model, spec, headers, records, (s, row, col) => {
+    if (!ids.has(s)) ids.set(s, getSheetId(s.name));
+    const value = formulaScalarValueForCell(s, ids.get(s), row, col);
+    return value === "" || value == null
+      ? null
+      : typeof value === "object"
+        ? String(value.value ?? value)
+        : value;
+  });
+  // A malformed, unrelated lookup should not prevent using the base
+  // table. A pinned relationship, however, must never silently disappear.
+  if (!edges && !spec.modelEdges?.length) {
+    headers.length = r.right - r.left + 1;
+    for (const row of records) row.length = headers.length;
+    return { headers, records, edges: [], source, range: r };
+  }
+  return edges && { headers, records, edges, source, range: r };
 }
 
 function prepare(sheet, table, index, layout, data, label, create = false) {
@@ -90,11 +109,25 @@ function prepare(sheet, table, index, layout, data, label, create = false) {
       if (cell?.formula || (cell?.raw != null && cell.raw !== "") || arrayCell(sheet, i, j))
         throw Error(label("occupied"));
     }
-  return { sheet, table, index, layout, range, output, create, chartMembers, sourceRange: data.range };
+  return {
+    sheet,
+    table,
+    index,
+    layout,
+    range,
+    output,
+    create,
+    chartMembers,
+    sourceRange: data.range,
+    edges:
+      data.edges?.length && !validLayout(layout, data.range.right - data.range.left + 1) ? data.edges : [],
+  };
 }
-function writeReport({ sheet, table, layout, range, output, create, chartMembers, sourceRange }) {
+function writeReport({ sheet, table, layout, range, output, create, chartMembers, sourceRange, edges }) {
   if (create) (sheet.tables ??= []).push(table);
   table.pivotSource.range = { ...sourceRange };
+  if (edges?.length) table.pivotSource.modelEdges = edges;
+  else delete table.pivotSource.modelEdges;
   table.pivotMembers = chartMembers;
   const old = table.range;
   ensureSheetSize(sheet, range.bottom, range.right);
@@ -106,8 +139,8 @@ function writeReport({ sheet, table, layout, range, output, create, chartMembers
     row.forEach((v, j) => updateCellModel(sheet, range.top + i, range.left + j, v, { literal: true })),
   );
   const oldLayout = table.pivotLayout || table.pivotSource.layout;
-  const oldLabels = oldLayout?.display === "compact" && oldLayout.rows.length ? 1 : oldLayout?.rows.length;
-  const labelCount = layout.display === "compact" && layout.rows.length ? 1 : layout.rows.length;
+  const oldLabels = oldLayout ? rowWidth(oldLayout) : undefined;
+  const labelCount = rowWidth(layout);
   for (let i = 1; i < output.length; i++)
     for (let j = 0; j < output[0].length; j++) {
       const cell = sheet.cells[range.top + i + ":" + (range.left + j)];
@@ -143,8 +176,8 @@ function writeReport({ sheet, table, layout, range, output, create, chartMembers
   Object.assign(table, { range, pivotLayout: layout, pivotStamp: reportStamp(sheet, range) });
 }
 
-// Validate every destination before writing a single cell. Only slicer
-// edits propagate across reports, never field order or aggregation changes.
+// Validate every destination before writing a single cell. Only linked
+// controls propagate across reports, never field order or aggregations.
 export function updateReport(target, next, link, label) {
   const data = readPivotSource(target.pivotSource);
   if (!data) throw Error(label("invalid"));
@@ -161,7 +194,10 @@ export function updateReport(target, next, link, label) {
         layout = structuredClone(table.pivotLayout || initialLayout(table.pivotSource));
         if (link.timeline != null) {
           const i = link.timeline;
-          if (!next.timelines?.[i]) delete layout.timelines?.[i];
+          const previous = target.pivotLayout || initialLayout(target.pivotSource);
+          if (link.report && link.report !== table) continue;
+          if (!link.report && previous.timelines?.[i] && !layout.timelines?.[i]) continue;
+          if (link.enabled === false || !next.timelines?.[i]) delete layout.timelines?.[i];
           else (layout.timelines ??= {})[i] = { ...next.timelines[i] };
         } else if (link !== true) {
           const { field, report, enabled } = link;

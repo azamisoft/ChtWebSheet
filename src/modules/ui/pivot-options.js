@@ -1,5 +1,13 @@
 import { summaries, itemKey } from "../workbook/pivot-layout.js";
-import { groupValue, isoDay, period, periods, presentations } from "../workbook/pivot-analytics.js";
+import {
+  axisIds,
+  sourceId,
+  groupValue,
+  isoDay,
+  period,
+  periods,
+  presentations,
+} from "../workbook/pivot-analytics.js";
 import { compileCalculation } from "../workbook/pivot-calculations.js";
 export const optionsText = {
   filters: ["レポートフィルター", "Report filters", "报表筛选"],
@@ -193,6 +201,20 @@ export function renderOptions(ctx) {
     const head = row(block);
     const link = { timeline: Number(i) };
     const set = (props) => apply((n) => Object.assign(n.timelines[i], props), link);
+    if (ctx.related?.length > 1) {
+      const details = el(block, "fieldset");
+      details.dataset.timelineConnections = i;
+      el(details, "legend", label("connections"));
+      for (const { sheet, t: report, layout } of ctx.related) {
+        const line = el(details, "label", null, "pivot-row");
+        const box = el(line, "input");
+        box.type = "checkbox";
+        box.checked = !!layout.timelines?.[i];
+        box.disabled = report === table;
+        box.onchange = () => commit(structuredClone(l), { ...link, report, enabled: box.checked });
+        el(line, "span", sheet.name + " · " + (report.displayName || report.name));
+      }
+    }
     el(head, "strong", headers[i]);
     options(head, "timeline-" + i, periods, t.unit, (unit) => set({ unit }));
     remove(head, () => apply((n) => delete n.timelines[i], link));
@@ -282,6 +304,28 @@ export function renderOptions(ctx) {
       set(kind === "none" ? null : { kind });
     });
     configure(g?.kind);
+    if (periods.includes(g?.kind)) {
+      const levels = row(cfg);
+      levels.dataset.periodLevels = i;
+      for (const p of periods) {
+        const item = el(levels, "label");
+        const check = el(item, "input");
+        check.type = "checkbox";
+        check.value = p;
+        check.checked = (g.levels || [g.kind]).includes(p);
+        el(item, "span", label(p));
+        check.onchange = () => {
+          const chosen = [...levels.querySelectorAll("input:checked")].map((el) => el.value);
+          set(
+            !chosen.length
+              ? null
+              : chosen.length === 1
+                ? { kind: chosen[0] }
+                : { kind: chosen.at(-1), levels: chosen },
+          );
+        };
+      }
+    }
   }
   const show = section("show");
   l.values.forEach((v, i) => {
@@ -316,7 +360,7 @@ export function renderOptions(ctx) {
   cb.checked = l.repeat ?? true;
   cb.disabled = l.display === "compact";
   cb.onchange = () => apply((n) => (n.repeat = cb.checked));
-  for (const i of [...l.rows.slice(0, -1), ...l.columns.slice(0, -1)]) {
+  for (const i of new Set([l.rows, l.columns].flatMap((ids) => axisIds(ids, l).slice(0, -1).map(sourceId)))) {
     el(display, "span", headers[i]);
     const line = row(display);
     const config = l.subtotals?.[i];
@@ -340,7 +384,19 @@ export function renderOptions(ctx) {
   for (const [index, v] of (l.items || []).entries()) {
     const line = row(formulas);
     el(line, "span", headers[v.field] + " · " + v.caption);
-    remove(line, () => apply((n) => n.items.splice(index, 1)));
+    if (index)
+      btn(line, "↑", () =>
+        apply((n) => {
+          [n.items[index - 1], n.items[index]] = [n.items[index], n.items[index - 1]];
+        }),
+      );
+    remove(line, () => {
+      if (
+        l.items.some((it) => it.field === v.field && it.calc.some((t) => t?.ref === v.caption.toLowerCase()))
+      )
+        return issue("badFormula");
+      apply((n) => n.items.splice(index, 1));
+    });
   }
   const fields = row(formulas);
   const kind = options(fields, "formulas", ["calcField", ...(axes.length ? ["calcItem"] : [])]);
@@ -358,7 +414,10 @@ export function renderOptions(ctx) {
     id.hidden = !item;
     const i = id.value;
     names = item
-      ? [...new Set(records.map((r) => String(groupValue(r[i], l.groups?.[i]) ?? label("blank"))))]
+      ? [
+          ...new Set(records.map((r) => String(groupValue(r[i], l.groups?.[i]) ?? label("blank")))),
+          ...(l.items || []).filter((it) => it.field === Number(i)).map((it) => it.caption),
+        ]
       : headers;
     list.replaceChildren();
     for (const n of names)

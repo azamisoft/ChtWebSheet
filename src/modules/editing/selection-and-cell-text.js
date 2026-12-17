@@ -1,3 +1,4 @@
+import { chartFields } from "../ui/pivot-panel.js";
 import { arrayCell } from "../formula/excel-arrays.js";
 import { measuredLineRanges } from "../rendering/text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
@@ -626,7 +627,7 @@ function renderImageLayer(sheet, visibleRange) {
       const style = imageBoxStyle(image, box, sheet);
       const selected = isActiveImage(image.id) ? " is-selected" : "";
       const imageHtml = imageObjectHtml(image, style, selected, "", sheet.displayScale);
-      if (!image.hyperlink) return imageHtml;
+      if (!image.hyperlink) return imageHtml+(image.chart?.pivotId?chartFields(sheet,image,style):"");
       const linkClass = `sheet-image-link${isLineShapeObject(image) ? " is-line-shape" : ""}${selected}`;
       return `<a class="${linkClass}" data-image-id="${escapeAttr(image.id)}" href="${escapeAttr(image.hyperlink)}" target="_blank" rel="noopener noreferrer" style="${escapeAttr(style)}">${imageHtml}</a>`;
     })

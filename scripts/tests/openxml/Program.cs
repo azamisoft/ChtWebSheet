@@ -19,6 +19,7 @@ names = [.. names, "timeline-again", "members", "members-again", "grouped", "cal
 names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","btn","check","spark","prop","table","visibility","getpivot","threed" }.Select(n => "office-" + n)];
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
+names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -43,6 +44,14 @@ foreach (var path in paths)
         book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
         sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
     var linked = fixture switch {
+      "compact" => SharesCache(1),
+      "rank" or "running" or "changePct" => SharesCache(1) && Nodes(pivots[0],"pageField")==1,
+      "dependent" => SharesCache(1) && book.PivotTableCacheDefinitionParts.Any(c=>Nodes(c,"calculatedItem")==2),
+      "hierarchy" or "numeric-slicer" => SharesCache(1) && book.SlicerCacheParts.Count()==1 && HasCache("fieldGroup"),
+      "mixed-calendar" => Timeline(2),
+      "chart-actions" => SharesCache(1) && HasButtons(),
+      "model-snapshot" => SharesCache(1) && sheets.Count==3,
+      "office-model" => SharesCache(1) && book.ConnectionsPart != null && book.Parts.Any(p=>p.OpenXmlPart.Uri.OriginalString=="/xl/model/item.data"),
       "office-mixed" => pivots.Count==2 && book.PivotTableCacheDefinitionParts.Count()==2 && book.ConnectionsPart != null,
       "office-combined" => sheets[0].VmlDrawingParts.Count()==1 && sheets[0].WorksheetCommentsPart != null,
       "office-array-picture" or "office-inline" => Nodes(sheets[0], "c") > 0 && book.Parts.Any(p => p.OpenXmlPart.Uri.OriginalString.EndsWith("metadata.xml")),

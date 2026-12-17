@@ -1,5 +1,5 @@
 import { groups, aggregate } from "../formula/grouping.js";
-import { calculate, validCalculation } from "./pivot-calculations.js";
+import { calculate, validCalculation, orderedItems } from "./pivot-calculations.js";
 import { itemKey, summaries } from "./pivot-layout.js";
 
 export const periods = ["year", "quarter", "month", "day"];
@@ -15,6 +15,11 @@ export const presentations = [
   "changePct",
   "yoy",
 ];
+export const axisIds = (ids, l) =>
+  ids.flatMap((id) => l.groups?.[id]?.levels?.map((kind) => id + "/" + kind) || [id]);
+export const rowWidth = (l) =>
+  l?.display === "compact" && l.rows.length ? 1 : axisIds(l?.rows || [], l).length;
+export const sourceId = (id) => Number(String(id).split("/")[0]);
 export function isoDay(v) {
   if (typeof v === "number") {
     const n = Math.floor(v);
@@ -23,7 +28,7 @@ export function isoDay(v) {
     return new Date((n - (n < 60 ? 25568 : 25569)) * 86400000).toISOString().slice(0, 10);
   }
   const m =
-    typeof v === "string" && /^(\d{4})[-/年](\d\d?)[-/月](\d\d?)日?(?:[ T]\d\d?:\d\d.*)?$/.exec(v.trim());
+    typeof v === "string" && /^(\d{4})[-/年](\d\d?)[-/月](\d\d?)日?(?:[ T]\d\d?:\d\d.*)?$/i.exec(v.trim());
   if (!m) return null;
   const d = [m[1], m[2].padStart(2, "0"), m[3].padStart(2, "0")].join("-");
   return d === "1900-02-29" || (Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d))
@@ -54,6 +59,12 @@ export function groupValue(v, g) {
 }
 
 export function validOptions(l, index) {
+  if (l.items)
+    try {
+      orderedItems(l.items);
+    } catch {
+      return false;
+    }
   const map = (obj, test) =>
     obj === undefined ||
     (!!obj &&
@@ -77,7 +88,15 @@ export function validOptions(l, index) {
       l.groups,
       (g) =>
         g &&
-        (periods.includes(g.kind) ||
+        ((periods.includes(g.kind) &&
+          (!g.levels ||
+            (Array.isArray(g.levels) &&
+              g.levels.length > 1 &&
+              g.levels.at(-1) === g.kind &&
+              g.levels.every(
+                (p, i) =>
+                  periods.includes(p) && (!i || periods.indexOf(p) > periods.indexOf(g.levels[i - 1])),
+              )))) ||
           (g.kind === "number" && g.step > 0 && Number.isFinite(g.step) && Number.isFinite(g.origin)) ||
           (g.kind === "custom" &&
             Array.isArray(g.sets) &&
@@ -142,26 +161,28 @@ function axisGroups(data, axis, ids, l, totals) {
         if (Number.isFinite(v) && Number.isFinite(w)) return v - w;
       },
       atLevel(n) {
-        const s = l.subtotals?.[ids[n - 1]];
+        const s = l.subtotals?.[sourceId(ids[n - 1])];
         return s ? s.position !== "none" && s.position : undefined;
       },
     },
   );
   for (const g of list) {
-    if (g.totalLevel) g.op = l.subtotals?.[ids[g.totalLevel - 1]]?.op;
+    if (g.totalLevel) g.op = l.subtotals?.[sourceId(ids[g.totalLevel - 1])]?.op;
   }
   // A calculated member belongs to one complete combination of the other
-  // dimensions. Its inputs are siblings, never the subtotal or another calculation.
-  for (const field of ids) {
-    const formulas = l.items?.filter((it) => it.field === field);
+  // dimensions. Resolve dependencies against the same sibling set.
+  for (const field of new Set(ids.map(sourceId))) {
+    const formulas = orderedItems(l.items?.filter((it) => it.field === field));
     if (!formulas?.length) continue;
-    const level = ids.indexOf(field);
+    const level = ids.findLastIndex((i) => sourceId(i) === field);
     for (const { last, members } of siblings(list, level).values()) {
       for (const f of formulas) {
         if (members.has(f.caption.toLowerCase())) throw Error("Duplicate item: " + f.caption);
         const labels = [...last.labels];
         labels[level] = f.caption;
-        (last.after ??= []).push({ labels, calc: f.calc, members, items: [] });
+        const calculated = { labels, calc: f.calc, members, items: [] };
+        members.set(f.caption.toLowerCase(), calculated);
+        (last.after ??= []).push(calculated);
       }
     }
   }
@@ -218,8 +239,15 @@ function showSeries(list, level, spec, read, result) {
 }
 
 export function analyze(l, records, label, totals, labels, valueNames, uniqueNames, onGroups) {
-  const { rows, columns, values } = l;
-  const keys = (r, ids) => ids.map((i) => groupValue(r[i], l.groups?.[i]) ?? label("blank"));
+  const rows = axisIds(l.rows, l),
+    columns = axisIds(l.columns, l),
+    { values } = l;
+  const keys = (r, ids) =>
+    ids.map(
+      (i) =>
+        groupValue(r[sourceId(i)], typeof i === "string" ? { kind: i.split("/")[1] } : l.groups?.[i]) ??
+        label("blank"),
+    );
   const data = records.map((val) => ({ val, row: keys(val, rows), col: keys(val, columns) }));
   const rg = axisGroups(data, "row", rows, l, totals(l.totals?.bottom));
   const cg = axisGroups(data, "col", columns, l, totals(l.totals?.right));
@@ -288,13 +316,14 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
           write(r, c, Number.isFinite(x) ? (Number.isFinite(den) && den ? x / den : "#DIV/0!") : x);
         }
     } else {
-      const base =
+      const selected =
         v.base ??
         (show === "yoy"
-          ? [...rows, ...columns].find((i) => periods.includes(l.groups?.[i]?.kind))
+          ? [...l.rows, ...l.columns].find((i) => periods.includes(l.groups?.[i]?.kind))
           : undefined) ??
         rows.at(-1) ??
         columns.at(-1);
+      const base = [...rows, ...columns].findLast((i) => sourceId(i) === selected) ?? selected;
       if (rows.includes(base))
         for (const c of cg)
           showSeries(
@@ -323,6 +352,7 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
     ]),
   ];
   let prev = [];
+  const visible = [];
   for (let i = 0; i < rg.length; i++) {
     const g = rg[i],
       a = g.labels;
@@ -334,6 +364,7 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
         if (prevRow?.totalLevel === j + 1 && prevRow.items.includes(g.items[0])) continue;
         const left =
           l.display === "compact" ? ["\u2003".repeat(j) + a[j]] : a.map((v, k) => (j === k ? v : ""));
+        visible.push({ ...g, heading: j + 1 });
         matrix.push([...left, ...Array(width * cg.length).fill("")]);
       }
     }
@@ -350,10 +381,11 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
               : v,
           );
     if (g.totalLevel == null) detailRows.push(matrix.length - 1);
+    visible.push(g);
     matrix.push([...left, ...body[i]]);
     if (g.totalLevel == null) prev = a;
     if (matrix.length * matrix[0].length > 1048576) return null;
   }
-  onGroups?.(rg, cg, detailRows);
+  onGroups?.(visible, cg, detailRows);
   return matrix;
 }

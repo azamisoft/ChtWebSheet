@@ -1,3 +1,4 @@
+import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
@@ -3226,6 +3227,7 @@ async function buildExcelWorkbookFromModel(model, report, pivots = []) {
     await exportSheetImagesToExcel(sheet, workbook, worksheet,report);
     exportSheetProtectionToExcel(sheet, worksheet);
   }
+  materializeModels(workbook, pivots, report);
   return workbook;
 }
 

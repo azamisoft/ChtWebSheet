@@ -1,7 +1,9 @@
-import { compileNativeFields, cacheFieldXml } from "./excel-pivot-fields.js";
+import { projectModel } from "./pivot-model.js";
+import { dateStamp, compileNativeFields, cacheFieldXml } from "./excel-pivot-fields.js";
 import { timelineFilters, writeTimelines } from "./excel-timelines.js";
 
-import { needsAnalysis } from "./pivot-analytics.js";
+import { dataPresentation, repeatLabels } from "./pivot-presentation.js";
+import { rowWidth, periods } from "./pivot-analytics.js";
 import { resolvePivotSheet, livePivotRange } from "./pivot-dependencies.js";
 import {
   add,
@@ -64,7 +66,6 @@ function dictionary(records, field) {
   return { keys, values };
 }
 
-const showAs = { totalPct: "percentOfTotal", rowPct: "percentOfRow", columnPct: "percentOfCol" };
 export function nativePivotPlan(model, sheet, table, resolve) {
   const spec = table.pivotSource;
   const source = resolvePivotSheet(model, spec);
@@ -80,23 +81,20 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     (table.pivotStamp && table.pivotStamp !== reportStamp(sheet, t))
   )
     return null;
-  const layout = table.pivotLayout || initialLayout(spec);
-  if (!validLayout(layout, r.right - r.left + 1)) return null;
+  const layout = structuredClone(table.pivotLayout || initialLayout(spec));
+  if (
+    !validLayout(
+      layout,
+      r.right - r.left + 1 + (spec.modelEdges || []).reduce((n, e) => n + e.labels.length, 0),
+    )
+  )
+    return null;
   // Never publish an editable native report whose refresh would use a
   // different grain or denominator than the cells displayed in CWS.
   if (
-    needsAnalysis({
-      ...layout,
-      items: [],
-      groups: {},
-      subtotals: {},
-      values: layout.values.map((v) => ({
-        ...v,
-        calc: null,
-        show: Object.hasOwn(showAs, v.show) ? "normal" : v.show,
-      })),
-    }) ||
-    Object.keys(layout.filters || {}).length ||
+    layout.values.some(
+      (v) => v.show === "yoy" || (v.base != null && ![...layout.rows, ...layout.columns].includes(v.base)),
+    ) ||
     Object.values(layout.subtotals || {}).some((t) => t.op !== "auto" && !Object.hasOwn(opNames, t.op))
   )
     return null;
@@ -126,7 +124,49 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     }
     records.push(record);
   }
+  let projection;
+  if (spec.modelEdges?.length) {
+    let invalid = false;
+    const edges = projectModel(model, spec, fields, records, (s, i, j) => {
+      const c = s.cells[i + ":" + j];
+      const v = c?.formula ? (resolve ? resolve(s, c) : c.cached) : c?.raw;
+      if (
+        (c?.formula && v == null) ||
+        (v != null && !["string", "boolean"].includes(typeof v) && !Number.isFinite(v))
+      )
+        invalid = true;
+      return v === "" ? null : v;
+    });
+    if (
+      !edges ||
+      invalid ||
+      fields.some((v) => v.length > 255) ||
+      new Set(fields.map(itemKey)).size !== fields.length
+    )
+      return null;
+    projection = { rows: [fields, ...records.map((row) => row.slice())], previous: spec.snapshot };
+  }
+  // Collapse equivalent ISO, displayed and serial dates into the same
+  // shared-item id. Keep the source worksheet cells in their original type.
+  const dates = new Set(Object.keys(layout.timelines || {}).map(Number));
+  for (const [i, g] of Object.entries(layout.groups || {})) if (periods.includes(g.kind)) dates.add(+i);
+  for (const i of dates) {
+    for (const row of records) row[i] = dateStamp(row[i]) ?? row[i];
+    for (const map of [layout.selections, layout.filters]) {
+      if (map?.[i])
+        map[i] = [
+          ...new Set(
+            map[i].map((k) => {
+              const v = JSON.parse(k);
+              return itemKey(dateStamp(v) ?? v);
+            }),
+          ),
+        ];
+    }
+  }
   const dictionaries = fields.map((_, i) => dictionary(records, i));
+  for (const [i, selected] of Object.entries(layout.filters || {}))
+    if (selected.some((k) => !dictionaries[i].keys.has(k))) return null;
   for (const i of layout.slicers) {
     if (layout.selections[i]?.some((k) => !dictionaries[i].keys.has(k))) return null;
   }
@@ -178,7 +218,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
     }
   const used = new Set(native.columns.map((c) => itemKey(c.name)));
   const captions = layout.values.map(({ field, op }, i) => {
-    const original = layout.columns.length ? null : at(sheet, t.top, t.left + layout.rows.length + i);
+    const original = layout.columns.length ? null : at(sheet, t.top, t.left + rowWidth(layout) + i);
     const base = String(original || op + " / " + fields[field]);
     let name = base,
       suffix = 2;
@@ -190,12 +230,14 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   return {
     source: source.name,
     sourceTable: spec.sourceTable,
-    range: ref(r),
+    projection,
+    range: projection ? "A1:" + columnName(fields.length) + (records.length + 1) : ref(r),
     target: ref(t),
     destination: sheet.name,
     tableId: table.id,
     key: JSON.stringify([
       sourceKey(spec),
+      spec.modelEdges,
       native.signature,
       Object.entries(layout.timelines || {}).map(([k, t]) => [k, t.start, t.end]),
     ]),
@@ -344,14 +386,28 @@ function reportXml(plan, cache, name) {
   const { layout, native, captions, target, rowItems, colItems } = plan;
   const { rows, columnsAxis: columns, measures: values } = native;
   const { slicers, selections } = layout;
+  const pages = Object.keys(layout.filters || {})
+    .map(Number)
+    .filter((i) => !rows.includes(i) && !columns.includes(i));
+  const compact = layout.display === "compact",
+    outline = compact || layout.display === "outline";
   const pf = native.columns.map((c, i) => {
-    const axis = rows.includes(i) ? "axisRow" : columns.includes(i) ? "axisCol" : null;
+    const axis = rows.includes(i)
+      ? "axisRow"
+      : columns.includes(i)
+        ? "axisCol"
+        : pages.includes(i)
+          ? "axisPage"
+          : null;
     const opt = layout.subtotals?.[c.source];
     const subtotal =
       (opt ? opt.position !== "none" : !!layout.totals?.subtotals) &&
       (rows.slice(0, -1).includes(i) || columns.slice(0, -1).includes(i));
     const op = subtotal && subtotalType[opt?.op];
-    const keys = selections[i] && new Set(selections[i]);
+    const selected = [selections[i], layout.filters?.[i]].filter((a) => a?.length);
+    const keys = selected.length
+      ? new Set(selected[0].filter((k) => selected.every((a) => a.includes(k))))
+      : null;
     const items =
       axis || slicers.includes(i)
         ? list(
@@ -374,17 +430,23 @@ function reportXml(plan, cache, name) {
       Number(subtotal && !op) +
       '" subtotalTop="' +
       Number(opt?.position === "above") +
-      '" outline="0" compact="0"' +
+      '" outline="' +
+      Number(outline) +
+      '" compact="' +
+      Number(compact) +
+      '"' +
+      (pages.includes(i) ? ' multipleItemSelectionAllowed="1"' : "") +
       (op ? " " + op + 'Subtotal="1"' : "") +
       (axis ? ' axis="' + axis + '"' : "") +
       (values.some((v) => v.field === i) ? ' dataField="1"' : "") +
       ">" +
       items +
+      (axis === "axisRow" && !compact && layout.repeat !== false ? repeatLabels() : "") +
       "</pivotField>"
     );
   });
   const data = values.map(
-    ({ field, op, show }, i) =>
+    ({ field, op }, i) =>
       '<dataField name="' +
       escapeXml(captions[i]) +
       '" fld="' +
@@ -392,8 +454,7 @@ function reportXml(plan, cache, name) {
       '" subtotal="' +
       opNames[op] +
       '"' +
-      (showAs[show] ? ' showDataAs="' + showAs[show] + '" numFmtId="10"' : "") +
-      "/>",
+      dataPresentation(layout.values[i], layout, native),
   );
   return (
     '<pivotTableDefinition xmlns="' +
@@ -406,17 +467,30 @@ function reportXml(plan, cache, name) {
     Number(!!layout.totals?.right) +
     '" colGrandTotals="' +
     Number(!!layout.totals?.bottom) +
-    '" compact="0" compactData="0" outline="0" createdVersion="6" updatedVersion="6" minRefreshableVersion="3">' +
+    '" compact="' +
+    Number(compact) +
+    '" compactData="' +
+    Number(compact) +
+    '" outline="' +
+    Number(outline) +
+    '" createdVersion="6" updatedVersion="6" minRefreshableVersion="3">' +
     '<location ref="' +
     target +
     '" firstHeaderRow="1" firstDataRow="' +
     plan.depth +
     '" firstDataCol="' +
-    rows.length +
+    rowWidth(layout) +
+    (pages.length ? '" rowPageCount="' + pages.length + '" colPageCount="1' : "") +
     '"/>' +
     list("pivotFields", pf) +
     axisXml("row", rows, rowItems, 1) +
     axisXml("col", columns, colItems, values.length) +
+    (pages.length
+      ? list(
+          "pageFields",
+          pages.map((i) => '<pageField fld="' + i + '" hier="-1"/>'),
+        )
+      : "") +
     list("dataFields", data) +
     '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/>' +
     timelineFilters(plan) +
