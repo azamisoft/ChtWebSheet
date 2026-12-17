@@ -780,6 +780,7 @@ function applyNumberFormatToSheetGroup(numFmt, label, targetRanges, activeRange)
       });
       internCellsInRanges(item.sheet, item.ranges);
     });
+    if (state.model.calcProperties?.fullPrecision === false) state.hf = buildFormulaEngine(state.model);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -824,6 +825,7 @@ function applyNumberFormatToSelection(numFmt, label) {
     });
   });
   internCellsInRanges(sheet, targetRanges);
+  if (state.model.calcProperties?.fullPrecision === false) state.hf = buildFormulaEngine(state.model);
   const after = captureCellsForHistoryRanges(sheet, targetRanges);
   const labelText = rangesToLabel(targetRanges);
   pushHistory({

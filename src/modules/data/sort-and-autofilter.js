@@ -1,3 +1,4 @@
+import { queryOutputRange } from "./query-output.js";
 import {setFilterHidden,unclassifiedHiddenRows,finishFilterImport} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -119,6 +120,7 @@ import {
   buildMergeMaps,
   cellDisplayText,
   getSheetId,
+  isOccupiedCell,
 } from "../workbook/saving-and-export.js";
 import {
   autoFilterStdDevCount,
@@ -985,16 +987,17 @@ function queryRefreshDurationMs(query, endedAt = Date.now()) {
 function refreshWorkbookQuery(sheet, query) {
   if (!sheet || !query) return;
   const type = query.sourceType;
-  if (query.range && query.loadMode !== "connectionOnly") {
+  const range = queryOutputRange(sheet, query);
+  if (range) {
     if (type === "tableRange" && !query.transformSteps?.length) {
       // The original table is also the source. No rows need replacing.
-      registerQueryTableLoad(sheet, query.range, query);
+      registerQueryTableLoad(sheet, range, query);
     } else if (["tableRange", "textCsv", "web", "json", "xml", "odata", "workbook", "folder",
         "queryReference", "queryAppend", "queryMerge"].includes(type) ||
         (type === "blankQuery" && query.transformSteps?.length)) {
       const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model.sheets.indexOf(sheet), query });
       if (!rows.height || !rows.width || rows.type === "cells") throw Error("クエリのデータソースまたは列を取得できませんでした。");
-      const target = { ...query.range, bottom: query.range.top + rows.height - 1, right: query.range.left + rows.width - 1 };
+      const target = { ...range, bottom: range.top + rows.height - 1, right: range.left + rows.width - 1 };
       replaceQueryOutput(sheet, rows, target, query);
     }
   }
@@ -1164,7 +1167,8 @@ function rangeHasUserData(sheet, range, ignoreRange = null) {
   forEachCellInRange(range, (row, col) => {
     if (found) return;
     if (ignoreRange && isCellInRange(ignoreRange, row, col)) return;
-    if (cellHasDataForRegion(sheet, row, col)) found = true;
+    const cell = sheet.cells?.[cellKey(row, col)];
+    if (isOccupiedCell(cell) || cellHasDataForRegion(sheet, row, col)) found = true;
   });
   return found;
 }

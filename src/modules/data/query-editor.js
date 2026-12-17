@@ -2851,8 +2851,10 @@ function applyQueryTransformSteps(sourceRows, steps = []) {
     if (step?.type === "expression") {
       const result = dataExpression(step,{columns,rows},queryExpressionTable,state.model?.excelPrograms);
       columns = result.columns;
-      rows = result.rows.map(row=>row.map(v=>String(v??"")));
-      columnTypes = columns.map(()=>"");
+      // M and DAX have already produced typed scalars, possibly mixed
+      // within a column. CSV type detection must not be applied a second time.
+      rows = result.rows;
+      columnTypes = columns.map(() => "typed");
       return;
     }
     if (step?.type === "promoteHeaders" && rows.length) {

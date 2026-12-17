@@ -1,3 +1,5 @@
+import { storedFormula } from "../workbook/cell-content.js";
+import { shiftQueryOutputs } from "../data/query-output.js";
 import {setManualHidden} from "../data/row-visibility.js";
 import {rebindTableControls,checkReportDestination} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
@@ -277,7 +279,9 @@ function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard
     });
   }
   const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation);
-  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content);
+  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
+    literal: !storedFormula(sourceCell) || ["values", "valuesNumberFormats"].includes(special.mode),
+  });
   if (["formulas", "formulasNumberFormats", "valuesNumberFormats"].includes(special.mode) && sourceCell?.numFmt) {
     const targetCell = ensureCellModel(sheet, row, col);
     targetCell.numFmt = sourceCell.numFmt;
@@ -367,7 +371,7 @@ function pasteDisplayValueFromClipboardCell(clipboard, sourceCell, rowOffset, co
     if (display != null && display !== "") return display;
   }
   if (!sourceCell) return null;
-  if (sourceCell.formula || String(sourceCell.raw || "").startsWith("=")) {
+  if (storedFormula(sourceCell)) {
     if (sourceCell.cached != null && sourceCell.cached !== sourceCell.formula) return sourceCell.cached;
     if (sourceCell.display != null && sourceCell.display !== sourceCell.formula) return sourceCell.display;
     return null;
@@ -675,7 +679,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
           targetRow: row,
           targetCol: col,
           sourceOffset,
-        }));
+        }), { literal: !storedFormula(sourceCell) });
         changed += 1;
       }
     }
@@ -730,9 +734,6 @@ function pasteValueFromClipboardCell(sourceCell, context = {}) {
   if (!sourceCell) return null;
   const formula = shiftedClipboardFormulaForTarget(sourceCell, context);
   if (formula) return formula;
-  if (typeof sourceCell.raw === "string" && sourceCell.raw.trim().startsWith("=")) {
-    return shiftedClipboardFormulaTextForTarget(sourceCell.raw, context);
-  }
   if (sourceCell.raw != null) return sourceCell.raw;
   if (sourceCell.cached != null) return sourceCell.cached;
   if (sourceCell.display != null && sourceCell.display !== "") return sourceCell.display;
@@ -779,14 +780,6 @@ function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
       nextCell.raw = formula;
       nextCell.cached = null;
       nextCell.display = "";
-    } else if (typeof nextCell.raw === "string" && nextCell.raw.trim().startsWith("=")) {
-      const shiftedRaw = shiftedClipboardFormulaTextForTarget(nextCell.raw, context);
-      if (shiftedRaw !== nextCell.raw) {
-        nextCell.raw = shiftedRaw;
-        nextCell.formula = shiftedRaw;
-        nextCell.cached = null;
-        nextCell.display = "";
-      }
     }
     nextCell.row = row;
     nextCell.col = col;
@@ -799,9 +792,7 @@ function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
 
 
 function shiftedClipboardFormulaForTarget(sourceCell, context = {}) {
-  const formula = typeof sourceCell?.formula === "string" && sourceCell.formula.trim().startsWith("=")
-    ? sourceCell.formula
-    : "";
+  const formula = storedFormula(sourceCell);
   return formula ? shiftedClipboardFormulaTextForTarget(formula, context) : "";
 }
 
@@ -1419,6 +1410,7 @@ function shiftImagesForColumns(sheet, startCol, amount, action) {
 
 
 function shiftTablesForRows(sheet, startRow, amount, action) {
+  shiftQueryOutputs(sheet, shiftRangeRows, startRow, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {
@@ -1500,6 +1492,7 @@ function copyTableRowMetrics(sheet, sourceRow, targetRow) {
 
 
 function shiftTablesForColumns(sheet, startCol, amount, action) {
+  shiftQueryOutputs(sheet, shiftRangeColumns, startCol, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {

@@ -2,7 +2,7 @@ import { ensureEditableRangeForProtection } from "../ui/sheet-protection-and-tra
 import { workbookStructureLocked } from "../workbook/write-policy.js";
 import { setTableRange, ensureTableColumnMetadata } from "../workbook/tables-and-validation.js";
 import { assertWritable } from "../workbook/write-policy.js";
-import { planQueryOutput, clearQueryTail } from "./query-output.js";
+import { planQueryOutput, clearQueryTail, queryOutputRange } from "./query-output.js";
 // Feature module; shared bindings are imported explicitly.
 import { bindPivotSource } from "../workbook/pivot-dependencies.js";
 import {
@@ -2512,7 +2512,18 @@ function loadWorkbookQueryToRange(ref, options = {}) {
     { sheetIndex: targetSheetIndex, row: options.targetRow, col: options.targetCol },
     { sheetIndex: targetSheetIndex, row: options.targetRow + rows.height - 1, col: options.targetCol + rows.width - 1 },
   );
-  const ignoreRange = targetSheetIndex === ref.sheetIndex && ref.query.range ? ref.query.range : null;
+  // Only an explicit Load To can rebind an orphan. The former coordinates
+  // confer no permission to overwrite cells, even on the same sheet.
+  let previous = null;
+  if (ref.sheet === targetSheet) {
+    try {
+      previous = queryOutputRange(ref.sheet, ref.query);
+    } catch {
+      // A missing binding must pass the same checks as a new destination.
+    }
+  }
+  const rebind = !previous || previous.top !== targetRange.top || previous.left !== targetRange.left;
+  const ignoreRange = rebind ? null : previous;
   if (!options.overwriteConfirmed && rangeHasUserData(targetSheet, targetRange, ignoreRange)) {
     showDataOverwriteConfirmation(() => loadWorkbookQueryToRange(ref, { ...options, overwriteConfirmed: true }));
     return;
@@ -2522,7 +2533,14 @@ function loadWorkbookQueryToRange(ref, options = {}) {
   const dataModelBefore = cloneWorkbookDataModel();
   const beforeSelection = state.selectionRange || null;
   const targetQuery = ref.query;
-  if (!loadQueryOutput(targetSheet, rows, targetRange, targetQuery, options.overwriteConfirmed)) return false;
+  if (!loadQueryOutput(targetSheet, rows, targetRange, targetQuery, options.overwriteConfirmed, undefined, rebind)) return false;
+  if (rebind) {
+    for (const table of ref.sheet.tables || []) {
+      if (table.queryId === targetQuery.id && (ref.sheet !== targetSheet || table.id !== targetQuery.outputTableId)) {
+        delete table.queryId;
+      }
+    }
+  }
   if (targetSheetIndex !== ref.sheetIndex) {
     ref.sheet.queries = (ref.sheet.queries || []).filter((query) => query.id !== ref.query.id);
     targetSheet.queries = Array.isArray(targetSheet.queries) ? targetSheet.queries : [];
@@ -2758,12 +2776,13 @@ function writeWorkbookQueryRows(sheet, rows, startRow, startCol) {
         writeClonedCellContent(sheet, targetRow, targetCol, rows.rows[rowIndex]?.[colIndex] || null);
       } else {
         const value = coerceQueryImportValue(
-          rows.rows[rowIndex]?.[colIndex] ?? "",
+          rows.rows[rowIndex]?.[colIndex],
           rows.typeDetection,
-          rows.hasHeader && rowIndex === 0 ? "" : rows.columnTypes?.[colIndex],
+          rows.hasHeader && rowIndex === 0 ? "text" : rows.columnTypes?.[colIndex],
         );
-        if (sheetId == null) updateCellModel(sheet, targetRow, targetCol, value);
-        else writeCellContent(sheet, sheetId, targetRow, targetCol, value);
+        // Query rows carry data, never user-entered formulas.
+        if (sheetId == null) updateCellModel(sheet, targetRow, targetCol, value, { literal: true });
+        else writeCellContent(sheet, sheetId, targetRow, targetCol, value, { literal: true });
       }
     }
   }
@@ -2772,6 +2791,8 @@ function writeWorkbookQueryRows(sheet, rows, startRow, startCol) {
 
 
 function coerceQueryImportValue(value, typeDetection = "first200", columnType = "") {
+  if (value == null || value === "") return null;
+  if (columnType === "typed") return value;
   const text = String(value ?? "");
   switch (queryTransformNormalizeDataType(columnType)) {
     case "text":
@@ -2789,7 +2810,7 @@ function coerceQueryImportValue(value, typeDetection = "first200", columnType = 
       return coerceUserInput(text);
     case "any":
     default:
-      return coerceDelimitedImportValue(text, typeDetection);
+      return text.trimStart().startsWith("=") ? text : coerceDelimitedImportValue(text, typeDetection);
   }
 }
 
@@ -2797,9 +2818,9 @@ function coerceQueryImportValue(value, typeDetection = "first200", columnType = 
 
 // All source kinds share this transaction. Explicit user confirmation may
 // allow replacing ordinary cells, never permissions, merges or other outputs.
-function loadQueryOutput(sheet, rows, target, query, overwrite, before) {
+function loadQueryOutput(sheet, rows, target, query, overwrite, before, rebind = false) {
   try {
-    replaceQueryOutput(sheet, rows, target, query, overwrite, before);
+    replaceQueryOutput(sheet, rows, target, query, overwrite, before, rebind);
     return true;
   } catch (error) {
     showMessageBox(error.message, { title: "Cht WebSheet", tone: "warning" });
@@ -2807,8 +2828,8 @@ function loadQueryOutput(sheet, rows, target, query, overwrite, before) {
   }
 }
 
-function replaceQueryOutput(sheet, rows, target, query, overwrite = false, snapshot) {
-  const plan = planQueryOutput(sheet, target, sheet.queries?.includes(query) ? query : null);
+function replaceQueryOutput(sheet, rows, target, query, overwrite = false, snapshot, rebind = false) {
+  const plan = planQueryOutput(sheet, target, sheet.queries?.includes(query) ? query : null, { rebind });
   if (!overwrite && rangeHasUserData(sheet, target, plan.old)) {
     throw Error("クエリの更新先に既存のデータがあります。");
   }
@@ -2844,6 +2865,7 @@ function registerQueryTableLoad(sheet, range, query, owner = undefined) {
   if (query?.id) {
     result.queryId = query.id;
     query.outputTableId = result.id;
+    delete query.outputDetached;
   }
   if (result.showHeaderRow && result.columns) {
     // Keep IDs, formulas and filter metadata on retained columns, using

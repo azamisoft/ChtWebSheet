@@ -4740,7 +4740,7 @@ function webSheetFormulaReferenceCell(range) {
 function webSheetFormulaCellInfoType(cell) {
   if (cellHasFormulaContent(cell)) return "v";
   if (!cell || webSheetFormulaIsEmptyValue(cell.raw ?? cell.cached ?? cell.display)) return "b";
-  return typeof cell.raw === "string" && !cell.raw.startsWith("=") ? "l" : "v";
+  return typeof cell.raw === "string" ? "l" : "v";
 }
 
 

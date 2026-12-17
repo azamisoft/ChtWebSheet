@@ -1,3 +1,4 @@
+import { roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
 import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
 import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
@@ -338,7 +339,25 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   zip.file("[Content_Types].xml", serialize(types));
 }
 
+// A manual workbook exposes the last computed values until an explicit
+// calculation (or a save with calcOnSave). Do not copy the formatted label.
+export function refreshManualResults(sheets = state.model?.sheets) {
+  if (state.model?.calcProperties?.calcMode !== "manual" || !state.hf) return;
+  for (const sheet of sheets) {
+    const sheetId = state.hf.getSheetId(sheet.name);
+    for (const cell of Object.values(sheet.cells || {})) {
+      if (!cell.formula) continue;
+      const value = liveFormulaResult(sheet, sheetId, cell, { recalculate: true });
+      if (value === undefined) continue;
+      cell.cached = value;
+      cell.display = "";
+    }
+  }
+}
+
 export function liveFormulaResult(sheet, sheetId, cell, options) {
+  if (!options.recalculate && state.model?.calcProperties?.calcMode === "manual" &&
+      state.model.calcProperties.calcOnSave === false && cell.cached != null) return cell.cached;
   // Use raw values, not formatted canvas strings or the old Excel cache.
   const address = sheet.name + "!" + columnName(cell.col) + cell.row;
   let value;
@@ -368,7 +387,7 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
     ["number", "boolean", "string"].includes(typeof value) &&
     (typeof value !== "number" || Number.isFinite(value))
   )
-    return value;
+    return state.model?.calcProperties?.fullPrecision === false ? roundDisplayed(value, cell.numFmt) : value;
   if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!"].includes(value?.value))
     return { error: value.value };
   options.report?.("formula", address);

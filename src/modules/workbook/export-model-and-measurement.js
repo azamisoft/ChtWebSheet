@@ -1,3 +1,4 @@
+import { storedFormula } from "./cell-content.js";
 import { columnNumber } from "../ui/help-and-utilities.js";
 import { shiftFormulaReferences } from "../editing/autofill.js";
 import { rebuildNative } from "./excel-pivot-layout.js";
@@ -2014,7 +2015,7 @@ function exportSheetTablesToExcel(sheet, worksheet, tableNames = new Set(), opti
 function excelTableCellValue(sheet, row, col, options = {}) {
   const cell = sheet.cells?.[cellKey(row, col)];
   if (!cell) return null;
-  const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
+  const formula = storedFormula(cell);
   if (formula) return { formula: excelFunctionNames(formula.replace(/^=/, ""), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
   if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
@@ -2124,7 +2125,7 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
 
 
 function excelExportCellValue(sheet, sheetId, cell, options = {}) {
-  const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
+  const formula = storedFormula(cell);
   if (formula) {
     return {
       formula: excelFunctionNames(formula.replace(/^=/, ""), true),

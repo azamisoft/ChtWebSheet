@@ -1,3 +1,4 @@
+import { storedFormula } from "../workbook/cell-content.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $formulaInput,
@@ -1371,7 +1372,7 @@ function contiguousAutoSumSource(sheet, sheetId, startRow, startCol, rowStep, co
 function autoSumCellLooksSummable(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
   if (!cell) return false;
-  if (cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("="))) return true;
+  if (storedFormula(cell)) return true;
   const value = cell.raw ?? cell.cached ?? getDisplayForCell(sheet, sheetId, row, col);
   if (value == null || String(value).trim() === "") return false;
   if (typeof value === "number") return Number.isFinite(value);
@@ -2808,7 +2809,7 @@ function handleFindSelectMenuAction(event) {
   } else if (action === "go-to-special") {
     openSpecialDialog();
   } else if (action === "select-formulas") {
-    selectCellsByPredicate("数式", (cell) => Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.startsWith("="))));
+    selectCellsByPredicate("数式", (cell) => Boolean(cell?.dataTableFormula || storedFormula(cell)));
   } else if (action === "select-comments") {
     selectCellsByPredicate("コメント", cellHasComment);
   } else if (action === "select-notes") {
@@ -3024,7 +3025,7 @@ function applySpecialSelection(dialog) {
   closeSpecialDialog();
   if (option === "comments") selectCellsByPredicate("コメント", cellHasComment);
   else if (option === "constants") selectCellsByPredicate("定数", cellHasConstant);
-  else if (option === "formulas") selectCellsByPredicate("数式", (cell) => Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.startsWith("="))));
+  else if (option === "formulas") selectCellsByPredicate("数式", (cell) => Boolean(cell?.dataTableFormula || storedFormula(cell)));
   else if (option === "blanks") selectBlankCellsFromSelection();
   else if (option === "row-differences") selectDifferencesFromSelection("row");
   else if (option === "column-differences") selectDifferencesFromSelection("column");

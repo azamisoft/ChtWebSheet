@@ -28,8 +28,21 @@ const direct = (root, names) =>
     .filter((n) => names.includes(n.localName))
     .map((n) => n.localName);
 
+// Merge only attributes not owned by an editable model property. In
+// particular, never restore a stale calendar, object visibility or code name.
+function rememberAttributes(metadata, root, tag, managed) {
+  const node = child(root, tag);
+  if (!node) return;
+  const fields = attrs(node);
+  for (const key of managed) delete fields[key];
+  if (Object.keys(fields).length) metadata[tag] = fields;
+}
+
 export function readBookMetadata(root) {
   const metadata = {};
+  rememberAttributes(metadata, root, "workbookPr", [
+    "date1904", "codeName", "filterPrivacy", "showObjects", "defaultThemeVersion",
+  ]);
   for (const tag of ["workbookProtection", "fileSharing"]) {
     const node = child(root, tag);
     if (node) metadata[tag] = attrs(node);
@@ -49,6 +62,7 @@ export function readBookMetadata(root) {
 
 export function readSheetMetadata(root, fonts) {
   const metadata = {};
+  rememberAttributes(metadata, root, "sheetPr", ["codeName"]);
   const code = child(root, "sheetPr")?.getAttribute("codeName");
   if (code) metadata.codeName = code;
   const phonetics = child(root, "phoneticPr");
@@ -78,7 +92,7 @@ function setAttributes(node, fields) {
 }
 
 function restoreBookMetadata(root, metadata) {
-  for (const tag of ["fileSharing", "workbookProtection"]) {
+  for (const tag of ["fileSharing", "workbookPr", "workbookProtection"]) {
     if (!metadata[tag]) continue;
     const before = children(root).find((n) => bookOrder.indexOf(n.localName) > bookOrder.indexOf(tag));
     const node = child(root, tag) || add(root, tag, {}, before);
@@ -124,9 +138,10 @@ function restoreSheetMetadata(root, metadata, fontList, report) {
       node.setAttribute("fontId", String(id));
     } else report?.("loss", "phoneticPr / font");
   }
-  if (metadata.codeName) {
+  if (metadata.codeName || metadata.sheetPr) {
     const node = child(root, "sheetPr") || add(root, "sheetPr", {}, root.firstElementChild);
-    node.setAttribute("codeName", metadata.codeName);
+    if (metadata.sheetPr) setAttributes(node, metadata.sheetPr);
+    if (metadata.codeName) node.setAttribute("codeName", metadata.codeName);
   }
   if (metadata.ignoredErrors?.length) {
     const before = children(root).find((n) => afterErrors.has(n.localName));

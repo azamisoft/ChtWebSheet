@@ -1,3 +1,4 @@
+import { storedFormula } from "../workbook/cell-content.js";
 import { chartFields } from "../ui/pivot-panel.js";
 import { arrayCell } from "../formula/excel-arrays.js";
 import { measuredLineRanges } from "../rendering/text-wrap.js";
@@ -1815,7 +1816,7 @@ function cellHasNote(cell) {
 
 
 function cellHasConstant(cell) {
-  if (!cell || cell.formula || cell.dataTableFormula || (typeof cell.raw === "string" && cell.raw.startsWith("="))) return false;
+  if (!cell || cell.dataTableFormula || storedFormula(cell)) return false;
   const value = cell.raw ?? cell.cached ?? cell.display;
   return value != null && String(value).trim() !== "";
 }
@@ -1823,7 +1824,7 @@ function cellHasConstant(cell) {
 
 
 function cellHasFormula(cell) {
-  return Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=")));
+  return Boolean(cell?.dataTableFormula || storedFormula(cell));
 }
 
 

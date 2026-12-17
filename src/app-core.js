@@ -747,6 +747,10 @@ WebSheetFormulaPlugin.implementedFunctions = {
     notFound: () => webSheetFormulaError(ErrorType.NA), model: () => state.model,
     range: data => SimpleRangeValue.onlyValues(data), spillError: () => webSheetFormulaError(ErrorType.SPILL),
   }),
+  CWSDISPLAYPRECISION: {
+    method: "displayPrecision",
+    parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_STRING],
+  },
   TEXTJOIN: {
     method: "textjoin",
     parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],

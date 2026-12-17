@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 80 exported fixtures in read-only mode. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 101 exported fixtures in read-only mode. Twenty-one cover the write, calculation and display cases below. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -195,6 +195,15 @@ CWS shows the text of SmartArt nodes and preserves their native parts. Use Excel
 ## Data tools, automation and additional formats
 
 Run `node --test scripts/tests/excel-data.test.mjs` against a fresh application build for the focused checks. The suite uses local workbooks and intercepts outbound requests. Its SDK fixtures are included in the command above.
+
+### Query ownership, typed cells and calculation precision
+
+`scripts/tests/excel-integrity-roundtrip.test.mjs` loads, edits where applicable, exports and reopens 21 synthetic cases. Each case asserts the displayed cells and the saved result. Set `CWS_NATIVE_FIXTURE_DIR` to include these exports in SDK validation.
+
+- Move a loaded query with row and column insertion, delete its output, and simulate a missing table ID. Refresh must follow the surviving table and leave unrelated cells alone. Whitespace and hidden values count as occupied even if no label is visible.
+- Check typed text and nulls from M, CSV and DAX, including identifiers, leading equals signs, empty rows, nested filters, and negative controls. Check the native string and formula types after saving.
+- Compare constant and formula formats and test displayed precision, manual calculation, dynamic spill shrinkage, cross-sheet dependencies and formula controls. The engine-only precision wrapper must never leak into the exported formula.
+- Compare workbookPr and sheetPr attributes after an untouched save. These settings travel with their owning workbook or worksheet independently of package-level custom XML.
 
 ### Write integrity and export checks
 

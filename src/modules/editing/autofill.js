@@ -2108,15 +2108,6 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
         cell.cached = null;
         cell.display = "";
         cellChanged = true;
-      } else if (typeof cell.raw === "string" && cell.raw.trim().startsWith("=")) {
-        const nextRaw = shiftFormulaReferencesForStructureChange(cell.raw, context, sheetIndex);
-        if (nextRaw !== cell.raw) {
-          cell.raw = nextRaw;
-          cell.formula = nextRaw;
-          cell.cached = null;
-          cell.display = "";
-          cellChanged = true;
-        }
       }
       const validation = shiftValidationReferencesForStructureChange(cell.validation, context, sheetIndex);
       if (validation !== cell.validation) {

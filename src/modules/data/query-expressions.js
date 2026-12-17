@@ -34,6 +34,11 @@ function daxDefault(other) {
   return typeof other === "string" ? "" : typeof other === "boolean" ? false : 0;
 }
 function binary(op, l, r, dax) {
+  if (!dax && !["=", "==", "<>", "and", "or", "&&", "||"].includes(op)) {
+    const right = r();
+    if (l == null || right == null) return null;
+    r = () => right;
+  }
   if (dax && ["=", "==", "<>", "<", ">", "<=", ">="].includes(op)) {
     let right = r() ?? null;
     l ??= null;
@@ -219,7 +224,16 @@ function invoke(op, args, ctx) {
   const arg = (i) => args[i]?.(ctx);
   if (op === "if") return arg(0) ? arg(1) : arg(2);
   if (op === "divide") return numeric(arg(1)) === 0 ? (arg(2) ?? null) : numeric(arg(0)) / numeric(arg(1));
-  if (op === "calculate") return args[0]({ ...ctx, filters: [...ctx.filters, ...args.slice(1)] });
+  if (op === "calculate") {
+    // Replace inherited column filters, not peer arguments of this call.
+    // KEEPFILTERS opts into intersection on the same field.
+    const incoming = args.slice(1);
+    const overwritten = new Set(incoming.filter((f) => !f.keep).flatMap((f) => f.fields));
+    const retained = ctx.filters.filter(
+      (f) => !f.fields.length || !f.fields.every((k) => overwritten.has(k)),
+    );
+    return args[0]({ ...ctx, filters: [...retained, ...incoming] });
+  }
   if (op === "related") return arg(0);
   if (op === "row")
     return dataset(
@@ -255,13 +269,17 @@ function invoke(op, args, ctx) {
   }
   if (op.startsWith("table.") || op === "#table")
     return transform(op, [a, ...args.slice(1).map((f) => f(ctx))]);
+  if (op === "list.count" || op === "list.nonnullcount") {
+    if (!Array.isArray(a)) reject(op);
+    return op === "list.count" ? a.length : a.filter((v) => v != null).length;
+  }
   if (/^(list\.)?(sum|average|count|max|min|distinctcount)$/.test(op)) {
     if (!Array.isArray(a)) reject(op);
     return aggregate(op.split(".").at(-1), a);
   }
   switch (op) {
     case "countrows":
-      return tab(a).rows.length;
+      return tab(a).rows.length || null;
     case "text.upper":
     case "upper":
       return String(a).toUpperCase();
@@ -313,11 +331,23 @@ function parse(text, dax) {
         ? s.slice(1, -1).replaceAll("''", "'")
         : s;
   const field = (s) => s.slice(1, -1).replaceAll("]]", "]");
-  function list(end) {
+  function list(end, calculate = false) {
     const items = [];
     if (!accept(end)) {
       do {
-        items.push(expr());
+        const start = i;
+        const f = expr();
+        if (calculate && items.length) {
+          // Work on parsed tokens so that strings such as "Table[Key]"
+          // are never treated as references or filter targets.
+          f.fields = [];
+          for (let n = start; n < i; n++) {
+            if (!tokens[n].startsWith("[")) continue;
+            const table = n > start && /^[\p{L}_']/u.test(tokens[n - 1]) ? name(tokens[n - 1]) : "";
+            f.fields.push(id(JSON.stringify([table, field(tokens[n])])));
+          }
+        }
+        items.push(f);
       } while (accept(","));
       expect(end);
     }
@@ -363,7 +393,10 @@ function parse(text, dax) {
     }
     if (accept("-")) {
       const f = primary();
-      return (ctx) => -numeric(f(ctx));
+      return (ctx) => {
+        const v = f(ctx);
+        return !dax && v == null ? null : -numeric(v);
+      };
     }
     if (accept("not")) {
       const f = primary();
@@ -376,7 +409,7 @@ function parse(text, dax) {
     if (Number.isFinite(+s)) return () => +s;
     if (dax && ["blank", "true", "false"].includes(op) && accept("(")) {
       expect(")");
-      return () => op === "blank" ? null : op === "true";
+      return () => (op === "blank" ? null : op === "true");
     }
     if (op === "true" || op === "false") return () => op === "true";
     if (op === "null") return () => null;
@@ -390,7 +423,11 @@ function parse(text, dax) {
       return () => (op === "order.descending" ? -1 : 1);
     if (s.startsWith("[")) return ({ t, r }) => (r ? at(t, r, field(s)) : get(tab(t), field(s)));
     if (accept("(")) {
-      const args = list(")");
+      const args = list(")", dax && op === "calculate");
+      if (dax && op === "keepfilters") {
+        if (args.length !== 1) reject(op);
+        return Object.assign(args[0], { keep: true });
+      }
       if (op === "excel.currentworkbook") {
         expect("{");
         const m = take().match(/^\[\s*Name\s*=\s*"((?:[^"]|"")+)"\s*\]$/i);

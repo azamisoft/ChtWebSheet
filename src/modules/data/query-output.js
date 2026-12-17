@@ -4,11 +4,44 @@ const intersects = (a, b) =>
   a && b && a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 const same = (a, b) => intersects(a, b) && ["top", "left", "bottom", "right"].every((k) => a[k] === b[k]);
 
-// An output owns only its last committed rectangle, never the union of
-// old and new bounds. A legacy workbook may have no persisted binding.
-export function planQueryOutput(sheet, target, query) {
-  const previous = query?.range;
+// Resolve the durable binding before using coordinates. Old workbooks can
+// have a query range without a table, but a lost binding is never legacy.
+export function queryOutputRange(sheet, query) {
+  const range = query?.range;
+  if (!query || query.loadMode === "connectionOnly") return null;
+  const bound = (sheet.tables || []).filter(
+    (table) =>
+      (query.outputTableId && table.id === query.outputTableId) || (query.id && table.queryId === query.id),
+  );
+  if (!bound.length && !query.outputTableId && !query.outputDetached) return range;
+  const [table] = bound;
+  if (
+    query.outputDetached ||
+    bound.length !== 1 ||
+    !table?.range ||
+    (query.outputTableId && table.id !== query.outputTableId) ||
+    (table.queryId && table.queryId !== query.id)
+  ) {
+    throw Error("クエリの出力テーブルが見つからないか、接続が一致しません。読み込み先を再指定してください。");
+  }
+  return { ...range, ...table.range };
+}
+
+// Called inside the same structural history transaction as the table shift.
+// A deleted output is not a license to write at its former coordinates.
+export function shiftQueryOutputs(sheet, shift, start, amount, action) {
+  for (const query of sheet.queries || []) {
+    if (!query.range || query.loadMode === "connectionOnly" || query.outputDetached) continue;
+    const next = shift(query.range, start, amount, action);
+    if (next) query.range = next;
+    else query.outputDetached = true;
+  }
+}
+
+export function planQueryOutput(sheet, target, query, { rebind = false } = {}) {
+  const previous = rebind ? null : queryOutputRange(sheet, query);
   const old = previous && previous.top === target.top && previous.left === target.left ? previous : null;
+  if (!rebind && query?.outputTableId && !old) throw Error("クエリの更新先が移動しました。");
   const tables = sheet.tables || [];
   const owner =
     old &&
@@ -34,7 +67,9 @@ export function planQueryOutput(sheet, target, query) {
   }
   if (
     tables.some((t) => t !== owner && overlaps(t.range)) ||
-    sheet.queries?.some((q) => q !== query && q.loadMode !== "connectionOnly" && overlaps(q.range)) ||
+    sheet.queries?.some(
+      (q) => q !== query && !q.outputDetached && q.loadMode !== "connectionOnly" && overlaps(q.range),
+    ) ||
     sheet.merges?.some(overlaps)
   )
     throw Error("クエリの更新先に別のテーブル、クエリまたは結合セルがあります。");

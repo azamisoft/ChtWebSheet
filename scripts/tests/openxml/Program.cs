@@ -23,6 +23,12 @@ names = [.. names,"compact","dependent","rank","running","changePct","hierarchy"
 names = [.. names, "design-connector", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
+var integrity = new[] {
+    "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
+    "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
+    "format", "literal", "chain", "caseCheck", "percent", "typedText"
+};
+names = [.. names, .. integrity.Select(n => "integrity-" + n)];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -46,7 +52,28 @@ foreach (var path in paths)
     bool Timeline(int reports) => SharesCache(reports) &&
         book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
         sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
+    static bool HasAttributes(OpenXmlPart part, string tag, params (string Key, string Value)[] attributes) {
+        using var stream = part.GetStream(FileMode.Open, FileAccess.Read);
+        var node = XDocument.Load(stream).Descendants().SingleOrDefault(x => x.Name.LocalName == tag);
+        return node != null && attributes.All(a => (string?)node.Attribute(a.Key) == a.Value);
+    }
     var linked = fixture switch {
+      "integrity-metadata" => HasAttributes(book,"workbookPr",("saveExternalLinkValues","0"),("autoCompressPictures","0")) &&
+        HasAttributes(sheets.Single(),"sheetPr",("published","0"),("enableFormatConditionsCalculation","0"),("transitionEvaluation","1")),
+      "integrity-shift-insert" or "integrity-shift-insertRow" =>
+        sheets.Single().TableDefinitionParts.Count() == 1 &&
+        HasAttributes(sheets.Single().TableDefinitionParts.Single(),"table",("ref",fixture.EndsWith("Row") ? "D2:D4" : "E1:E3")),
+      "integrity-shift-delete" => !sheets.Single().TableDefinitionParts.Any(),
+      "integrity-csvText" or "integrity-typedText" or "integrity-mtypes" or "integrity-literal" =>
+        Nodes(sheets.Single(),"f") == 0 && book.SharedStringTablePart != null,
+      "integrity-precision" => HasAttributes(book,"calcPr",("fullPrecision","0")) && Nodes(sheets.Single(),"f") == 4,
+      "integrity-manual" => HasAttributes(book,"calcPr",("calcMode","manual")) && Nodes(sheets.Single(),"f") == 1,
+      "integrity-percent" => Nodes(sheets.Single(),"f") == 5,
+      "integrity-crossSpill" or "integrity-chain" => sheets.Count == 2 && sheets.All(s => Nodes(s,"sheetData") == 1),
+      "integrity-caseCheck" => Nodes(sheets.Single(),"f") == 7,
+      "integrity-dax" or "integrity-mnull" or "integrity-csvBlank" => sheets.Single().TableDefinitionParts.Any(),
+      "integrity-space" or "integrity-hidden" or "integrity-missingOwner" or "integrity-format" =>
+        sheets.Count == 1 && Nodes(sheets.Single(),"sheetData") == 1,
       "data-sparse" => sheets.Count == 2 && sheets.Any(s=>Nodes(s,"f")>0) && sheets.Any(s=>Nodes(s,"c")>=4000),
       "data-threads" => sheets.Any(s=>s.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/threadedComment") && Nodes(p.OpenXmlPart, "threadedComment")==3)) && book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/person")),
       "xml-extensions" or "xml-reopened" => book.CustomXmlParts.Count()==2 &&

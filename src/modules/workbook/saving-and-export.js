@@ -3,7 +3,7 @@ import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
-import { excelReport } from "./excel-compatibility.js";
+import { excelReport, refreshManualResults } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -846,7 +846,11 @@ function shouldHideZeroValueForSheet(sheet, cell, value = undefined) {
 
 
 function excelCompatibleFormulaValue(sheet, cell) {
-  const summary = evaluateExcelSummaryReferenceFormula(sheet, cell?.formula);
+  // In displayed-precision mode the dependency graph holds rounded
+  // precedents, while the source model still holds their original values.
+  const summary = state.model?.calcProperties?.fullPrecision === false
+    ? { supported: false }
+    : evaluateExcelSummaryReferenceFormula(sheet, cell?.formula);
   if (summary.supported) return summary;
   const textPart = evaluateExcelTextPartFormula(sheet, cell?.formula);
   if (textPart.supported) return textPart;
@@ -1143,6 +1147,11 @@ function daysIgnoringYears(start, end) {
 
 function cellDisplayText(cell) {
   if (!cell) return "";
+  // ExcelJS cell.text is a stringification, not the formatted Excel value.
+  // A cached string from an older CWS file must not win over a numeric format.
+  if (!cell.formula && typeof cell.raw === "number" && cell.numFmt && !isDateFormat(cell.numFmt)) {
+    return displayValue(cell.raw, cell.numFmt);
+  }
   if (cell.display != null && cell.display !== "") {
     const normalizedDisplay = normalizedCellDisplayText(cell);
     if (normalizedDisplay != null) return normalizedDisplay;
@@ -1722,7 +1731,7 @@ function borderLineHtml(line, className = "sheet-border-line", offsetLeft = 0, o
 
 
 function displayValue(value, numFmt = "") {
-  if (value == null) return "";
+  if (value == null || numFmt === ";;;") return "";
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     if (isElapsedTimeFormat(numFmt)) return formatElapsedTimeForFormat(dateToExcelSerial(value), numFmt);
@@ -1738,6 +1747,15 @@ function displayValue(value, numFmt = "") {
     const primaryFormat = primaryExcelFormatSection(numFmt);
     if (isElapsedTimeFormat(primaryFormat)) return formatElapsedTimeForFormat(value, primaryFormat);
     if (isDateFormat(primaryFormat)) return formatDateForFormat(excelSerialToDate(value>=0 && value<60 ? value+1 : value), primaryFormat, Math.floor(value)===60);
+    // Use the full sectioned format (including literals, zero padding and
+    // negative/zero sections). Keep the local calendar and elapsed-time code.
+    if (numFmt && !/^(?:general|@)$/i.test(numFmt)) {
+      try {
+        return XLSX.SSF.format(numFmt, value);
+      } catch {
+        // Some locale-specific formats aren't understood by SSF.
+      }
+    }
     if (/%/.test(primaryFormat)) return `${formatNumberForFormat(value * 100, primaryFormat)}%`;
     const currency = currencySymbol(primaryFormat);
     if (currency) return `${currency}${formatNumberForFormat(value, primaryFormat)}`;
@@ -2694,6 +2712,7 @@ function fileNameWithExtension(name, extension) {
 
 async function workbookBlobForSaveType(type, options = {}) {
   syncVisibility(state, buildFormulaEngine);
+  if (state.model?.calcProperties?.calcOnSave !== false) refreshManualResults();
   if (state.model) saveActiveWindowViewState();
   if (type.value === "html") {
     const standaloneModel = await modelForStandaloneSave(state.model, {

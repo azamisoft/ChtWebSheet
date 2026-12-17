@@ -1772,9 +1772,7 @@ function rangeHasFormulaContent(sheet, range) {
 
 
 function cellHasFormulaContent(cell) {
-  if (!cell) return false;
-  if (typeof cell.formula === "string" && cell.formula.trim().startsWith("=")) return true;
-  return typeof cell.raw === "string" && cell.raw.trim().startsWith("=");
+  return typeof cell?.formula === "string" && cell.formula.trim().startsWith("=");
 }
 
 

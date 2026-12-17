@@ -1,3 +1,5 @@
+import { roundDisplayed } from "./display-precision.js";
+import { storedFormula } from "../workbook/cell-content.js";
 import {referenceAggregate} from "./visibility-aggregates.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -266,6 +268,10 @@ import {
 } from "../workbook/saving-and-export.js";
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
+  displayPrecision(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("CWSDISPLAYPRECISION"), roundDisplayed);
+  }
+
   textjoin(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("TEXTJOIN"), (delimiter, ignoreEmpty, ...items) => {
       const parts = [];
@@ -1704,7 +1710,7 @@ function createWebSheetFormulaPluginClass() {
   formulatext(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
     const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
-    const formula = ref?.cell?.formula || (typeof ref?.cell?.raw === "string" && ref.cell.raw.startsWith("=") ? ref.cell.raw : "");
+    const formula = storedFormula(ref?.cell);
     return formula ? String(formula) : webSheetFormulaError(ErrorType.NA);
   }
 

@@ -1,3 +1,4 @@
+import { storedFormula } from "../workbook/cell-content.js";
 import {ensureEditableRangeForProtection} from "../ui/sheet-protection-and-translation.js";
 import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
 import {ExcelJS} from "../../app-core.js";
@@ -2046,9 +2047,7 @@ function pointFromCellKey(key, sheetIndex = state.activeSheetIndex) {
 
 
 function cellFormulaText(cell) {
-  if (typeof cell?.formula === "string" && cell.formula.trim()) return cell.formula.trim();
-  if (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=")) return cell.raw.trim();
-  return "";
+  return storedFormula(cell).trim();
 }
 
 

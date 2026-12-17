@@ -1,3 +1,4 @@
+import { storedFormula } from "./cell-content.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1256,7 +1257,7 @@ function applyImportedTableCalculatedColumns(sheet, tables) {
 function materializeImportedTableCalculatedCell(sheet, table, row, col, formula) {
   const key = cellKey(row, col);
   const existing = sheet.cells?.[key];
-  if (existing?.formula || (typeof existing?.raw === "string" && existing.raw.trim().startsWith("="))) return false;
+  if (storedFormula(existing)) return false;
   if (isOccupiedCell(existing)) return false;
   const cell = ensureCellModel(sheet, row, col);
   cell.raw = formula;
@@ -1647,7 +1648,7 @@ function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, co
 
 function calculatedTableColumnFormula(sheet, table, sourceRow, col) {
   const source = sheet.cells[cellKey(sourceRow, col)];
-  const sourceFormula = source?.formula || (typeof source?.raw === "string" && source.raw.trim().startsWith("=") ? source.raw.trim() : "");
+  const sourceFormula = storedFormula(source);
   if (sourceFormula) return sourceFormula;
   const offset = col - table.range.left;
   return normalizeTableFormula(table.columns?.[offset]?.calculatedColumnFormula || "");
@@ -1702,7 +1703,7 @@ function applyTableCalculatedColumnsForRangeEdit(sheet, range) {
       let formula = "";
       for (let row = top; row <= bottom; row += 1) {
         const cell = sheet.cells[cellKey(row, col)];
-        const sourceFormula = cell?.formula || (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=") ? cell.raw : "");
+        const sourceFormula = storedFormula(cell);
         const candidate = normalizeTableFormula(sourceFormula);
         if (!candidate || !candidate.startsWith("=")) continue;
         sourceRow = row;
@@ -1891,9 +1892,7 @@ function renameStructuredReferencesForTableColumn(sheet, table, previousName, ne
   let changed = false;
   state.model.sheets.forEach((targetSheet, sheetIndex) => {
     Object.values(targetSheet.cells || {}).forEach((cell) => {
-      const formula = typeof cell?.formula === "string" && cell.formula
-        ? cell.formula
-        : (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=") ? cell.raw : "");
+      const formula = storedFormula(cell);
       if (!formula) return;
       const contextTable = sheetIndex === tableSheetIndex && isCellInRange(table.range, cell.row, cell.col);
       const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
@@ -2628,7 +2627,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
       ...base,
       raw,
       cached: raw,
-      display: text || displayValue(raw, cell.numFmt) || String(value),
+      display: typeof raw === "number" && cell.numFmt ? displayValue(raw, cell.numFmt) : text || String(value),
     };
   }
 

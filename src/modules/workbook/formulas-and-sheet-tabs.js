@@ -1,3 +1,5 @@
+import { precisionInput } from "../formula/display-precision.js";
+import { storedFormula, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
 import { iterateFormulas } from "../formula/iterations.js";
@@ -732,8 +734,9 @@ function migrateDenseFormulaDataToCells(sheet) {
 
 function formulaCellRawValue(cell) {
   if (!cell) return null;
-  if (cell.raw != null) return formulaEngineValueForCell(cell, cell.raw);
-  if (cell.formula) return cell.formula;
+  const formula = storedFormula(cell);
+  if (formula) return formula;
+  if (cell.raw != null) return engineLiteral(formulaEngineValueForCell(cell, cell.raw));
   return null;
 }
 
@@ -801,7 +804,7 @@ function formulaEngineCellEntry(sheet, cell, options = {}) {
   if (!Number.isInteger(row) || !Number.isInteger(col) || row < 1 || col < 1) return null;
   let raw = formulaCellRawValue(cell);
   if (options.useCachedFormulas && typeof raw === "string" && raw.startsWith("=")) {
-    raw = cell.cached ?? null;
+    raw = engineLiteral(cell.cached ?? null);
   } else if (shouldUseCachedWebSheetSpillFormulaForEngine(cell, raw, options)) {
     raw = cachedFormulaEngineValueForCell(cell);
   }
@@ -835,7 +838,7 @@ function denseFormulaDataForSheet(sheet, options = {}) {
         col,
       });
     }
-    data[row - 1][col - 1] = raw ?? null;
+    data[row - 1][col - 1] = precisionInput(options.model, cell, raw) ?? null;
   });
   return data;
 }
@@ -1802,10 +1805,11 @@ function translateFormulaForCurrentFormulaEngine(formula, sheetIndex = state.act
 
 
 function formulaEngineContentForCurrentModel(content, sheetIndex = state.activeSheetIndex, context = {}) {
-  if (typeof content === "string" && content.startsWith("=")) {
-    return translateFormulaForCurrentFormulaEngine(content, sheetIndex, context);
-  }
-  return content;
+  const translated = typeof content === "string" && content.startsWith("=")
+    ? translateFormulaForCurrentFormulaEngine(content, sheetIndex, context)
+    : content;
+  const cell = state.model?.sheets[sheetIndex]?.cells[cellKey(context.row, context.col)];
+  return precisionInput(state.model, cell, translated);
 }
 
 

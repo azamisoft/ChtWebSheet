@@ -1,3 +1,4 @@
+import { engineLiteral } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1542,7 +1543,7 @@ function statusBarCellValue(sheet, sheetId, row, col, cell) {
   }
   if (!cell) return null;
   if (cell.formula && cell.cached != null) return cell.cached;
-  if (cell.raw != null && !(typeof cell.raw === "string" && cell.raw.startsWith("="))) return cell.raw;
+  if (cell.raw != null && !cell.formula) return cell.raw;
   if (cell.cached != null) return cell.cached;
   return null;
 }
@@ -2294,6 +2295,7 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     return;
   }
   const content = coerceCellInput(sheet, activeRow, activeCol, value, options);
+  options = inputWriteOptions(value, options);
   const invalid = options.skipValidation ? null : targets.find((target) => !validateCellInput(sheet, target.row, target.col, content).valid);
   if (invalid) {
     showValidationErrorForCell(invalid.row, invalid.col, content, validateCellInput(sheet, invalid.row, invalid.col, content));
@@ -2440,6 +2442,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
   const sheetIndexes = activeSheetGroupEditIndexes();
   if (sheetIndexes.length <= 1) return false;
   const content = coerceCellInput(activeSheet(), activeRow, activeCol, value, options);
+  options = inputWriteOptions(value, options);
   const selectionBefore = activeSelectionRange() || fallbackSingleCellRangeForSheet(state.activeSheetIndex, activeRow, activeCol);
   const selectionBeforeRanges = activeSelectionRangesForGroupedOperation(activeRow, activeCol);
   const items = [];
@@ -2518,6 +2521,7 @@ function commitCellValue(row, col, value, options = {}) {
   if (!ensureEditableRangeForProtection(sheet, selectionRangeFromPoints({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col }), "変更")) return;
   const sheetId = getSheetId(sheet.name);
   const content = options.agentInput ? options.agentInput.content : coerceCellInput(sheet, row, col, value, options);
+  options = inputWriteOptions(value, options);
   const validation = options.skipValidation ? { valid: true } : validateCellInput(sheet, row, col, content);
   if (!validation.valid) {
     showValidationErrorForCell(row, col, content, validation);
@@ -2678,9 +2682,10 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   if (sheet?.protection?.enabled) assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
-  beforeArrayEdit(sheet,row,col,content);
+  const input = options.literal ? engineLiteral(content) : content;
+  beforeArrayEdit(sheet,row,col,input);
   try {
-    state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(content, formulaEngineSheetIndex(sheet), { row, col })]]);
+    state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(input, formulaEngineSheetIndex(sheet), { row, col })]]);
   } catch (error) {
     formulaEngineError = error;
     console.warn("Formula engine rejected cell content; keeping workbook text model in sync.", error);
@@ -2825,6 +2830,12 @@ function coerceUserInput(input, options = {}) {
 }
 
 
+
+function inputWriteOptions(value, options) {
+  return !options.agentInput && typeof value === "string" && value.trimStart().startsWith("'")
+    ? { ...options, literal: true }
+    : options;
+}
 
 function coerceCellInput(sheet, row, col, input, options = {}) {
   const cell = sheet?.cells?.[cellKey(row, col)];
@@ -3039,6 +3050,9 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
       } catch {}
     }
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
+  }
+  if (state.model?.calcProperties?.calcMode === "manual" && cell.cached != null) {
+    return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayValue(cell.cached, cell.numFmt);
   }
   const formulaSpill = evaluateExcelArraySpillFormula(sheet, state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, cell.formula, {row, col});
   if (formulaSpill.supported) {
