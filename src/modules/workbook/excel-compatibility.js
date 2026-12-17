@@ -1,3 +1,4 @@
+import { trustedCalculation } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
 import { roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
@@ -364,7 +365,8 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
   let value;
   if (state.hf && sheetId != null && !state.formulaEngineFallback) {
     try {
-      if(iterationStatus(state.hf,{sheet:sheetId,row:cell.row-1,col:cell.col-1})==="failed"){
+      const at={sheet:sheetId,row:cell.row-1,col:cell.col-1};
+      if(iterationStatus(state.hf,at)==="failed" || !trustedCalculation(state.hf,at,state.model)){
         options.report?.("formula",address);
         return undefined;
       }

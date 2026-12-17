@@ -1,0 +1,174 @@
+// Dependencies discovered while evaluating a text address belong to one
+// HyperFormula instance. Never put private dependency expressions in cells.
+
+const runs = new WeakMap();
+const id = (a) => a.sheet + ":" + a.row + ":" + a.col;
+function run(graph) {
+  if (!runs.has(graph))
+    runs.set(graph, { pending: new Map(), bound: new Map(), invalid: new Map(), affected: null });
+  return runs.get(graph);
+}
+function column(col) {
+  let result = "";
+  for (let n = col + 1; n; n = Math.floor((n - 1) / 26))
+    result = String.fromCharCode(65 + ((n - 1) % 26)) + result;
+  return result;
+}
+const label = (r, c) => column(c) + (r + 1);
+export function observeReference(graph, at, start, h, w) {
+  const tracker = run(graph),
+    key = id(at);
+  let entry = tracker.pending.get(key);
+  if (!entry) tracker.pending.set(key, (entry = { at, refs: new Set() }));
+  const prefix =
+    start.sheet === at.sheet
+      ? ""
+      : "'" + graph.sheetMapping.getSheetName(start.sheet).replaceAll("'", "''") + "'!";
+  const end = h === 1 && w === 1 ? "" : ":" + label(start.row + h - 1, start.col + w - 1);
+  entry.refs.add(prefix + label(start.row, start.col) + end);
+}
+
+export function registerTracking(Plugin, any) {
+  Plugin.prototype.tracked = function (ast, context) {
+    const at = context.formulaAddress,
+      tracker = run(this.dependencyGraph);
+    tracker.pending.set(id(at), { at, refs: new Set() });
+    // The remaining arguments are graph edges only. Evaluating those
+    // arguments as data would read error cells in otherwise unused branches.
+    return this.evaluateAst(ast.args[0], context);
+  };
+  return {
+    method: "tracked",
+    parameters: [any],
+    repeatLastArgs: 1,
+    vectorizationForbidden: true,
+    isVolatile: true,
+  };
+}
+
+export function forgetCalculation(hf, at) {
+  const state = runs.get(hf?.dependencyGraph);
+  if (!state) return;
+  if (state.validated) state.edits.set(id(at), at);
+  const key = id(at);
+  state.pending.delete(key);
+  state.bound.delete(key);
+  state.invalid.delete(key);
+  state.affected = null;
+}
+
+export function settleReferences(hf) {
+  const graph = hf.dependencyGraph,
+    tracker = runs.get(graph);
+  if (!tracker) return;
+  tracker.affected = null;
+  // A cyclic vertex is not evaluated, so a selector edit cannot clear its
+  // former edge by itself. Detach only the cyclic runtime edges and let
+  // the original formulas discover their current targets again.
+  const cyclic = [];
+  for (const [key, item] of tracker.bound) {
+    if (item.signature && hf.getCellValue(item.at)?.type === "CYCLE") {
+      cyclic.push(item);
+      tracker.bound.delete(key);
+      tracker.pending.delete(key);
+    }
+  }
+  if (cyclic.length)
+    hf.batch(() => {
+      for (const { at, source } of cyclic) hf.setCellContents(at, [[source]]);
+    });
+  const seen = new Map();
+  while (tracker.pending.size) {
+    const pending = tracker.pending;
+    tracker.pending = new Map();
+    const changes = [];
+    for (const [key, { at, refs }] of pending) {
+      const previous = tracker.bound.get(key);
+      const signature = [...refs].sort().join(",");
+      if ((previous?.signature ?? "") === signature) continue;
+      const source = previous?.source ?? hf.getCellFormula(at);
+      if (!source) continue;
+      if (!seen.has(key)) seen.set(key, new Set());
+      if (seen.get(key).has(signature)) {
+        tracker.invalid.set(key, at);
+        continue;
+      }
+      seen.get(key).add(signature);
+      tracker.bound.set(key, { source, signature, at });
+      changes.push([at, signature ? "=CWSTRACK(" + source.slice(1) + "," + signature + ")" : source]);
+    }
+    if (!changes.length) break;
+    hf.batch(() => {
+      for (const [at, formula] of changes) hf.setCellContents(at, [[formula]]);
+    });
+  }
+}
+
+// Inspect parsed calls once per edited graph, not the displayed error
+// strings. IFERROR can mask missing function implementations in precedents.
+function hasUnknownCall(node, registered, scope) {
+  if (!node || typeof node !== "object") return false;
+  const name = node.procedureName,
+    args = node.args || [];
+  if (name === "CWSNAMED" || name === "CWSINVOKE") {
+    const named = new Set(scope);
+    named.add(args[0]?.value?.toUpperCase());
+    if (hasUnknownCall(args[1], registered, named)) return true;
+    return args.slice(2).some((arg) => hasUnknownCall(arg, registered, scope));
+  }
+  if (name === "LET" || name === "LAMBDA") {
+    const local = new Set(scope);
+    for (let i = 0; i < args.length - 1; i += name === "LET" ? 2 : 1) {
+      if (name === "LET" && hasUnknownCall(args[i + 1], registered, local)) return true;
+      local.add(args[i]?.expressionName?.toUpperCase());
+    }
+    return hasUnknownCall(args.at(-1), registered, local);
+  }
+  if (name && !registered.has(name) && !scope?.has(name)) return true;
+  return (
+    args.some((arg) => hasUnknownCall(arg, registered, scope)) ||
+    hasUnknownCall(node.left, registered, scope) ||
+    hasUnknownCall(node.right, registered, scope) ||
+    hasUnknownCall(node.expression, registered, scope)
+  );
+}
+
+function auditCalls(hf, model, tracker) {
+  tracker.registered ??= new Set(hf.getRegisteredFunctionNames());
+  const check = (at) => {
+    if (hasUnknownCall(hf.dependencyGraph.getCell(at)?.formula, tracker.registered))
+      tracker.invalid.set(id(at), at);
+  };
+  if (tracker.validated) {
+    for (const at of tracker.edits.values()) check(at);
+    tracker.edits.clear();
+    return;
+  }
+  for (const sheet of model.sheets) {
+    const sheetId = hf.getSheetId(sheet.name);
+    if (sheetId == null) continue;
+    for (const cell of Object.values(sheet.cells)) {
+      if (cell.formula?.includes("(")) check({ sheet: sheetId, row: cell.row - 1, col: cell.col - 1 });
+    }
+  }
+  tracker.edits = new Map();
+  tracker.validated = true;
+}
+
+export function trustedCalculation(hf, at, model) {
+  const tracker = run(hf.dependencyGraph);
+  if (!tracker.validated || tracker.edits.size) auditCalls(hf, model, tracker);
+  if (!tracker.invalid.size) return true;
+  if (!tracker.affected) {
+    const pending = [...tracker.invalid.values()],
+      visited = new Set();
+    for (const address of pending) {
+      const key = address.start ? id(address.start) + "-" + id(address.end) : id(address);
+      if (visited.has(key)) continue;
+      visited.add(key);
+      for (const dependent of hf.getCellDependents(address)) pending.push(dependent);
+    }
+    tracker.affected = visited;
+  }
+  return !tracker.affected.has(id(at));
+}

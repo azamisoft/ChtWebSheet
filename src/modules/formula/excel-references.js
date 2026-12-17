@@ -109,7 +109,7 @@ export function compileFunctions(source, model, index) {
       result,
     ) &&
     (/\bCWS(?:SPILL|EXTERNAL|INVOKE)\(/i.test(result) ||
-      /^=\s*(?:LET|FILTER|UNIQUE)\s*\(/i.test(result) ||
+      /^=\s*(?:LET|FILTER|TAKE|DROP|UNIQUE)\s*\(/i.test(result) ||
       (/^=\s*SEQUENCE\s*\(/i.test(result) &&
         !/^=\s*SEQUENCE\s*\(\s*\d+\s*(?:\)|,\s*\d*\s*[,\)])/i.test(result)) ||
       /\([^"]*\b(?:FILTER|GROUPBY|PIVOTBY|LET|MAP|TAKE|DROP|UNIQUE|SORT|HSTACK|VSTACK|SEQUENCE)\s*\(/i.test(

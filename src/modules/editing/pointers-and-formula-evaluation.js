@@ -1,4 +1,5 @@
-import { referenceCall, singleReference } from "../formula/reference-compiler.js";
+import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
+import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
 import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
@@ -2684,6 +2685,7 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
   const input = options.literal ? engineLiteral(content) : content;
+  forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   beforeArrayEdit(sheet,row,col,input);
   try {
     state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(input, formulaEngineSheetIndex(sheet), { row, col })]]);
@@ -3056,6 +3058,8 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayValue(cell.cached, cell.numFmt);
   }
   try {
+    if (state.hf && sheetId != null && !trustedCalculation(state.hf, {sheet:sheetId,row:row-1,col:col-1}, state.model))
+      return "#NAME?";
     const value = calculatedCellValue(sheet, sheetId, cell);
     if (value === undefined) return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     if (shouldHideZeroValueForSheet(sheet, cell, value)) return "";
@@ -3075,8 +3079,7 @@ function calculatedCellValue(sheet, sheetId, cell) {
   // Read scalar references in the graph's workbook date system. Reading
   // the source model here would apply the 1904 conversion a second time.
   const address = { sheet: sheetId, row: cell.row - 1, col: cell.col - 1 };
-  const reference = singleReference(cell.formula.slice(1)) || referenceCall(cell.formula);
-  if (state.hf && sheetId != null && reference) {
+  if (state.hf && sheetId != null && (singleReference(cell.formula.slice(1)) || graphArrayCall(cell.formula))) {
     return state.hf.getCellValue(address);
   }
   const spill = evaluateExcelArraySpillFormula(sheet, index, cell.formula, cell);
@@ -3230,6 +3233,10 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
   if (anchor) {
     const data = spillFor(sheet, anchor.row, anchor.col, formula);
     if (data) return { supported: true, data };
+    // A scalar or blocked result has no spill followers. Do not parse the
+    // arguments a second time and draw a phantom array over neighbouring cells.
+    if (state.hf && !state.formulaEngineFallback && graphArrayCall(formula))
+      return { supported: false, data: [] };
   }
   const expression = String(formula || "").trim().replace(/^=/, "").trim();
   const directRange = decodeFormulaRangeForSheet(expression, sheet, sheetIndex);

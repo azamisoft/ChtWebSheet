@@ -1,6 +1,6 @@
-import { graphRectangle, originOf, selectedReference } from "./runtime-references.js";
+import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { r1c1ToA1 } from "./reference-compiler.js";
-import { statisticInputs } from "./excel-values.js";
+import { registerReferenceAggregates, statisticInputs } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {referenceAggregate} from "./visibility-aggregates.js";
@@ -272,6 +272,7 @@ import {
 // Keep HyperFormula's indexed search and approximate-match ordering for
 // non-patterns. Its MATCH implementation skips wildcard matching entirely.
 export function registerExcelMatch(engine) {
+  registerReferenceAggregates(engine);
   const Lookup = engine.getFunctionPlugin("MATCH");
   class ExcelMatch extends Lookup {
     // Registration requires an own method. Reuse native argument coercion.
@@ -1755,6 +1756,8 @@ function createWebSheetFormulaPluginClass() {
 
   isref(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
+    const position = referencePosition(this,ast.args[0],state);
+    if (position) return !(position instanceof CellError);
     if (webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress)) return true;
     return this.runFunction(ast.args, state, this.metadata("ISREF"), (value) => value instanceof SimpleRangeValue);
   }
@@ -1854,6 +1857,8 @@ function createWebSheetFormulaPluginClass() {
     if (!args.length) return Number(state.formulaAddress?.row || 0) + 1;
     const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
     if (ref) return ref.top;
+    const position = referencePosition(this,args[0],state);
+    if (position) return position instanceof CellError ? position : position.row + 1;
     return this.runFunction(args, state, this.metadata("ROW"), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
       return webSheetFormulaError(ErrorType.VALUE);
@@ -1866,6 +1871,8 @@ function createWebSheetFormulaPluginClass() {
     if (!args.length) return Number(state.formulaAddress?.col || 0) + 1;
     const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
     if (ref) return ref.left;
+    const position = referencePosition(this,args[0],state);
+    if (position) return position instanceof CellError ? position : position.col + 1;
     return this.runFunction(args, state, this.metadata("COLUMN"), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
       return webSheetFormulaError(ErrorType.VALUE);
@@ -1988,10 +1995,13 @@ function createWebSheetFormulaPluginClass() {
   }
 
   filter(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("FILTER"), (array, include, ifEmpty) => {
-      const fallback = ifEmpty === WEBSHEET_FORMULA_NA_SENTINEL ? undefined : ifEmpty;
-      const data = filterFormulaMatrix(webSheetFormulaMatrix(array), webSheetFormulaMatrix(include), fallback);
-      return SimpleRangeValue.onlyValues(data);
+    if (ast.args.length > 3) return webSheetFormulaError(ErrorType.NA);
+    return this.runFunction(ast.args.slice(0, 2), state, this.metadata("FILTER"), (array, include) => {
+      // if_empty is lazy. A matching row must not inherit the fallback error.
+      const empty = Symbol();
+      const data = filterFormulaMatrix(webSheetFormulaMatrix(array), webSheetFormulaMatrix(include),
+        ast.args.length === 3 ? empty : undefined);
+      return data[0]?.[0] === empty ? this.evaluateAst(ast.args[2], state) : SimpleRangeValue.onlyValues(data);
     });
   }
 
@@ -2086,6 +2096,10 @@ function createWebSheetFormulaPluginClass() {
     const height = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[0], 1)));
     const width = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 1)));
     return new ArraySize(width, height);
+  }
+
+  betweenReferences(ast, context) {
+    return betweenReferences(this,ast,context);
   }
 
   selectedReference(ast, context) {

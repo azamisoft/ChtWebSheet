@@ -2028,6 +2028,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     ],
     vectorizationForbidden: true,
   },
+  CWSRANGE: {
+    method: "betweenReferences",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [WEBSHEET_FORMULA_ANY, WEBSHEET_FORMULA_ANY],
+  },
   CWSOFFSET: {
     method: "selectedReference",
     isVolatile: true,

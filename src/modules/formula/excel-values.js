@@ -24,11 +24,39 @@ export function errorCode(value) {
 
 // In a variadic aggregate, a bare A1 has the same provenance as A1:A1.
 // Literal arguments, including logical values and numeric text, stay scalar.
+function computedReference(node) {
+  while (node?.type === "PARENTHESIS") node = node.expression;
+  return ["CWSINDEX", "CWSOFFSET", "CWSRANGE", "INDIRECT"].includes(node?.procedureName);
+}
+
+// The evaluator unwraps one-cell ranges before its numeric reducer sees
+// them. Preserve reference coercion (ignore text/empty, count errors for
+// COUNTA) while retaining the engine's normal reduction and range caching.
+export function registerReferenceAggregates(engine) {
+  const Numeric = engine.getFunctionPlugin("AVERAGE");
+  class ReferenceAggregates extends Numeric {
+    evaluateAst(node, context) {
+      const value = super.evaluateAst(node, context);
+      if (!computedReference(node) || value instanceof SimpleRangeValue) return value;
+      return SimpleRangeValue.onlyValues([[value]]);
+    }
+  }
+  for (const name of ["SUM", "SUMSQ", "MIN", "MAX", "COUNT", "COUNTA", "AVERAGE", "PRODUCT"]) {
+    if (engine.getFunctionPlugin(name) !== Numeric) continue;
+    const method = Numeric.implementedFunctions[name].method;
+    ReferenceAggregates.prototype[method] = function (ast, context) {
+      return Numeric.prototype[method].call(this, ast, context);
+    };
+    engine.registerFunction(name, ReferenceAggregates);
+  }
+}
+
 export function statisticInputs(ast, args) {
   return args.map((value, i) => {
     let arg = ast.args[i];
     while (arg?.type === "PARENTHESIS") arg = arg.expression;
-    if (value instanceof SimpleRangeValue || arg?.type !== "CELL_REFERENCE") return value;
+    if (value instanceof SimpleRangeValue || (arg?.type !== "CELL_REFERENCE" && !computedReference(arg)))
+      return value;
     return SimpleRangeValue.onlyValues([[value]]);
   });
 }

@@ -295,6 +295,7 @@ function webSheetFormulaWildcardRegex(pattern) {
 
 function webSheetFormulaCriteriaMatcher(criteria) {
   const rawCriteria = webSheetFormulaRawValue(criteria);
+  if (typeof rawCriteria === "boolean") return (value) => webSheetFormulaRawValue(value) === rawCriteria;
   if (rawCriteria instanceof CellError) return () => false;
   const text = String(rawCriteria ?? "").trim();
   const match = text.match(/^(<=|>=|<>|=|<|>)(.*)$/u);
@@ -318,6 +319,7 @@ function webSheetFormulaCriteriaMatcher(criteria) {
     // or turn logical values into 1/0. Equality still accepts numeric strings.
     if (typeof target === "number" && operator !== "=" && operator !== "<>" &&
         !Number.isFinite(webSheetFormulaRawValue(value))) return false;
+    if (typeof target === "number" && webSheetFormulaIsBlankCell(value)) return operator === "<>";
     const comparison = webSheetFormulaCompareValues(value, target);
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
@@ -539,7 +541,9 @@ function webSheetFormulaAddMonths(startDate, months, endOfMonth = false) {
   const targetMonthIndex = start.month - 1 + amount;
   const targetYear = start.year + Math.floor(targetMonthIndex / 12);
   const targetMonth = positiveModulo(targetMonthIndex, 12) + 1;
-  const targetDay = endOfMonth ? daysInMonthUtc(targetYear, targetMonth - 1) : Math.min(start.day, daysInMonthUtc(targetYear, targetMonth - 1));
+  const lastDay = targetYear === 1900 && targetMonth === 2 && !state.model?.workbookProperties?.date1904
+    ? 29 : daysInMonthUtc(targetYear, targetMonth - 1);
+  const targetDay = endOfMonth ? lastDay : Math.min(start.day, lastDay);
   return webSheetFormulaDatePartsToSerial(datePartsForDatedif(targetYear, targetMonth, targetDay));
 }
 

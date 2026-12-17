@@ -1,3 +1,6 @@
+import { CellError, EmptyValue, SimpleRangeValue } from "hyperformula";
+import { registerTracking } from "./calculation-state.js";
+import { errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalValue } from "../workbook/excel-external-links.js";
@@ -14,6 +17,8 @@ import { regexValue, wildcardSearch } from "./excel-regex.js";
 // Prefix only actual calls, leaving literal text, external names and sheet
 // qualifiers alone. Older Excel versions use JIS for the DBCS operation.
 const modern = new Set([
+  "VALUETOTEXT",
+  "ARRAYTOTEXT",
   "REGEXTEST",
   "REGEXREPLACE",
   "REGEXEXTRACT",
@@ -75,6 +80,39 @@ export function registerExcelFunctions(Plugin, api) {
   const zero = opt(I, 0),
     one = opt(I, 1);
   const definitions = registerClosures(Plugin, api);
+  definitions.CWSTRACK = registerTracking(Plugin, A);
+  // Only coerce an empty reference at the result boundary. Consumers such
+  // as AVERAGE and ISBLANK must receive the original empty argument.
+  definitions.CWSCELL = {
+    method: "resultCell",
+    sizeOfResultArrayMethod: "dynamicArraySize",
+    parameters: [A],
+    vectorizationForbidden: true,
+  };
+  Plugin.prototype.resultCell = function (ast, context) {
+    const value = this.evaluateAst(ast.args[0], context);
+    return value === EmptyValue ? 0 : value;
+  };
+  function asText(value, strict) {
+    if (value instanceof CellError) return errorCode(value);
+    if (value === EmptyValue || value == null) return "";
+    if (typeof value === "string") return strict ? '"' + value.replaceAll('"', '""') + '"' : value;
+    if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+    return String(value.val ?? value);
+  }
+  for (const name of ["VALUETOTEXT", "ARRAYTOTEXT"]) {
+    const method = "excel_" + name;
+    definitions[name] = { method, parameters: [A, zero], vectorizationForbidden: true };
+    Plugin.prototype[method] = function (ast, context) {
+      return this.runFunction(ast.args, context, this.metadata(name), (input, format) => {
+        if (format !== 0 && format !== 1) return valueError();
+        const data = input instanceof SimpleRangeValue ? input.data : [[input]];
+        if (name === "VALUETOTEXT") return asText(data[0][0], format);
+        const strings = data.map((row) => row.map((value) => asText(value, format)));
+        return format ? "{" + strings.map((row) => row.join(",")).join(";") + "}" : strings.flat().join(", ");
+      });
+    };
+  }
   const refAddress = (arg, context) =>
     (arg?.reference || arg?.start)?.toSimpleCellAddress(context.formulaAddress);
   definitions.GETPIVOTDATA = {
@@ -161,7 +199,7 @@ export function registerExcelFunctions(Plugin, api) {
       };
       if (name === "CWSMATRIX") {
         const result = this.evaluateAst(ast.args[0], context);
-        return result?.data ? finish(result.data) : result;
+        return result?.data ? finish(result.data) : result === EmptyValue ? 0 : result;
       }
       if (name === "GROUPBY" || name === "PIVOTBY")
         return finish(evaluateGroup(this, ast, context, api, name === "PIVOTBY"));

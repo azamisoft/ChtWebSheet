@@ -8,6 +8,10 @@ export function referenceCall(text) {
   return /^=\s*(?:_xlfn\.)?(?:INDEX|INDIRECT|OFFSET)\s*\(/i.test(text);
 }
 
+export function graphArrayCall(text) {
+  return referenceCall(text) || /^=\s*(?:_xlfn\.)?(?:_xlws\.)?(?:FILTER|TAKE|DROP)\s*\(/i.test(text);
+}
+
 export function singleReference(text) {
   return single.test(text);
 }
@@ -128,9 +132,6 @@ export function compileReferenceCall(name, args, context, tools) {
     const i = horizontal ? 1 : Number(args[1]);
     const j = horizontal ? Number(args[1]) : Number(args[2] ?? 1);
     if (i < 0 || j < 0 || i > bottom - top + 1 || j > right - left + 1) return "#REF!";
-    // Leave regular scalar lookups to the native plugin, except when
-    // the caller needs the address (e.g. an implicit SUMIF target).
-    if (i && j && !context.addressNeeded) return null;
     return emit({
       ...source,
       top: i ? top + i - 1 : top,
@@ -140,4 +141,46 @@ export function compileReferenceCall(name, args, context, tools) {
     });
   }
   return null;
+}
+
+// Excel permits a reference-producing function on either side of ':'.
+// Parse both endpoints before the engine lexer sees the operator. A1:B2,
+// quoted text, structured references and sheet spans keep their native form.
+export function dynamicRanges(source, close) {
+  if (!source.includes(":") || !/\b(?:CWSINDEX|CWSOFFSET|INDIRECT)\s*\(/i.test(source)) return source;
+  const operand = new RegExp(
+    '"(?:[^"]|"")*"|\\[[^\\]]*\\]|(?<![\\p{L}\\p{N}_.])(?:(?:' +
+      qualifier +
+      ")?" +
+      cell +
+      "(?![\\p{L}\\p{N}_])|(?:CWSINDEX|CWSOFFSET|INDIRECT)\\s*\\()|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
+    "giu",
+  );
+  let left,
+    output = "",
+    cursor = 0;
+  for (let match; (match = operand.exec(source)); ) {
+    const token = match[0];
+    if (token.startsWith('"') || token.startsWith("[") || token.endsWith("'")) continue;
+    const start = match.index,
+      dynamic = token.endsWith("(");
+    if (dynamic) {
+      const end = close(source, operand.lastIndex - 1);
+      if (end < 0) return source;
+      operand.lastIndex = end + 1;
+    }
+    const current = { start, end: operand.lastIndex, dynamic };
+    if (left && (left.dynamic || dynamic) && /^\s*:\s*$/.test(source.slice(left.end, start))) {
+      output +=
+        source.slice(cursor, left.start) +
+        "CWSRANGE(" +
+        source.slice(left.start, left.end) +
+        "," +
+        source.slice(start, current.end) +
+        ")";
+      cursor = current.end;
+      left = null;
+    } else left = current;
+  }
+  return output + source.slice(cursor);
 }

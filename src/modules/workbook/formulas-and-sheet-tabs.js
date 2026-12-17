@@ -1,4 +1,4 @@
-import { compileReferenceCall, engineLiterals, referenceCall, singleReference } from "../formula/reference-compiler.js";
+import { compileReferenceCall, dynamicRanges, engineLiterals, referenceCall, singleReference } from "../formula/reference-compiler.js";
 import { precisionInput } from "../formula/display-precision.js";
 import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
@@ -1642,9 +1642,7 @@ function rewriteStaticFormulaReferences(formula, context = {}) {
       const closeIndex = formulaEngineFindClosingParen(formula, openIndex);
       if (closeIndex > openIndex) {
         const name = match[1].toUpperCase();
-        const addressNeeded = /^(?:SUMIF|AVERAGEIF|OFFSET|INDEX|CELL)$/.test(name);
-        const body = rewriteStaticFormulaReferences(formula.slice(openIndex + 1, closeIndex),
-          { ...context, addressNeeded });
+        const body = rewriteStaticFormulaReferences(formula.slice(openIndex + 1, closeIndex), context);
         const replacement = name === "CELL"
           ? formulaEngineStaticCellInfoReplacement(body, context)
           : compileReferenceCall(name, splitFormulaArguments(body), context, {
@@ -1805,9 +1803,9 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
   const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
-  const rewritten = rewriteStaticFormulaReferences(definedNames, {
+  const rewritten = dynamicRanges(rewriteStaticFormulaReferences(definedNames, {
     row: options.row, col: options.col, model, names: aliases.references,
-  });
+  }), formulaEngineFindClosingParen);
   // A formula consisting only of a reference materializes a missing source
   // as numeric zero. ISBLANK(source) still sees the real empty cell.
   const body = formulaEngineStripOuterParentheses(rewritten.slice(1));
@@ -1817,6 +1815,8 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   if (referenceCall(formula) && !/^CWSMATRIX\(/i.test(body)) {
     return "=CWSMATRIX(" + engineLiterals(body) + ")";
   }
+  if (/^=\s*(?:IF|IFNA|IFERROR|CHOOSE|XLOOKUP|VLOOKUP|HLOOKUP)\s*\(/i.test(rewritten))
+    return "=CWSCELL(" + engineLiterals(body) + ")";
   return engineLiterals(rewritten);
 }
 

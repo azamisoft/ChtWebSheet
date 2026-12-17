@@ -1,3 +1,4 @@
+import {settleReferences} from "./calculation-state.js";
 // The formula engine can determine the dimensions of SEQUENCE statically.
 // For functions whose extent depends on values, retain the matrix produced
 // by the same evaluation as the anchor, including volatile results.
@@ -81,6 +82,7 @@ export function arrayTarget(sheet, address, name) {
 // while saving still writes one master formula per array.
 export function syncArrayDependents(hf, model, edited) {
   if (!hf || !model?.sheets) return;
+  settleReferences(hf);
   if (edited) {
     const { sheet, row, col } = edited;
     for (const [key, entry] of matrices.get(sheet) || []) {
@@ -140,6 +142,7 @@ export function syncArrayDependents(hf, model, edited) {
       hf.batch(() => {
         for (const [at, raw] of changes) hf.setCellContents(at, [[raw]]);
       });
+      settleReferences(hf);
       injected.set(hf, next);
     } finally {
       sheets.forEach((s) => synchronizing.delete(s));

@@ -26,6 +26,35 @@ names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "gua
 names = [.. names, "calculation-untouched", "calculation-edited"];
 string[] boundaries = ["01-numeric", "02-types", "03-refs", "04-parse", "05-indirect", "06-1904"];
 foreach (var group in boundaries) names = [.. names, $"boundary-{group}-initial", $"boundary-{group}-changed"];
+var dynamicCases = new Dictionary<string,int> {
+    ["01-chain"] = 18,
+    ["02-blank"] = 22,
+    ["03-dates"] = 19,
+    ["04-mac"] = 17,
+    ["05-agg"] = 4,
+    ["05-chain"] = 4,
+    ["05-control"] = 5,
+    ["05-offset"] = 4,
+    ["05-pointer"] = 4,
+    ["05-sums"] = 4,
+    ["06-lookup"] = 20,
+    ["07-errors"] = 25,
+    ["08-filter"] = 19,
+    ["09-calendar"] = 24,
+    ["10-back"] = 3,
+    ["10-order"] = 3,
+    ["10-refonly"] = 3,
+    ["10-stale"] = 3,
+    ["11-empty"] = 15,
+    ["12-criteria"] = 13,
+    ["13-nested"] = 17,
+    ["14-spill"] = 8,
+    ["15-text"] = 12,
+    ["16-reference"] = 12,
+    ["17-masked"] = 3,
+    ["18-prefixed"] = 8,
+};
+foreach (var group in dynamicCases.Keys) names = [.. names, $"dynamic-{group}-initial", $"dynamic-{group}-changed"];
 var integrity = new[] {
     "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
     "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
@@ -85,7 +114,16 @@ foreach (var path in paths)
             Cached("D7","n","90") && Cached("E8","n","1") && Cached("D9","str","$1,234.57") &&
             Cached("D10","n","-1.01");
     }
+    bool DynamicCaches() {
+        var group = fixture["dynamic-".Length..fixture.LastIndexOf('-')];
+        using var stream = sheets.Single().GetStream(FileMode.Open, FileAccess.Read);
+        var formulas = XDocument.Load(stream).Descendants().Where(x => x.Name.LocalName == "f").ToArray();
+        return formulas.Length == dynamicCases[group] && formulas.All(f =>
+            !f.Value.Contains("CWS", StringComparison.OrdinalIgnoreCase) &&
+            f.Parent!.Elements().Any(x => x.Name.LocalName == "v"));
+    }
     var linked = fixture switch {
+      var name when name.StartsWith("dynamic-") => DynamicCaches(),
       var name when name.StartsWith("boundary-") => CalculationCaches(),
       "calculation-untouched" => CalculationCaches("3"),
       "calculation-edited" => CalculationCaches("5"),
