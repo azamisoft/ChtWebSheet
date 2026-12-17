@@ -1,3 +1,4 @@
+import { restorePrivateXml } from "./excel-private-xml.js";
 import {
   add,
   child,
@@ -11,6 +12,7 @@ import {
   uniqueRelId,
   relation,
   contentType,
+  typesOf,
 } from "./excel-xml.js";
 import {
   featureStyles,
@@ -74,21 +76,6 @@ const managed =
 const validPath = (path) =>
   typeof path === "string" && !path.includes("..") && !path.includes("\\") && !path.startsWith("/");
 const image = /^xl\/media\/[\w.-]+\.(?:png|jpg|jpeg|gif|bmp|webp|tiff?)$/i;
-const typesOf = (types) => {
-  const overrides = new Map(
-    children(types, "Override").map((n) => [
-      n.getAttribute("PartName").slice(1),
-      n.getAttribute("ContentType"),
-    ]),
-  );
-  const defaults = new Map(
-    children(types, "Default").map((n) => [
-      n.getAttribute("Extension").toLowerCase(),
-      n.getAttribute("ContentType"),
-    ]),
-  );
-  return (path) => overrides.get(path) || defaults.get(path.split(".").at(-1).toLowerCase());
-};
 async function linksAt(zip, path) {
   return path ? relationships(zip, path) : xml(await zip.file("_rels/.rels").async("text"));
 }
@@ -274,12 +261,13 @@ async function restoreOriginals(zip, saved, types, report) {
     }
     if (changed) zip.file(owner ? relsPath(owner) : "_rels/.rels", serialize(rels));
   }
+  await restorePrivateXml(zip, saved, types, report);
   for (const detail of saved.loss) report?.("loss", detail);
   for (const file of saved.inventory) if (!zip.file(file)) report?.("loss", file);
 }
 export async function restoreAndCheck(zip, model, types, styles, report) {
   const saved = model.excelOriginal;
-  if (saved && (saved.inventory.length || saved.parts.length || saved.loss.length))
+  if (saved && (saved.inventory.length || saved.parts.length || saved.privateXml?.length || saved.loss.length))
     await restoreOriginals(zip, activeOriginals(model, saved), types, report);
   const formats = new Map();
   for (const [index, sheet] of model.sheets.entries()) {

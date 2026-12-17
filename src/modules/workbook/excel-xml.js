@@ -106,3 +106,20 @@ export function signature(value) {
   }
   return [str.length, a, b].join(".");
 }
+
+// OPC part overrides take precedence over extension defaults.
+export const typesOf = (types) => {
+  const overrides = new Map(
+    children(types, "Override").map((n) => [
+      n.getAttribute("PartName").slice(1),
+      n.getAttribute("ContentType"),
+    ]),
+  );
+  const defaults = new Map(
+    children(types, "Default").map((n) => [
+      n.getAttribute("Extension").toLowerCase(),
+      n.getAttribute("ContentType"),
+    ]),
+  );
+  return (path) => overrides.get(path) || defaults.get(path.split(".").at(-1).toLowerCase());
+};

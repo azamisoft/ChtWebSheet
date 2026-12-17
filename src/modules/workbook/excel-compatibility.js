@@ -1,3 +1,4 @@
+import { readPrivateXml } from "./excel-private-xml.js";
 import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
 import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
 import { iterationStatus } from "../formula/iterations.js";
@@ -167,6 +168,11 @@ export async function captureExcelParts(buffer, model, theme) {
     .map(([key]) => key);
   await readOriginals(zip,model,styleXml,pivotOwners);
   try {await readQueries(zip,model,JSZip,pivotOwners);} catch {model.excelWarnings.push("links");}
+  try {
+    await readPrivateXml(zip, model);
+  } catch {
+    model.excelOriginal.loss.push("workbook / customXml");
+  }
   try {await readDiscussions(zip,model,pivotOwners);} catch {model.excelWarnings.push("objects");}
   readModelManifest(model, bookXml);
   await capturePivots(zip, model, bookXml, pivotOwners);

@@ -22,7 +22,7 @@ names = [.. names, .. new[] {"references","nested","groups","iterations","dates"
 names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
 names = [.. names, "design-connector", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
-names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock"];
+names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -49,6 +49,9 @@ foreach (var path in paths)
     var linked = fixture switch {
       "data-sparse" => sheets.Count == 2 && sheets.Any(s=>Nodes(s,"f")>0) && sheets.Any(s=>Nodes(s,"c")>=4000),
       "data-threads" => sheets.Any(s=>s.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/threadedComment") && Nodes(p.OpenXmlPart, "threadedComment")==3)) && book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/person")),
+      "xml-extensions" or "xml-reopened" => book.CustomXmlParts.Count()==2 &&
+        book.CustomXmlParts.All(p=>p.CustomXmlPropertiesPart != null) &&
+        book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/woinfos") && Nodes(p.OpenXmlPart,"woInfos")==1),
       "guard-properties" => Nodes(book,"workbookProtection")==1 && sheets.Any(s=>Nodes(s,"ignoredError")==1 && Nodes(s,"sheetPr")==1 && Nodes(s,"phoneticPr")==1),
       "guard-wblock" => Nodes(book,"workbookProtection")==1 && sheets.Count==1,
       "guard-shrink" => sheets.Any(s=>s.TableDefinitionParts.Count()==2),

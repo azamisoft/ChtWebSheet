@@ -344,9 +344,10 @@ test("Notes and buttons share one VML layer, image indexes survive adding an arr
   assert.deepEqual(errors, []);
 });
 
-test("A missing unhandled package part is named before saving and Cancel prevents the download", async (t) => {
+test("An unbound part still prompts for loss and allows cancellation next to valid custom XML", async (t) => {
   const z = await JSZip.loadAsync(await fixture("prop"));
   z.file("customXml/item1.xml", '<audit xmlns="urn:cws">preserve</audit>');
+  z.file("customXml/unbound.xml", '<detached xmlns="urn:cws"/>');
   await append(
     z,
     "xl/_rels/workbook.xml.rels",
@@ -364,10 +365,13 @@ test("A missing unhandled package part is named before saving and Cancel prevent
   await edit("H2", "ok");
   await save("xlsx", false);
   assert.equal(downloads.length, 0);
-  assert.match(prompts[0], /customXml\/item1.xml/);
+  assert.match(prompts[0], /customXml\/unbound\.xml/);
+  assert.doesNotMatch(prompts[0], /customXml\/item1\.xml/);
   assert.match(prompts[0], /Sales \/ sampleFeature/);
   const out = await JSZip.loadAsync(await save());
-  assert.match(prompts[1], /customXml\/item1.xml/);
+  assert.match(prompts[1], /customXml\/unbound\.xml/);
+  assert.equal(await part(out, "customXml/item1.xml"), await part(z, "customXml/item1.xml"));
+  await links(out);
   assert.equal(await part(out, "docProps/custom.xml"), await part(z, "docProps/custom.xml"));
 });
 

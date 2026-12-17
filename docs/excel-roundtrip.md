@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 78 exported fixtures in read-only mode. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 80 exported fixtures in read-only mode. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -247,6 +247,17 @@ Sparse imports visit existing cells and inherited styles. Package readers share 
 XLS writes BIFF8. XLSB writes a binary workbook package. A same-format save can return the unchanged original binary. Rewriting a binary after editing can flatten formulas to cached values or discard unsupported objects. Review the warning before proceeding. An out-of-range XLS or a formula without a usable result can block conversion. XLTX and XLTM use template content types. Desktop Excel checks for live connectors, complex models, macro execution, threaded mentions, rights enforcement and template opening behavior remain separate from browser and SDK validation.
 
 ## Preservation rules
+
+### Workbook XML and vendor metadata
+
+Run `node --test scripts/tests/excel-private-xml.test.mjs` against a fresh build. The synthetic workbook has two custom XML documents with nonmatching property file numbers, a WPS `woinfos` part and a relationship ID that conflicts with the generated workbook.
+
+- Compare payloads, property parts and their relationship files byte for byte on both exports. Check the effective content type and resolve each relationship from its owner. Workbook relationship IDs may change when the new workbook already uses them.
+- Store and reopen a CWS HTML copy with a local query recipe. The query writer owns local expressions and native DataMashup. The other custom XML documents keep their own targets.
+- If a property target is missing, external or outside the package, warn before saving and allow cancellation. Continuing must omit the incomplete group while keeping independent groups intact. Unbound parts still trigger a warning.
+- CWS retains opaque vendor XML without evaluating it or updating vendor-specific data inside it.
+
+### Other Excel objects
 
 Keep source objects and editable workbook data separate. Compare object properties, excluding generated previews and data caches. Reuse unchanged source XML where its relationships can be rebound. Restore each object independently so an unrelated cell edit does not replace a chart or drawing with a picture. Respect explicit deletions and changed print settings.
 
