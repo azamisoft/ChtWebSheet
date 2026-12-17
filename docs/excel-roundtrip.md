@@ -106,7 +106,7 @@ A pivot over a structured table can use lookup fields reached through active man
 
 For multi-table reports, CWS exports an editable native pivot over a very hidden `CWS_ModelSnapshot_*` sheet. It contains the joined source data, including filtered rows. Hidden sheets do not provide confidentiality. The save warning explains that changes to the original tables require refreshing the join in CWS. A worksheet extension carries the join definition across a round trip. Applications that strip this extension leave the snapshot as the pivot source.
 
-Selecting an external pivot with saved, rectangular detail records opens a read-only offline analysis panel. Changing the dimensions, value or aggregation there leaves the original report unchanged. Missing or incomplete records produce an explicit unavailable message. CWS preserves external connections, native cache parts, the Excel model manifest and the binary model payload. It does not contact remote OLAP servers, execute DAX or MDX, or decode proprietary model storage.
+Selecting an external pivot with saved, rectangular detail records opens a read-only offline analysis panel. Changing the dimensions, value or aggregation there leaves the original report unchanged. Missing or incomplete records produce an explicit unavailable message. CWS preserves external connections, native cache parts, the Excel model manifest and the binary model payload. This panel operates offline. It does not contact remote OLAP servers, execute MDX or decode proprietary model storage. The Power Query editor separately supports local DAX expressions over worksheet tables.
 
 ### Source edits and visibility
 
@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 68 exported fixtures in read-only mode. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 74 exported fixtures in read-only mode. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -191,6 +191,49 @@ Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com
 Open the eight exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
 
 CWS shows the text of SmartArt nodes and preserves their native parts. Use Excel for layout selection and changes to the number or hierarchy of nodes. The browser uses its own chart shapes and icon glyphs. Untouched native XML remains authoritative for effects and chart types outside the renderer's coverage.
+
+## Data tools, automation and additional formats
+
+Run `node --test scripts/tests/excel-data.test.mjs` against a fresh application build for the focused checks. The suite uses local workbooks and intercepts outbound requests. Its SDK fixtures are included in the command above.
+
+### M and DAX in the query editor
+
+Open Data → Get Data → Other Sources → Blank Query. Select M or DAX, enter an expression, choose **Add step** and inspect the preview before loading it. A step can use `Source` for the previous table. For example, enter the following M expression for a table named Sales.
+
+```text
+let
+    T = Excel.CurrentWorkbook(){[Name="Sales"]}[Content],
+    Typed = Table.TransformColumnTypes(T, {{"Qty", Int64.Type}}),
+    Positive = Table.SelectRows(Typed, each [Qty] > 0)
+in
+    Table.Group(Positive, {"Region"}, {{"Units", each List.Sum([Qty]), type number}})
+```
+
+With an active relationship from Sales to Prices, this DAX expression uses a lookup and a filtered total.
+
+```text
+EVALUATE ROW(
+    "Amount", SUMX(Sales, Sales[Qty] * RELATED(Prices[Price])),
+    "East", CALCULATE(SUM(Sales[Qty]), Sales[Region] = "East")
+)
+```
+
+The local evaluator supports a subset of M table transformations, row expressions, arithmetic, common aggregate functions and DAX iterators. It reads local table values and follows unambiguous relationships. It does not host the Microsoft Mashup or VertiPaq engines. External connectors inside M and arbitrary DAX measures are outside this interpreter. Unsupported expressions raise an error before the editor appends the step. Check the destination before refreshing a query.
+
+Native DataMashup, properties, query-table definitions, connections and binary model data are preserved separately. Recognized embedded M queries are available for explicit preview. Editing the local recipe leaves the original embedded program intact. Local expression steps loaded from a blank query into cells round-trip in CWS custom XML with the saved result. Excel can read the worksheet result. Native authoring of Power Query packages and Power Pivot measures remains a desktop task. For unsupported step combinations the save warning identifies the affected query. Keep the editable CWS document as well.
+
+### VBA and collaboration
+
+- Run a macro explicitly in the editor. Named Subs, Functions, positional arguments, simple ByRef variables, ByVal, optional defaults, range aliases and With blocks use the existing spreadsheet interpreter. Unsupported calls appear in the execution report and do not advance the last success timestamp. Earlier statements may already have written cells. Use Undo to revert the run. COM, ActiveX, operating system access, automatic events and the full desktop VBA runtime are outside the interpreter. Retain imported VBA projects in XLSM or XLTM.
+- Threaded comments retain authors, identifiers, parent links and resolution. A new reply reopens the thread. The regression saves twice and reopens the worksheet to verify the posts. No remote collaboration service is contacted.
+- List validation reads spill anchors, names and cross-sheet ranges. Custom validation moves relative references from the original anchor. The tests check both an accepted edit and cancellation of a rejected edit after reimport.
+- Worksheet protection distinguishes unlocked cells, open ranges, password-gated ranges and restricted access lists. Use the sheet tab's Unprotect dialog to authorize a password-protected range for the live sheet. Temporary grants do not persist. Directory identities cannot be verified offline. Worksheet editing restrictions do not encrypt the file.
+
+### Size and format boundaries
+
+Sparse imports visit existing cells and inherited styles. Package readers share decompression during one open. Repeated image bytes can share a media part while retaining separate anchors. The automated cases cover a reference from another sheet to XFD1 and row 4000, a conversion beyond the BIFF8 column limit and twenty placements of a repeated image.
+
+XLS writes BIFF8. XLSB writes a binary workbook package. A same-format save can return the unchanged original binary. Rewriting a binary after editing can flatten formulas to cached values or discard unsupported objects. Review the warning before proceeding. An out-of-range XLS or a formula without a usable result can block conversion. XLTX and XLTM use template content types. Desktop Excel checks for live connectors, complex models, macro execution, threaded mentions, rights enforcement and template opening behavior remain separate from browser and SDK validation.
 
 ## Preservation rules
 

@@ -779,9 +779,11 @@ function shouldUseCachedWebSheetSpillFormulaForEngine(cell, raw, options = {}) {
 
 
 
+import { DenseSparseChooseBasedOnThreshold } from "hyperformula";
 function hyperFormulaBuildConfig() {
   return {
     licenseKey: HYPERFORMULA_LICENSE,
+    chooseAddressMappingPolicy: new DenseSparseChooseBasedOnThreshold(0.25),
     leapYear1900: !state.model?.workbookProperties?.date1904,
     nullDate: state.model?.workbookProperties?.date1904 ? {year:1904,month:1,day:1} : {year:1899,month:12,day:31},
     useArrayArithmetic: true,
@@ -814,15 +816,14 @@ function formulaEngineCellEntry(sheet, cell, options = {}) {
 function denseFormulaDataForSheet(sheet, options = {}) {
   const entries = [];
   let rowCount = 1;
-  let colCount = 1;
   Object.values(sheet?.cells || {}).forEach((cell) => {
     const entry = formulaEngineCellEntry(sheet, cell, options);
     if (!entry) return;
     entries.push(entry);
     rowCount = Math.max(rowCount, entry.row);
-    colCount = Math.max(colCount, entry.col);
   });
-  const data = Array.from({ length: rowCount }, () => Array.from({ length: colCount }, () => null));
+  // One far-right reference should not pad every preceding row to column XFD.
+  const data = Array.from({ length: rowCount }, () => []);
   entries.forEach(({ cell, row, col, raw }) => {
     if (typeof raw === "string" && raw.startsWith("=")) {
       raw = translateFormulaForFormulaEngine(raw, {

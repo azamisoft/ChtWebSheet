@@ -1390,7 +1390,7 @@ function selectedMacroFromDialog(dialog) {
 function openMacroStepDialog(index) {
   const macro = state.model?.macros?.[index];
   if (!macro) return;
-  const statements = parseVbaMacroStatements(macro.code || "");
+  const statements = parseVbaMacroStatements(macro.code || "", macro.name);
   if (!statements.length) {
     showUnsupportedMacroRunMessage();
     return;

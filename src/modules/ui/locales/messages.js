@@ -22,7 +22,12 @@ export function localeMessages() {
 Excel ファイルを選択してください。|Choose an Excel file.|请选择 Excel 文件。
 Cht WebSheet を読み込み中...|Loading Cht WebSheet…|正在加载 Cht WebSheet…
 CWS HTML または Excel ファイルをここにドロップ|Drop a CWS HTML or Excel file here|将 CWS HTML 或 Excel 文件拖放到此处
-.html / .xlsx / .xlsm / .xls に対応しています。数式は HyperFormula で計算し、基本スタイル、結合セル、リンク、ドロップダウン リストをできるだけ保持します。|Supports .html / .xlsx / .xlsm / .xls. HyperFormula calculates formulas; formatting, merged cells, links and dropdown lists are preserved where possible.|支持 .html / .xlsx / .xlsm / .xls。使用 HyperFormula 计算公式，并尽可能保留格式、合并单元格、链接及下拉列表。
+ステップを追加|Add step|添加步骤
+解決済みにする|Resolve|标为已解决
+再開|Reopen|重新打开
+シート全体|Entire sheet|整个工作表
+ハイパーリンクの挿入|Insert hyperlinks|插入超链接
+.html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm に対応しています。数式は HyperFormula で計算し、基本スタイル、結合セル、リンク、ドロップダウン リストをできるだけ保持します。|Supports .html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm. HyperFormula calculates formulas; formatting, merged cells, links and dropdown lists are preserved where possible.|支持 .html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm。使用 HyperFormula 计算公式，并尽可能保留格式、合并单元格、链接及下拉列表。
 未読み込み|No file loaded|尚未加载
 現在のファイル名|Current file name|当前文件名
 ページを再読み込みしても内容は保持されます。|Your work is kept when you reload.|刷新页面后仍会保留内容。

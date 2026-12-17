@@ -21,6 +21,7 @@ names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
 names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
 names = [.. names, "design-connector", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
+names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -45,6 +46,12 @@ foreach (var path in paths)
         book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
         sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
     var linked = fixture switch {
+      "data-sparse" => sheets.Count == 2 && sheets.Any(s=>Nodes(s,"f")>0) && sheets.Any(s=>Nodes(s,"c")>=4000),
+      "data-threads" => sheets.Any(s=>s.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/threadedComment") && Nodes(p.OpenXmlPart, "threadedComment")==3)) && book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/person")),
+      "data-grants" => sheets.Any(s=>Nodes(s,"sheetProtection")==1 && Nodes(s,"protectedRange")==2),
+      "data-validation" => sheets.Any(s=>Nodes(s,"dataValidation")==2 && Nodes(s,"sqref")==1),
+      "data-steps" => book.CustomXmlParts.Any(p=>Nodes(p,"queries")==1) && sheets.Any(s=>s.TableDefinitionParts.Count()>=1),
+      "data-query" => book.CustomXmlParts.Any(p=>p.CustomXmlPropertiesPart != null) && book.ConnectionsPart != null && sheets.Any(s=>s.TableDefinitionParts.Any(t=>t.QueryTableParts.Any())),
       "design-connector" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"stCxn")==1 && Nodes(d,"endCxn")==1 && Nodes(d,"lnTo")>=3),
       "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
       "design-plots" or "design-edited" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"grpSp")==1 && d.ChartParts.Any(c=>Nodes(c,"valAx")==2) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==2),

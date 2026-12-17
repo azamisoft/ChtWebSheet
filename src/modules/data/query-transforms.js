@@ -1,3 +1,4 @@
+import {ensureEditableRangeForProtection} from "../ui/sheet-protection-and-translation.js";
 import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
 import {ExcelJS} from "../../app-core.js";
 // Feature module; shared bindings are imported explicitly.
@@ -959,6 +960,7 @@ function loadQueryTransformEditorToSelection(options = {}) {
     { sheetIndex: targetSheetIndex, row: targetPoint.row, col: targetPoint.col },
     { sheetIndex: targetSheetIndex, row: targetPoint.row + rows.height - 1, col: targetPoint.col + rows.width - 1 },
   );
+  if (!ensureEditableRangeForProtection(sheet,targetRange,"クエリを読み込み")) return false;
   if (!options.skipOverwriteCheck && rangeHasUserData(sheet, targetRange)) {
     const snapshot = cloneJsonLikeValue(descriptor);
     showDataOverwriteConfirmation(() => {

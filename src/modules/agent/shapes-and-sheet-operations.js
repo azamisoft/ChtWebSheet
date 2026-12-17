@@ -179,6 +179,7 @@ import {
   defaultSheetProtectionOptions,
   ensureEditableRangeForProtection,
   ensureEditableRangesForProtection,
+  ensureHyperlinkPermission,
   ensureSheetProtectionPermission,
   isSheetProtected,
   moveSheetToIndex,
@@ -1659,13 +1660,11 @@ function applyCwsAgentSetHyperlinkOp(op) {
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) {
-    throw new Error("保護されたシートではリンクを変更できません。");
-  }
   const range = normalizeRange(
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
+  if (!ensureHyperlinkPermission(sheet, range)) throw new Error("保護されたシートではリンクを変更できません。");
   ensureSheetSize(sheet, range.bottom, range.right);
   const before = captureCellsForHistory(sheet, range);
   const sheetId = getSheetId(sheet.name);
@@ -1751,13 +1750,11 @@ function applyCwsAgentClearHyperlinkOp(op) {
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) {
-    throw new Error("保護されたシートではリンクを変更できません。");
-  }
   const range = normalizeRange(
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
+  if (!ensureHyperlinkPermission(sheet, range)) throw new Error("保護されたシートではリンクを変更できません。");
   const before = captureCellsForHistory(sheet, range);
   let cleared = 0;
   forEachCellInRange(range, (row, col) => {

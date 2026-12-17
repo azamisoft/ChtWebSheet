@@ -10,6 +10,10 @@ import { writeNewPivots } from "./excel-pivot-writer.js";
 import { capturePivots, restorePivots } from "./excel-pivots.js";
 import { markDynamicArrays } from "./excel-arrays.js";
 import { columnName } from "../ui/help-and-utilities.js";
+import {readPermissions, writePermissions} from "./excel-permissions.js";
+import {readQueries,writeQueries} from "./excel-queries.js";
+import {readDiscussions, writeDiscussions} from "./excel-discussions.js";
+import {readPackage} from "./excel-package-reader.js";
 import { JSZip, state } from "../../app-core.js";
 import { add, child, children, serialize, signature, xml, descendants } from "./excel-xml.js";
 import { workbookSheetPaths } from "./ooxml-drawings.js";
@@ -101,7 +105,7 @@ function printSource(sheet, root) {
 }
 
 export async function captureExcelParts(buffer, model, theme) {
-  const zip = await JSZip.loadAsync(buffer);
+  const zip = await readPackage(buffer,JSZip);
   const originalTheme = await zip.file("xl/theme/theme1.xml")?.async("text");
   if (originalTheme && xml(originalTheme).localName === "theme") model.excelTheme = originalTheme;
   const bookXml = await zip.file("xl/workbook.xml").async("text");
@@ -126,6 +130,7 @@ export async function captureExcelParts(buffer, model, theme) {
       const root = xml(text.replace(/<((?:[\w.-]+:)?sheetData)\b[^>]*>[\s\S]*?<\/\1\s*>/, ""));
       pivotOwners.push({path, name, root});
       readHiddenRows(root,sheet);
+      readPermissions(sheet,root);
       sheet.excelPrint = printSource(sheet, root);
       const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
       if (local.length) {
@@ -148,13 +153,15 @@ export async function captureExcelParts(buffer, model, theme) {
   try { hasLinks=await readExternalBooks(zip,model,bookXml); } catch { /* reported below */ }
   const unsupported = [
     ["links", hasLinks ? /^xl\/(connections\.xml|queryTables\/|model\/)/i : /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
-    ["objects", /^xl\/(activeX|embeddings|ctrlProps|threadedComments|diagrams|webextensions)\//i],
+    ["objects", /^xl\/(activeX|embeddings|ctrlProps|diagrams|webextensions)\//i],
     ["signature", /^_xmlsignatures\//i],
   ];
   model.excelWarnings = unsupported
     .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
     .map(([key]) => key);
   await readOriginals(zip,model,styleXml,pivotOwners);
+  try {await readQueries(zip,model,JSZip,pivotOwners);} catch {model.excelWarnings.push("links");}
+  try {await readDiscussions(zip,model,pivotOwners);} catch {model.excelWarnings.push("objects");}
   readModelManifest(model, bookXml);
   await capturePivots(zip, model, bookXml, pivotOwners);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
@@ -280,7 +287,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
       !overlapping.length &&
       !sheet.tables?.some(t => t.pivotSource) &&
       !sheet.excelSlicerAnchors?.length &&
-      !sheet.excelPrint &&
+      !sheet.excelPrint && !sheet.protection && !sheet.excelEditRanges?.length &&
       !sheet.excelConditions?.length &&
       !sheet.images?.length &&
       !sheet.excelAnchors?.length &&
@@ -293,6 +300,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     const data = text.match(/<sheetData\b[^>]*\/>|<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/)?.[0];
     const root = xml(data ? text.replace(data, "<sheetData/>") : text);
     writeHiddenRows(root,overlapping);
+    writePermissions(sheet,root);
     writePivotLayouts(root, sheet, newPivots, model);
     restorePrint(sheet, root);
     restoreConditions(sheet, root, styles, styleIds);
@@ -310,6 +318,8 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await markDynamicArrays(zip,model,types);
   await writeExternalBooks(zip,model,types);
   await writeModelManifest(model, zip, report);
+  await writeQueries(zip,model,types,report);
+  await writeDiscussions(zip,model,types);
   const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
   if (orderFontProperties(styles) || styleIds.size || changedStyles) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
@@ -360,9 +370,9 @@ export function excelReport() {
     problems.get(code).add(detail);
   };
   function check(model, type) {
-    if (type.value === "xls") record("legacy");
-    if (type.value === "xls") for(const path of model.excelOriginal?.inventory||[]) record("loss",path);
-    if (model.ooxmlPackage?.hasVbaProject && type.value !== "xlsm") record("macro");
+    if (["xls","xlsb"].includes(type.value)) record("legacy");
+    if (["xls","xlsb"].includes(type.value)) for(const path of model.excelOriginal?.inventory||[]) record("loss",path);
+    if (model.ooxmlPackage?.hasVbaProject && !["xlsm","xltm"].includes(type.value)) record("macro");
     for (const key of model.excelWarnings || []) record(key);
     for (const sheet of model.sheets) {
       for (const key of sheet.excelWarnings || []) record(key, sheet.name);
@@ -375,9 +385,9 @@ export function excelReport() {
     const messages = {
       loss: pick("保存できない Excel オブジェクト", "Excel objects that could not be preserved", "未能保留的 Excel 对象"),
       legacy: pick(
-        "旧形式 XLS は HTML 形式で高度な機能を保持できません",
-        "Legacy XLS is HTML and loses advanced features",
-        "旧版 XLS 采用 HTML，无法保留高级功能",
+        "XLS / XLSB では数式が計算値になり、書式・図形・マクロなどが失われることがあります",
+        "XLS / XLSB may replace formulas with values and discard styles, drawings and macros",
+        "XLS / XLSB 可能把公式转成计算值并丢失样式、图形和宏",
       ),
       macro: pick(
         "マクロは XLSM で保存してください",

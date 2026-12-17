@@ -1,3 +1,4 @@
+import {procedureModule, callProcedure} from "./vba-procedures.js";
 import {setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2093,7 +2094,7 @@ function runMacroFromDialog(dialog) {
 
 function runWorkbookMacro(macro, macroIndex = -1) {
   if (!state.model || !macro) return;
-  const statements = parseVbaMacroStatements(macro.code || "");
+  const statements = parseVbaMacroStatements(macro.code || "", macro.name);
   if (!statements.length) {
     showUnsupportedMacroRunMessage();
     return;
@@ -2133,9 +2134,15 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     writeCount: 0,
   };
 
-  executeVbaMacroStatementsSequence(statements, context);
+  try {
+    context.procedures = statements.procedures || parseVbaMacroStatements(macro.code || "", macro.name).procedures;
+    context.depth = context.calls = 0;
+    executeVbaMacroStatementsSequence(statements, context);
+  } catch (error) {
+    context.unsupported.push(error.message);
+  }
   const storedMacro = state.model.macros?.[macroIndex];
-  if (storedMacro && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
+  if (storedMacro && !context.unsupported.length && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
 
   const touched = context.touchedSheetIndexes.size > 0;
   if (touched) {
@@ -2166,7 +2173,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     ? `\n\n実行できなかったステートメント:\n${context.unsupported.slice(0, 5).join("\n")}`
     : "";
   const statusLabel = options.statusLabel || macro.name || "マクロ";
-  setStatus(`${statusLabel} を実行しました。${context.writeCount ? `${context.writeCount} 個のセルを更新しました。` : ""}`.trim());
+  setStatus(context.unsupported.length ? statusLabel + unsupportedText : `${statusLabel} を実行しました。${context.writeCount ? `${context.writeCount} 個のセルを更新しました。` : ""}`.trim());
   if (options.showMessages !== false && context.messages.length) {
     showMessageBox(`${context.messages.join("\n")}${unsupportedText}`, { title: "Cht WebSheet" });
   } else if (options.showMessages !== false && context.unsupported.length) {
@@ -2177,7 +2184,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
 
 
 
-function parseVbaMacroStatements(code) {
+function parseVbaMacroStatements(code, name) {
   const normalized = String(code || "")
     .replace(/\\r\\n/g, "\n")
     .replace(/\\n/g, "\n")
@@ -2199,7 +2206,20 @@ function parseVbaMacroStatements(code) {
     continuation = "";
   });
   if (continuation && !isIgnoredVbaStatement(continuation)) statements.push(continuation);
-  return statements;
+  try {
+    const module = procedureModule(statements, name, splitVbaTopLevelArguments);
+    Object.defineProperty(module.lines, "procedures", {value:module.procedures});
+    return module.lines;
+  } catch (error) {
+    return ["VBA: " + error.message];
+  }
+}
+
+function invokeVbaProcedure(proc, args, context) {
+  return callProcedure(proc, args?.trim() ? splitVbaTopLevelArguments(args) : [], context, {
+    execute:executeVbaMacroStatementsSequence, evaluate:evaluateVbaExpression,
+    range:(value,ctx)=>vbaRangeHandle(parseVbaRangeTarget(value,ctx)),
+  });
 }
 
 
@@ -2285,7 +2305,7 @@ function splitVbaTopLevelArguments(text) {
 
 
 function isIgnoredVbaStatement(statement) {
-  return /^(?:Option\s+Explicit|(?:Private\s+|Public\s+)?Sub\b.*|End\s+Sub|Dim\b.*|Set\b.*|With\b.*|End\s+With)$/i.test(String(statement || "").trim());
+  return /^(?:Option\s+Explicit|Dim\b.*)$/i.test(String(statement || "").trim());
 }
 
 
@@ -2606,7 +2626,20 @@ function executeVbaMacroStatement(statement, context) {
   if (!text) return;
   if (/^Exit\s+For$/i.test(text)) return "exitFor";
   if (/^Exit\s+Do$/i.test(text)) return "exitDo";
-  if (/^Exit\s+Sub$/i.test(text)) return "exitSub";
+  if (/^Exit\s+(Sub|Function)$/i.test(text)) return "exitSub";
+  const set = text.match(/^Set\s+(\w+)\s*=\s*(.+)$/i);
+  if (set) {
+    const target = parseVbaRangeTarget(set[2], context);
+    if (!target && !/^Nothing$/i.test(set[2])) throw Error(text);
+    context.variables[vbaVariableKey(set[1])] = vbaRangeHandle(target);
+    return;
+  }
+  const call = text.match(/^(?:Call\s+)?(\w+)(?:\s*\((.*)\)|\s+(.+))?$/i);
+  const proc = call && context.procedures?.get(vbaVariableKey(call[1]));
+  if (proc && !/^\s*=/.test(call[3] || "")) {
+    invokeVbaProcedure(proc,call[2]??call[3],context);
+    return;
+  }
   const msgBox = parseVbaMsgBoxStatement(text, context);
   if (msgBox) {
     context.messages.push(msgBox.message);
@@ -3503,6 +3536,9 @@ function evaluateVbaExpression(expression, context) {
       values: splitVbaTopLevelArguments(arrayMatch[1]).map((part) => evaluateVbaExpression(part, context)),
     };
   }
+  const call = text.match(/^(\w+)\s*\((.*)\)$/);
+  const proc = call && context.procedures?.get(vbaVariableKey(call[1]));
+  if (proc?.kind === "function") return invokeVbaProcedure(proc,call[2],context);
   const builtInFunction = evaluateVbaBuiltInFunctionExpression(text, context);
   if (builtInFunction !== undefined) return builtInFunction;
   const worksheetFunction = evaluateVbaWorksheetFunctionExpression(text, context);
@@ -3519,6 +3555,7 @@ function evaluateVbaExpression(expression, context) {
   if (variable !== undefined) return variable;
   const target = parseVbaRangeTarget(text, context);
   if (target) return readVbaRangeValue(target);
+  if (call) throw Error(text);
   return text;
 }
 

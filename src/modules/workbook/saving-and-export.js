@@ -1,3 +1,4 @@
+import {binaryWorkbook,originalBinary} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
@@ -19,7 +20,7 @@ import {
   ExcelJS,
   FALLBACK_VISIBLE_COLS,
   FALLBACK_VISIBLE_ROWS,
-  SAVE_AS_FILE_TYPES,
+  XLSX, loadXlsxModule, SAVE_AS_FILE_TYPES,
   SAVE_AS_LOCATIONS,
   STANDALONE_IMAGE_ASSET_ENCODING_GZIP_BASE64,
   STANDALONE_IMAGE_ASSET_GZIP_MIN_BASE64_LENGTH,
@@ -133,7 +134,6 @@ import {
   sheetHeadingsVisible,
 } from "../ui/views-and-formula-tools.js";
 import {
-  buildLegacyExcelHtml,
   buildStandaloneHtml,
   excelCellAddress,
   excelColorObjectFromCss,
@@ -2033,6 +2033,9 @@ function saveAsFileListRowsHtml(baseName = saveAsBaseFileName(), activeTypeValue
     { type: "html", name: fileNameWithExtension(baseName, "html"), kind: "WebSheet HTML", size: "小" },
     { type: "xlsx", name: fileNameWithExtension(baseName, "xlsx"), kind: "Excel ブック", size: "自動" },
     { type: "xlsm", name: fileNameWithExtension(baseName, "xlsm"), kind: "Excel マクロ有効ブック", size: hasPreservedVbaProject(state.model) ? "VBA 保持" : "自動" },
+    ...SAVE_AS_FILE_TYPES.filter(t=>["xlsb","xltx","xltm"].includes(t.value)).map(t=>({
+      type:t.value,name:fileNameWithExtension(baseName,t.extension),kind:t.description,size:"自動"
+    })),
     { type: "xls", name: fileNameWithExtension(baseName, "xls"), kind: "Excel 97-2003 ブック", size: "互換" },
   ];
   return rows
@@ -2120,7 +2123,7 @@ function normalizeWorkbookSaveType(value, sourceName = "") {
 
 
 function isWorkbookSaveType(value) {
-  return value === "html" || value === "xlsx" || value === "xlsm" || value === "xls";
+  return SAVE_AS_FILE_TYPES.some(type=>type.value===value);
 }
 
 
@@ -2247,9 +2250,9 @@ function syncSaveAsDialogType(dialog, options = {}) {
     note.textContent =
       (type.value === "html"
         ? "WebSheet の共通ランタイムを利用する小さい HTML として保存します。"
-          : type.value === "xls"
-            ? "ブラウザー上では旧形式のバイナリ .xls は生成できないため、Excel で開ける HTML 互換 .xls として保存します。"
-          : type.value === "xlsm"
+          : ["xls","xlsb"].includes(type.value)
+            ? "バイナリ形式で保存します。編集中の数式や高度な機能の保持には XLSX / XLSM を選択してください。"
+          : ["xlsm","xltm"].includes(type.value)
             ? hasPreservedVbaProject(state.model)
               ? "現在のブック内容と元ファイルの VBA プロジェクトを保持して保存します。"
               : "現在のブック内容をマクロ有効 Open XML 形式で保存します。VBA プロジェクトが元ファイルに無い場合は新規作成されません。"
@@ -2700,9 +2703,11 @@ async function workbookBlobForSaveType(type, options = {}) {
     return new Blob([await buildStandaloneHtml(standaloneModel)], { type: type.mime });
   }
   const report = excelReport();
-  if (type.value === "xls") {
-    if (!report.check(state.model,type)) return null;
-    return new Blob([buildLegacyExcelHtml(state.model)], { type: `${type.mime};charset=utf-8` });
+  const binary = ["xls","xlsb"].includes(type.value);
+  if (binary) {
+    const original = originalBinary(state.model,type,state.workbookRevision);
+    if(original) return original;
+    await loadXlsxModule();
   }
   const model = state.model;
   refreshWorkbookChartsFromSources();
@@ -2711,7 +2716,7 @@ async function workbookBlobForSaveType(type, options = {}) {
   for (const plan of pivots) plan.workbookName = options.fileName;
   const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type, report.record, pivots);
   if (model !== state.model || !report.check(model,type)) return null;
-  return new Blob([buffer], { type: type.mime });
+  return new Blob([binary ? binaryWorkbook(XLSX,buffer,type.value) : buffer], { type: type.mime });
 }
 
 
@@ -3226,6 +3231,9 @@ async function buildExcelWorkbookFromModel(model, report, pivots = []) {
     exportSheetMergesToExcel(sheet, worksheet);
     await exportSheetImagesToExcel(sheet, workbook, worksheet,report);
     exportSheetProtectionToExcel(sheet, worksheet);
+    if (sheet.protection?.enabled && sheet.protection.password) {
+      await worksheet.protect(sheet.protection.password, worksheet.sheetProtection);
+    }
   }
   materializeModels(workbook, pivots, report);
   return workbook;

@@ -106,6 +106,7 @@ import {
   selectedDataRange,
 } from "../ui/ribbon-and-links.js";
 import {
+  ensureEditableRangeForProtection,
   ensureSheetProtectionPermission,
 } from "../ui/sheet-protection-and-translation.js";
 import {
@@ -985,7 +986,7 @@ function queryRefreshDurationMs(query, endedAt = Date.now()) {
 
 function refreshWorkbookQuery(sheet, query) {
   if (!sheet || !query) return;
-  if (query.sourceType === "tableRange" && query.range) {
+  if ((query.sourceType === "tableRange" || (query.sourceType === "blankQuery" && query.transformSteps?.length)) && query.range) {
     if (query.transformSteps?.length) {
       const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, query });
       if (rows.height && rows.width) {
@@ -994,6 +995,8 @@ function refreshWorkbookQuery(sheet, query) {
           bottom: query.range.top + rows.height - 1,
           right: query.range.left + rows.width - 1,
         };
+        if (!ensureEditableRangeForProtection(sheet,targetRange,"クエリを更新") || rangeHasUserData(sheet,targetRange,query.range))
+          throw Error("クエリの更新先に保護されたセルまたは既存のデータがあります。");
         ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
         writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
         query.range = targetRange;

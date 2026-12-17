@@ -649,9 +649,11 @@ function worksheetToModel(
   const defaultColWidth = worksheet.properties?.defaultColWidth || 8.43;
   const defaultColumnWidthPixels = columnWidthToPixels(defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
   const columns = [];
+  const styledColumns = new Set();
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:columns:start:${colCount}`);
   for (let col = 1; col <= colCount; col += 1) {
     const column = worksheet.getColumn(col);
+    if (Object.keys(column.style || {}).length) styledColumns.add(col);
     const outlineDetail = worksheetOutlineDetailForIndex(outlineDetails, "columns", col);
     const outlineLevel = clampOutlineLevel(outlineDetail?.outlineLevel ?? column.outlineLevel ?? column.model?.outlineLevel);
     const hidden = Object.prototype.hasOwnProperty.call(outlineDetail || {}, "hidden")
@@ -696,9 +698,15 @@ function worksheetToModel(
       outlineCollapsed: outlineDetail?.outlineCollapsed === true,
     });
 
-    const hfRow = [];
-    for (let colNumber = 1; colNumber <= colCount; colNumber += 1) {
-      const cell = worksheet.getCell(rowNumber, colNumber);
+    // getCell materializes even a missing ExcelJS cell. Visit only real
+    // cells (including styled blanks) plus inherited styles. Separate OOXML
+    // readers apply sheet-level validations, remarks and other anchors.
+    const styledRow = Object.keys(row.style || {}).length > 0;
+    const width = styledRow || styledColumns.size ? colCount : Math.min(row.cellCount, colCount);
+    for (let colNumber = 1; colNumber <= width; colNumber += 1) {
+      const cell = row.findCell(colNumber) ||
+        (styledRow || styledColumns.has(colNumber) ? row.getCell(colNumber) : null);
+      if (!cell) continue;
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
       if ((dynamicCall.test(cellModel.formula) || /(?:#|\b(?:LET|MAP|FILTER|UNIQUE|SORT|VSTACK|HSTACK|SEQUENCE|ANCHORARRAY)\s*\()/i.test(cellModel.formula)) && cell.value?.shareType === "array") {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
@@ -2860,20 +2868,65 @@ function splitValidationListLiteral(value) {
 
 
 
-function validationListOptions(sheet, rule, visitedNames = new Set()) {
+import {activeSpill} from "../formula/excel-arrays.js";
+import {evaluateExcelArraySpillFormula} from "../editing/pointers-and-formula-evaluation.js";
+import {translateFormulaForCurrentFormulaEngine} from "./formulas-and-sheet-tabs.js";
+
+function validationListOptions(sheet, rule, row=rule?.anchor?.row, col=rule?.anchor?.col, visitedNames=new Set()) {
   if (!rule || rule.type !== "list") return [];
   const direct = (rule.options || []).map((item) => String(item)).filter(Boolean);
   if (direct.length) return direct;
   const inline = parseValidationOptions(rule.formula || "");
   if (inline.length) return inline;
-  return validationOptionsFromReference(sheet, rule.formula || "", visitedNames);
+  let f = String(rule.formula || "");
+  if(rule.anchor && row && col)f=shiftFormulaReferences(f,row-rule.anchor.row,col-rule.anchor.col);
+  return validationOptionsFromReference(sheet, f, visitedNames);
 }
 
 
 
 function validationOptionsFromReference(baseSheet, formula, visitedNames = new Set()) {
-  const reference = validationReferenceFromFormula(baseSheet, formula, visitedNames);
-  if (!reference?.sheet || !reference.range) return [];
+  const expression=String(formula).replace(/^=/,"").replace(/_(?:xlfn|xlws)\./gi,"").trim();
+  const spill=/^(?:ANCHORARRAY\((.+)\)|(.+)#)$/i.exec(expression);
+  const options=data=>data.flat().filter(v=>v!=null&&v!==""&&typeof v!=="object").map(String);
+  if(spill){
+    const dest=validationQualifiedRange(spill[1]||spill[2],baseSheet);
+    if(!dest)return [];
+    const row = dest.range.top, col = dest.range.left;
+    const existing = activeSpill(dest.sheet,{row:row-1,col:col-1});
+    if (existing) return options(existing);
+    // Static-sized spills (e.g. SEQUENCE) are held by the formula engine.
+    const formula = dest.sheet.cells[cellKey(row,col)]?.formula;
+    if (!formula) return [];
+    const sheetId = getSheetId(dest.sheet.name);
+    try {
+      const result = state.hf.calculateFormula("=ANCHORARRAY(" + columnName(col) + row + ")",sheetId);
+      if (Array.isArray(result)) return options(result);
+      if (state.hf.getCellValue({sheet:sheetId,row:row-1,col:col-1})?.type === "SPILL") return [];
+      const spill = evaluateExcelArraySpillFormula(dest.sheet,state.model.sheets.indexOf(dest.sheet),
+        formula.replace(/_(?:xlfn|xlws)\./gi,""),{row,col});
+      return spill.supported ? options(spill.data) : [];
+    } catch { return []; }
+  }
+  const reference = validationReferenceFromFormula(baseSheet, expression, new Set(visitedNames));
+  if (!reference?.sheet || !reference.range) {
+    const name=validationDefinedNameFromFormulaText(expression,baseSheet);
+    if(name?.refersTo){
+      const key=validationDefinedNameVisitKey(name);
+      if(visitedNames.has(key))return [];
+      visitedNames.add(key);
+      return validationOptionsFromReference(name.scope==="sheet"?state.model.sheets[name.sheetIndex]:baseSheet,name.refersTo,visitedNames);
+    }
+    if(!baseSheet||!state.hf||!/[([]/.test(expression))return [];
+    try{
+      const index=state.model.sheets.indexOf(baseSheet);
+      const translated=translateFormulaForCurrentFormulaEngine("="+expression,index);
+      const array=evaluateExcelArraySpillFormula(baseSheet,index,translated,null);
+      if(array.supported)return options(array.data);
+      const result=state.hf.calculateFormula(translated,getSheetId(baseSheet.name));
+      return options(Array.isArray(result)?result:[[result]]);
+    }catch{return [];}
+  }
   const sheetId = getSheetId(reference.sheet.name);
   const values = [];
   for (let row = reference.range.top; row <= reference.range.bottom; row += 1) {

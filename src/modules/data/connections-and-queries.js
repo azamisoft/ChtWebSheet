@@ -1622,6 +1622,7 @@ function queryConnectionString(query, sheet) {
 
 function queryCommandText(query, sheet) {
   if (query?.commandText) return query.commandText;
+  if (query?.sourceType === "blankQuery" && query.transformSteps?.at(-1)?.type === "expression") return query.transformSteps.at(-1).expression;
   if (query?.sourceType === "blankQuery") return "let\n    Source = null\nin\n    Source";
   if (query?.sourceType === "queryReference") {
     const sourceRef = queryReferenceSourceRef(query);
@@ -2644,6 +2645,7 @@ function workbookQueryRowsForImport(ref, visited = new Set()) {
   const nextVisited = new Set(visited);
   if (query?.id) nextVisited.add(query.id);
   if (query.sourceType === "blankQuery") {
+    if (query.transformSteps?.length) return workbookQueryRowsWithTransforms(query, []);
     return { type: "values", rows: [], height: 0, width: 0, typeDetection: "first200" };
   }
   if (query.sourceType === "queryReference") {

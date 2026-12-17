@@ -4,7 +4,7 @@ import { add, child, children, serialize, xml } from "./excel-xml.js";
 import { itemKey, bounded } from "./pivot-layout.js";
 import { tableDataRange } from "./pivot-dependencies.js";
 
-function tables(model) {
+export function modelTables(model) {
   return model.sheets.flatMap((sheet, i) =>
     (sheet.tables || []).flatMap((t, j) =>
       !t.pivotSource && t.range && t.showHeaderRow !== false
@@ -13,7 +13,7 @@ function tables(model) {
     ),
   );
 }
-function connections(model, refs) {
+export function connections(model, refs) {
   const byKey = new Map(refs.map((ref) => [ref.key, ref.name]));
   return (model.relationships || [])
     .filter((r) => r.active !== false)
@@ -25,7 +25,7 @@ function connections(model, refs) {
     }));
 }
 export function restoreRelationships(model, edges) {
-  const refs = tables(model);
+  const refs = modelTables(model);
   const saved = (model.relationships ??= []);
   const known = connections(model, refs);
   const byName = new Map(refs.map((ref) => [ref.name, ref.key]));
@@ -48,7 +48,7 @@ const sameLink = (a, b) =>
   a.targetColumn === b.targetColumn;
 export function projectModel(model, spec, headers, records, cell) {
   if (!spec.sourceTable || (!model.relationships?.length && !spec.modelEdges?.length)) return [];
-  const refs = tables(model),
+  const refs = modelTables(model),
     links = connections(model, refs);
   const byName = new Map(refs.map((ref) => [ref.name, ref]));
   const fields = new Map([[spec.sourceTable, { offset: 0, labels: [...headers] }]]);

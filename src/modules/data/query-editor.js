@@ -1,4 +1,8 @@
 // Feature module; shared bindings are imported explicitly.
+import { dataExpression } from "./query-expressions.js";
+import { modelTables, projectModel } from "../workbook/pivot-model.js";
+import { tableDataRange } from "../workbook/pivot-dependencies.js";
+import { formulaScalarValueForCell as queryScalar } from "../editing/pointers-and-formula-evaluation.js";
 import {
   createIcons,
   icons,
@@ -1395,6 +1399,10 @@ function renderQueryTransformEditorDialog(focusSelector = "") {
   overlay.className = "excel-dialog-overlay power-query-overlay";
   overlay.id = "dataDialog";
   overlay.innerHTML = queryTransformEditorHtml(descriptor);
+  overlay.querySelector("[data-expression-language]")?.addEventListener("change",event=>{
+    const program = state.model?.excelPrograms?.[Number(event.target.value.split("-")[1])];
+    overlay.querySelector("[data-query-expression]").value = program?.expression || "";
+  });
   document.body.appendChild(overlay);
   if (window.lucide) window.lucide.createIcons({ icons });
   const focusTarget = focusSelector ? overlay.querySelector(focusSelector) : overlay.querySelector("[data-data-dialog-action='query-transform-load']");
@@ -1404,7 +1412,12 @@ function renderQueryTransformEditorDialog(focusSelector = "") {
 
 
 function queryTransformEditorHtml(descriptor) {
-  const result = queryTransformResultForDescriptor(descriptor);
+  let result;
+  try {
+    result = queryTransformResultForDescriptor(descriptor);
+  } catch (error) {
+    result = {columns:[], columnTypes:[], rows:[], outputRows:[], error:error.message};
+  }
   const destination = descriptor.targetPoint
     ? `${state.model?.sheets?.[descriptor.targetPoint.sheetIndex]?.name || activeSheet()?.name || ""}!${columnName(descriptor.targetPoint.col)}${descriptor.targetPoint.row}`
     : "";
@@ -1621,7 +1634,15 @@ function queryTransformEditorHtml(descriptor) {
           <button type="button" class="is-active">${escapeHtml(queryTransformName(descriptor))}</button>
         </aside>
         <section class="power-query-main">
-          <div class="power-query-formula-bar">= Source{${escapeHtml(JSON.stringify(descriptor.sourceName || "CSV"))}}</div>
+          <div>
+            <div class="power-query-formula-bar">${escapeHtml(result.error || ("= Source{" + JSON.stringify(descriptor.sourceName || "CSV") + "}"))}</div>
+            <div class="power-query-expression">
+              <select aria-label="M / DAX" data-expression-language><option>M</option><option>DAX</option>
+              ${(state.model?.excelPrograms || []).map((q,i)=>`<option value="native-${i}">M · ${escapeHtml(q.name)}</option>`).join("")}</select>
+              <textarea rows="2" spellcheck="false" aria-label="M / DAX expression" data-query-expression placeholder="let T = Source in T"></textarea>
+              <button type="button" class="excel-mini-button" data-data-dialog-action="query-transform-expression">ステップを追加</button>
+            </div>
+          </div>
           <div class="power-query-column-list" aria-label="列の選択">${queryTransformColumnChecklistHtml(columns)}</div>
           <div class="query-preview query-transform-preview" aria-label="プレビュー">${queryTransformPreviewHtml(result)}</div>
           <div class="data-dialog-note">読み込み先: ${escapeHtml(destination)} / ${result.outputRows.length} 行、${result.columns.length} 列</div>
@@ -1735,6 +1756,7 @@ function queryTransformStepsHtml(descriptor) {
 
 function queryTransformStepLabel(step) {
   const targetColumns = queryTransformStepColumnLabel(step);
+  if (step?.type === "expression") return step.language + " · " + step.expression;
   if (step?.type === "promoteHeaders") return "昇格されたヘッダー";
   if (step?.type === "demoteHeaders") return "降格されたヘッダー";
   if (step?.type === "transpose") return "入れ替えられたテーブル";
@@ -1961,6 +1983,23 @@ function queryTransformPreviewHtml(result) {
 function handleQueryTransformEditorAction(dialog, action, event) {
   if (!state.dataDialog || state.dataDialog.type !== "query-transform-editor") return;
   syncQueryTransformEditorInputs(dialog);
+  if (action === "query-transform-expression") {
+    const choice = dialog.querySelector("[data-expression-language]").value;
+    const imported = state.model?.excelPrograms?.[Number(choice.split("-")[1])];
+    const input = dialog.querySelector("[data-query-expression]");
+    const expression = input.value.trim() || imported?.expression;
+    if (!expression) return input.focus();
+    const next = [...state.dataDialog.transformSteps, {type:"expression",language:imported ? "M" : choice,expression}];
+    try {
+      queryTransformResultForDescriptor({...state.dataDialog,transformSteps:next});
+    } catch (error) {
+      showMessageBox(error.message,{title:"Power Query / DAX"});
+      return;
+    }
+    state.dataDialog.transformSteps = next;
+    renderQueryTransformEditorDialog("[data-query-expression]");
+    return;
+  }
   if (action === "query-transform-promote-headers") {
     if (!queryTransformHasStep(state.dataDialog, "promoteHeaders")) {
       state.dataDialog.transformSteps.push({ type: "promoteHeaders" });
@@ -2656,6 +2695,10 @@ function handleQueryTransformEditorAction(dialog, action, event) {
     renderQueryTransformEditorDialog();
     return;
   }
+  if ((action === "query-transform-load" || action === "query-transform-load-to") && state.dataDialog.transformSteps?.some(s=>s.type==="expression")) {
+    try { queryTransformResultForDescriptor(state.dataDialog); }
+    catch(error) {showMessageBox(error.message,{title:"Power Query / DAX"}); return;}
+  }
   if (action === "query-transform-load") {
     loadQueryTransformEditorToSelection();
     return;
@@ -2804,12 +2847,38 @@ function queryTransformSourceRows(descriptor) {
 
 
 
+function queryExpressionTable(name, related) {
+  const model = state.model;
+  const ref = modelTables(model).find(t => t.name?.toLowerCase() === name.toLowerCase());
+  if (!ref) return null;
+  const {sheet,t} = ref;
+  const {top,bottom,left,right} = tableDataRange(t);
+  const ids = new Map();
+  const cell = (s,r,c) => {
+    if (!ids.has(s)) ids.set(s,getSheetId(s.name));
+    const v = queryScalar(s,ids.get(s),r,c);
+    return v == null || v === "" ? null : typeof v === "object" ? v.value ?? String(v) : v;
+  };
+  const row = r => Array.from({length:right-left+1},(_,i)=>cell(sheet,r,left+i));
+  const columns = row(top).map(String);
+  const rows = Array.from({length:bottom-top},(_,i)=>row(top+1+i));
+  if (related && !projectModel(model,{sourceTable:ref.name},columns,rows,cell)) throw Error("DAX: " + name);
+  return {columns,rows};
+}
+
 function applyQueryTransformSteps(sourceRows, steps = []) {
   const sourceWidth = sourceRows.length ? Math.max(...sourceRows.map((row) => row.length), 1) : 0;
   let columns = queryTransformDefaultColumns(sourceWidth);
   let columnTypes = Array.from({ length: sourceWidth }, () => "");
   let rows = sourceRows.map((row) => padQueryTransformRow(row, sourceWidth));
   steps.forEach((step) => {
+    if (step?.type === "expression") {
+      const result = dataExpression(step,{columns,rows},queryExpressionTable,state.model?.excelPrograms);
+      columns = result.columns;
+      rows = result.rows.map(row=>row.map(v=>String(v??"")));
+      columnTypes = columns.map(()=>"");
+      return;
+    }
     if (step?.type === "promoteHeaders" && rows.length) {
       columns = uniqueQueryTransformColumns(rows[0].map((value, index) => String(value || "").trim() || `Column${index + 1}`));
       columnTypes = Array.from({ length: columns.length }, () => "");

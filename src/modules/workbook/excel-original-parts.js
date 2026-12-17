@@ -70,7 +70,7 @@ const preserved =
 // Managed parts may intentionally be deleted, renumbered, folded into another
 // part or rebuilt by the editor. Audit the other payloads after all writers run.
 const managed =
-  /^(?:\[Content_Types\]\.xml|docProps\/(?:core|app)\.xml|xl\/(?:(?:workbook|styles|sharedStrings|calcChain|metadata)\.xml|comments\d*\.xml|(?:worksheets|charts|drawings|media|pivotTables|pivotCache|slicers|slicerCaches|timelineCaches|timelines|tables|theme|ctrlProps)\/[^/]+))$/i;
+  /^(?:\[Content_Types\]\.xml|docProps\/(?:core|app)\.xml|xl\/(?:(?:workbook|styles|sharedStrings|calcChain|metadata)\.xml|comments\d*\.xml|(?:worksheets|threadedComments|persons|charts|drawings|media|pivotTables|pivotCache|slicers|slicerCaches|timelineCaches|timelines|tables|theme|ctrlProps)\/[^/]+))$/i;
 const validPath = (path) =>
   typeof path === "string" && !path.includes("..") && !path.includes("\\") && !path.startsWith("/");
 const image = /^xl\/media\/[\w.-]+\.(?:png|jpg|jpeg|gif|bmp|webp|tiff?)$/i;
@@ -161,7 +161,7 @@ export async function readOriginals(zip, model, styleXml, owners) {
           e.getAttribute("uri"),
         ) &&
         !children(e).every((n) =>
-          ["slicerList", "timelineRefs", "sparklineGroups", "conditionalFormattings"].includes(n.localName),
+          ["slicerList", "timelineRefs", "sparklineGroups", "conditionalFormattings", "dataValidations"].includes(n.localName),
         ),
     );
     if (extras.length)

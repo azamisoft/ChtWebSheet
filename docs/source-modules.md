@@ -40,6 +40,9 @@ This is a source-organization change, not yet a complete elimination of shared a
 - `src/modules/data/row-visibility.js` combines manual, outline and filter visibility. `src/modules/workbook/excel-row-visibility.js` preserves overlapping causes across XLSX saves.
 - `src/modules/formula/visibility-aggregates.js` evaluates SUBTOTAL and AGGREGATE from reference coordinates and the same row visibility flags as the editor. It invalidates dependent results on visibility changes.
 - `src/modules/workbook/excel-original-parts.js` tracks incoming OOXML parts and checks the rebuilt package before download. `excel-cell-objects.js` binds rich images, feature styles and sparklines to cells. `excel-legacy-objects.js` combines notes and form controls on the worksheet's VML drawing. Regression fixtures live under `scripts/tests/fixtures/office/`.
+- `src/modules/data/query-expressions.js` evaluates local M/DAX steps from `query-editor.js`. `workbook/excel-queries.js` binds native Mashup and query-table parts and CWS local recipes. `workbook/pivot-model.js` supplies table identities and relationship projections.
+- `src/modules/workbook/vba-procedures.js` builds procedure frames for `views-and-macros.js`. `excel-discussions.js` handles thread and person parts. `excel-permissions.js` handles worksheet and range locks, temporary grants and verification.
+- `src/modules/workbook/excel-package-reader.js` shares package reads during an import. `excel-binary.js` handles BIFF8/XLSB conversion and untouched originals. `tables-and-validation.js` owns sparse worksheet ingestion and list references. `scripts/tests/excel-data.test.mjs` covers these paths.
 - [Excel round-trip tests](excel-roundtrip.md) cover saved files, reopened workbooks, actual editor rendering and live formula results. Run `npm run test:excel-roundtrip` after changes.
 
 ## CWS Agent

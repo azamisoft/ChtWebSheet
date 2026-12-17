@@ -166,6 +166,7 @@ import {
   ensureEditableRangesForProtection,
   ensureHeaderFormatAllowed,
   ensureHeaderFormatAllowedForSheet,
+  ensureHyperlinkPermission,
   ensureSheetProtectionPermission,
   openQuickAnalysisPopup,
   openTranslationPane,
@@ -629,11 +630,12 @@ function normalizeCommentReplies(comment) {
   if (Array.isArray(comment.replies)) {
     return comment.replies
       .map((reply) => ({
+        ...reply,
         author: String(reply?.author || annotationAuthor()),
         text: String(reply?.text || ""),
         createdAt: String(reply?.createdAt || reply?.updatedAt || ""),
       }))
-      .filter((reply) => reply.text.trim());
+      .filter((reply) => reply.text.trim() || reply.original);
   }
   if (typeof comment.text === "string" && comment.text.trim()) {
     return [
@@ -656,12 +658,15 @@ function makeCommentFromText(text, existingComment = null) {
   const existingReplies = normalizeCommentReplies(existingComment);
   const first = existingReplies[0] || {};
   return {
+    resolved: !!existingComment?.resolved,
     replies: [
       {
+        ...first,
         author: first.author || annotationAuthor(),
         text: trimmed,
         createdAt: first.createdAt || new Date().toISOString(),
       },
+      ...existingReplies.slice(1),
     ],
     updatedAt: new Date().toISOString(),
   };
@@ -673,6 +678,7 @@ function appendCommentReply(comment, text) {
   const trimmed = String(text ?? "").replace(/\r\n/g, "\n");
   if (!trimmed.trim()) return comment || null;
   return {
+    resolved: false,
     replies: [
       ...normalizeCommentReplies(comment),
       {
@@ -934,7 +940,7 @@ function showCommentThreadPopup(row, col, options = {}) {
   popup.dataset.col = String(col);
   popup.setAttribute("role", "dialog");
   popup.setAttribute("aria-label", "コメント");
-  popup.innerHTML = commentThreadPopupHtml(row, col, replies);
+  popup.innerHTML = commentThreadPopupHtml(row, col, replies, cell?.comment?.resolved);
   positionAnnotationPopup(popup, sheet, row, col);
   document.querySelector("#cellCommentThreadPopup")?.remove();
   $sheetHost.find(".sheet-grid")[0]?.append(popup);
@@ -951,7 +957,7 @@ function showCommentThreadPopup(row, col, options = {}) {
 
 
 
-function commentThreadPopupHtml(row, col, replies) {
+function commentThreadPopupHtml(row, col, replies, resolved = false) {
   const address = `${columnName(col)}${row}`;
   return `
     <span class="cell-annotation-pointer" aria-hidden="true"></span>
@@ -960,6 +966,7 @@ function commentThreadPopupHtml(row, col, replies) {
         <strong>コメント</strong>
         <span>${escapeHtml(address)}</span>
       </div>
+      <button type="button" class="comment-thread-button" data-comment-thread-action="resolve" aria-pressed="${!!resolved}">${resolved ? "再開" : "解決済みにする"}</button>
       <button class="comment-thread-close" type="button" data-comment-thread-action="close" aria-label="閉じる">×</button>
     </div>
     <div class="comment-thread-list" aria-label="投稿履歴">
@@ -1021,7 +1028,19 @@ function handleCommentThreadAction(event) {
   event.preventDefault();
   event.stopPropagation();
   const action = event.currentTarget.dataset.commentThreadAction;
-  if (action === "reply") {
+  if (action === "resolve") {
+    const row = Number(popup.dataset.row), col = Number(popup.dataset.col);
+    const sheet = activeSheet(), cell = sheet.cells[cellKey(row,col)];
+    if (!cell?.comment) return;
+    const point = {sheetIndex:state.activeSheetIndex,row,col};
+    const range = normalizeRange(point,point);
+    const before = captureCellsForHistory(sheet,range);
+    cell.comment = {replies:normalizeCommentReplies(cell.comment),resolved:!cell.comment.resolved,updatedAt:new Date().toISOString()};
+    pushHistory({sheetIndex:state.activeSheetIndex,before,after:captureCellsForHistory(sheet,range),
+      selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメントの状態"});
+    renderSheet();
+    showCommentThreadPopup(row,col);
+  } else if (action === "reply") {
     appendCommentReplyFromPopup(popup);
   } else {
     closeCommentThreadPopup();
@@ -3394,7 +3413,7 @@ function applyHyperlinkToSheetGroup(point, options, range) {
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
     if (!sheet) continue;
-    if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) return true;
+    if (!ensureHyperlinkPermission(sheet, range)) return true;
     const targetRanges = materializedRangesForSheet(sheet, [range], sheetIndex);
     const targetRange = targetRanges[0];
     if (targetRange) items.push({ sheetIndex, sheet, range: targetRange });
@@ -3427,6 +3446,7 @@ function applyHyperlinkToSheetGroup(point, options, range) {
 function applyHyperlinkToCell(point, options) {
   const sheet = activeSheet();
   const range = normalizeRange(point, point);
+  if (!ensureHyperlinkPermission(sheet, range)) return true;
   if (!options.skipSheetGroup && applyHyperlinkToSheetGroup(point, options, range)) return true;
   const before = captureCellsForHistory(sheet, range);
   applyHyperlinkToSheetCell(sheet, point.row, point.col, options);

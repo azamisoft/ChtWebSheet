@@ -1,3 +1,4 @@
+import {shiftFormulaReferences} from "../editing/autofill.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   DATA_SUMMARY_FUNCTIONS,
@@ -755,7 +756,7 @@ function handleValidationDropdownButtonClick(event) {
 function openValidationDropdownPopup(row, col) {
   const sheet = activeSheet();
   const cell = sheet?.cells?.[cellKey(row, col)];
-  const options = validationListOptions(sheet, cell?.validation);
+  const options = validationListOptions(sheet, cell?.validation,row,col);
   if (!sheet || !cell?.validation || !options.length) {
     showMessageBox("このセルには選択できるドロップダウン リストがありません。", { title: "Cht WebSheet" });
     return;
@@ -797,7 +798,7 @@ function openSelectedValidationDropdown() {
   if (!point || point.sheetIndex !== state.activeSheetIndex) return false;
   const sheet = activeSheet();
   const cell = sheet?.cells?.[cellKey(point.row, point.col)];
-  if (!validationListOptions(sheet, cell?.validation).length) return false;
+  if (!validationListOptions(sheet, cell?.validation,point.row,point.col).length) return false;
   const range = selectionRangeFromPoints(point, point);
   if (!rangeIntersects(range, visibleGridRange(sheet)) || scrollRangeIntoView(range)) {
     renderSheet();
@@ -1463,7 +1464,7 @@ function validationFromDialogFields(allow, operator, source, source2, options = 
     const listOptions = String(source)
       ? parseValidationOptions(source)
       : [];
-    if (!listOptions.length && !validationReferenceFromFormula(activeSheet(), source)) {
+    if (!listOptions.length && !validationReferenceFromFormula(activeSheet(), source) && !validationListOptions(activeSheet(),{type:"list",formula:source}).length) {
       showMessageBox("リストの元の値を入力してください。", { title: "Cht WebSheet" });
       return null;
     }
@@ -1491,8 +1492,8 @@ function validateCellInput(sheet, row, col, content, options = {}) {
   });
 
   if (rule.type === "list") {
-    const options = validationListOptions(sheet, rule);
-    if (!options.length) return { valid: true };
+    const options = validationListOptions(sheet, rule,row,col);
+    if (!options.length) return rule.formula ? invalid() : {valid:true};
     const candidate = normalizeValidationListValue(content);
     return options.map(normalizeValidationListValue).includes(candidate) ? { valid: true } : invalid();
   }
@@ -1579,7 +1580,7 @@ function validateCustomDataValidation(sheet, row, col, content, rule, invalid) {
   const formula = String(rule.formulae?.[0] || rule.formula || "").trim();
   if (!formula) return { valid: true };
   const sheetId = getSheetId(sheet.name);
-  if (!state.hf?.calculateFormula || sheetId == null) return { valid: true };
+  if (!state.hf?.calculateFormula || sheetId == null) return invalid();
   const address = { sheet: sheetId, row: row - 1, col: col - 1 };
   const previous = state.hf.getCellSerialized(address);
   const currentCell = sheet.cells[cellKey(row, col)] || { row, col };
@@ -1620,15 +1621,7 @@ function validationFormulaForCell(formula, rule, row, col) {
 
 
 function translateValidationFormulaReferences(formula, rowOffset, colOffset) {
-  return String(formula || "").replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/gi, (match, colFixed, letters, rowFixed, rowText, offset, source) => {
-    const before = source[offset - 1] || "";
-    const after = source[offset + match.length] || "";
-    if (/[A-Z0-9_]/i.test(before) || /[A-Z0-9_]/i.test(after)) return match;
-    const nextCol = colFixed ? columnNumber(letters) : columnNumber(letters) + colOffset;
-    const nextRow = rowFixed ? Number(rowText) : Number(rowText) + rowOffset;
-    if (nextCol < 1 || nextRow < 1) return match;
-    return `${colFixed}${columnName(nextCol)}${rowFixed}${nextRow}`;
-  });
+  return shiftFormulaReferences(formula,rowOffset,colOffset);
 }
 
 

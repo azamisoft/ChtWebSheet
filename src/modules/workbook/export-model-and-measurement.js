@@ -267,13 +267,18 @@ function excelWorkbookDefinedNameXmlEntries(model) {
 
 
 async function patchExcelWorkbookMacroContentType(zip, type) {
-  if (type?.value !== "xlsm") return;
+  const main = {
+    xlsm: "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    xltm: "application/vnd.ms-excel.template.macroEnabled.main+xml",
+    xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+  }[type?.value];
+  if (!main) return;
   const file = zip.file("[Content_Types].xml");
   if (!file) return;
   const xml = await file.async("text");
   const nextXml = xml.replace(
     /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet\.main\+xml/g,
-    "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    main,
   );
   zip.file("[Content_Types].xml", nextXml);
 }
@@ -858,7 +863,7 @@ function patchXmlTagAttribute(tag, name, value) {
 
 
 async function patchExcelPreservedOoxmlPackage(zip, model, type) {
-  if (type?.value !== "xlsm") return;
+  if (!["xlsm","xltm"].includes(type?.value)) return;
   const preserved = normalizePreservedOoxmlPackage(model?.ooxmlPackage);
   if (!preserved?.hasVbaProject) return;
   preserved.entries.forEach((entry) => {
@@ -1094,19 +1099,30 @@ async function patchExcelWorksheetDataValidations(zip, model) {
     if (!file) return;
     const xml = await file.async("text");
     const block = excelWorksheetDataValidationsXml(sheet);
-    const nextXml = replaceWorksheetDataValidationsXml(xml, block);
+    let nextXml = replaceWorksheetDataValidationsXml(xml, block);
+    const extended = excelWorksheetDataValidationsXml(sheet,true);
+    if (extended) {
+      const ext='<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'+extended+'</ext>';
+      nextXml=/<\/extLst>\s*<\/worksheet>/.test(nextXml)?nextXml.replace(/<\/extLst>\s*<\/worksheet>/,()=>ext+"</extLst></worksheet>"):nextXml.replace("</worksheet>",()=>"<extLst>"+ext+"</extLst></worksheet>");
+    }
     if (nextXml !== xml) zip.file(path, nextXml);
   }));
 }
 
 
 
-function excelWorksheetDataValidationsXml(sheet) {
-  const groups = excelWorksheetDataValidationGroups(sheet);
+function excelWorksheetDataValidationsXml(sheet,extended=false) {
+  const groups = excelWorksheetDataValidationGroups(sheet).filter(g=>!!g.descriptor.extended===extended);
   const items = groups.map(({ descriptor, cells, ranges }) => {
     const sqref = [excelSqrefFromCells(cells), ...ranges.map(rangeToLabel)].filter(Boolean).join(" ");
+    if(extended){
+      const attrs=Object.entries(descriptor.attrs).filter(([,v])=>v!=null&&v!=="").map(([k,v])=>k+'="'+escapeAttr(v)+'"').join(" ");
+      const formulas=descriptor.formulas.map((f,i)=>`<x14:formula${i+1}><xm:f>${escapeXml(f)}</xm:f></x14:formula${i+1}>`).join("");
+      return `<x14:dataValidation ${attrs}>${formulas}<xm:sqref>${escapeXml(sqref)}</xm:sqref></x14:dataValidation>`;
+    }
     return excelDataValidationXml(descriptor, sqref);
   }).filter(Boolean);
+  if(extended&&items.length)return `<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="${items.length}">${items.join("")}</x14:dataValidations>`;
   return items.length ? `<dataValidations count="${items.length}">${items.join("")}</dataValidations>` : "";
 }
 
@@ -1159,7 +1175,7 @@ function excelDataValidationXmlDescriptor(validation = {}) {
     ...(validation.imeMode && validation.imeMode !== "noControl" ? { imeMode: validation.imeMode } : {}),
   };
   if ((type === "list" || type === "custom") && !formulas[0]) return null;
-  return { attrs, formulas };
+  return { attrs, formulas, extended:!!validation.extended };
 }
 
 
@@ -2371,7 +2387,12 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 
 
 
+// One media part per byte-identical payload. Each placement still gets
+// its own anchor, crop and transforms. Keep the cache local to this save.
+const excelMediaIds = new WeakMap();
 async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
+  if (!excelMediaIds.has(workbook)) excelMediaIds.set(workbook,new Map());
+  const media = excelMediaIds.get(workbook);
   for (const image of sheet.images || []) {
     if (nativeObject(image)) continue;
     if (!image?.src) {
@@ -2386,7 +2407,11 @@ async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
     }
     if (!payload) { report?.("image",sheet.name+" / "+image.name); continue; }
     try {
-      const imageId = workbook.addImage(payload);
+      let imageId = media.get(payload.base64);
+      if (imageId == null) {
+        imageId = workbook.addImage(payload);
+        if (payload.base64) media.set(payload.base64,imageId);
+      }
       worksheet.addImage(imageId, excelImagePlacement(sheet, image));
     } catch {
       report?.("image",sheet.name+" / "+image.name);

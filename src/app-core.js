@@ -7016,6 +7016,21 @@ const SAVE_AS_FILE_TYPES = [
     pickerAccept: { "application/vnd.ms-excel.sheet.macroEnabled.12": [".xlsm"] },
   },
   {
+    value: "xlsb", label: "Excel バイナリ ブック (*.xlsb)", extension: "xlsb",
+    mime: "application/vnd.ms-excel.sheet.binary.macroEnabled.12", description: "Excel バイナリ ブック",
+    pickerAccept: { "application/vnd.ms-excel.sheet.binary.macroEnabled.12": [".xlsb"] },
+  },
+  {
+    value: "xltx", label: "Excel テンプレート (*.xltx)", extension: "xltx",
+    mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.template", description: "Excel テンプレート",
+    pickerAccept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.template": [".xltx"] },
+  },
+  {
+    value: "xltm", label: "Excel マクロ有効テンプレート (*.xltm)", extension: "xltm",
+    mime: "application/vnd.ms-excel.template.macroEnabled.12", description: "Excel マクロ有効テンプレート",
+    pickerAccept: { "application/vnd.ms-excel.template.macroEnabled.12": [".xltm"] },
+  },
+  {
     value: "xls",
     label: "Excel 97-2003 ブック (*.xls)",
     extension: "xls",

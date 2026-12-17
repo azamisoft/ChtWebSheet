@@ -1,4 +1,5 @@
 import {shiftPivotSources} from "../workbook/pivot-dependencies.js";
+import {shiftPermissionAreas} from "../workbook/excel-permissions.js";
 import { shiftConditionReferences } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2086,6 +2087,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   if (!model || !targetSheet) return false;
   let changed = shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
   (model.sheets || []).forEach((sheet, sheetIndex) => {
+    if(sheetIndex===context.targetSheetIndex && shiftPermissionAreas(sheet,context,shiftA1ReferenceForStructureChange)) changed=true;
     if (shiftConditionReferences(sheet,context,sheetIndex,shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
     for (const detail of sheet.deferredDataValidations || []) {
       const validation = shiftValidationReferencesForStructureChange(detail.validation, context, sheetIndex);

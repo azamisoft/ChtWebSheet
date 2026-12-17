@@ -1443,6 +1443,7 @@ function defaultSheetProtectionOptions(existing = {}) {
     allowFormatCells: Boolean(existing.allowFormatCells),
     allowFormatColumns: Boolean(existing.allowFormatColumns),
     allowFormatRows: Boolean(existing.allowFormatRows),
+    allowInsertHyperlinks: Boolean(existing.allowInsertHyperlinks),
     allowInsertColumns: Boolean(existing.allowInsertColumns),
     allowInsertRows: Boolean(existing.allowInsertRows),
     allowDeleteColumns: Boolean(existing.allowDeleteColumns),
@@ -1494,6 +1495,7 @@ function sheetProtectionDialogHtml(sheet, options) {
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatCells"${checked("allowFormatCells")} />セルの書式設定</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatColumns"${checked("allowFormatColumns")} />列の書式設定</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatRows"${checked("allowFormatRows")} />行の書式設定</label>
+            <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertHyperlinks"${checked("allowInsertHyperlinks")} />ハイパーリンクの挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertColumns"${checked("allowInsertColumns")} />列の挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertRows"${checked("allowInsertRows")} />行の挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowDeleteColumns"${checked("allowDeleteColumns")} />列の削除</label>
@@ -1525,6 +1527,7 @@ function collectSheetProtectionOptions(dialog) {
     allowFormatCells: checked("allowFormatCells"),
     allowFormatColumns: checked("allowFormatColumns"),
     allowFormatRows: checked("allowFormatRows"),
+    allowInsertHyperlinks: checked("allowInsertHyperlinks"),
     allowInsertColumns: checked("allowInsertColumns"),
     allowInsertRows: checked("allowInsertRows"),
     allowDeleteColumns: checked("allowDeleteColumns"),
@@ -1620,11 +1623,13 @@ function protectSheetWithOptions(sheetIndex, options) {
 
 
 
+import {rangePermitted, changeRangeGrant, checkLock} from "../workbook/excel-permissions.js";
 function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const password = String(sheet.protection?.password || "");
-  if (!password) {
+  const locks=(sheet.excelEditRanges||[]).map((r,i)=>({...r,i})).filter(r=>r.lock.password||r.lock.hashValue);
+  if (!password && !Object.keys(sheet.protection?.excelLock||{}).length && !locks.length) {
     unprotectSheet(sheetIndex);
     return;
   }
@@ -1640,6 +1645,7 @@ function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
     <div class="excel-mini-dialog data-dialog sheet-unprotect-dialog" role="dialog" aria-modal="true" aria-labelledby="sheetUnprotectTitle" data-data-dialog="sheet-unprotect">
       <div class="excel-mini-titlebar" id="sheetUnprotectTitle">シート保護の解除</div>
       <div class="excel-mini-body data-dialog-body">
+        ${locks.length?`<select data-data-field="unlockArea"><option value="">シート全体</option>${locks.map(r=>`<option value="${r.i}">${escapeHtml(r.name)} (${escapeHtml(r.ref)})</option>`).join("")}</select>`:""}
         <label class="excel-dialog-field"><span class="excel-dialog-caption">${accessKeyLabelHtml("パスワード(P):")}</span>
           <input type="password" autocomplete="current-password" data-data-field="sheetUnprotectPassword" />
         </label>
@@ -1655,15 +1661,26 @@ function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
 
 
 
-function applySheetUnprotectDialog(dialog) {
+async function applySheetUnprotectDialog(dialog) {
   const sheetIndex = Number(state.dataDialog?.sheetIndex ?? state.activeSheetIndex);
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const expected = String(sheet.protection?.password || "");
   const actual = String(dialog?.querySelector("[data-data-field='sheetUnprotectPassword']")?.value || "");
-  if (expected && actual !== expected) {
+  const key=dialog.querySelector("[data-data-field='unlockArea']")?.value;
+  const range=key?sheet.excelEditRanges?.[Number(key)]:null;
+  const protection=sheet.protection;
+  const ok=range?await checkLock(range.lock,actual):expected?expected===actual:await checkLock(protection?.excelLock,actual);
+  if(!dialog.isConnected||sheet!==state.model?.sheets[sheetIndex]||sheet.protection!==protection)return;
+  if (!ok) {
     showMessageBox("入力したパスワードが正しくありません。", { title: "Cht WebSheet" });
     dialog?.querySelector("[data-data-field='sheetUnprotectPassword']")?.select?.();
+    return;
+  }
+  if(range){
+    changeRangeGrant(sheet,range);
+    closeDataDialog();renderSheet();updateFormulaBarForSelection();
+    setStatus(range.name+" の編集を許可しました。");
     return;
   }
   unprotectSheet(sheetIndex);
@@ -1675,6 +1692,7 @@ function unprotectSheet(sheetIndex = state.activeSheetIndex) {
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const sheetBefore = captureSheetForHistory(sheet);
+  changeRangeGrant(sheet);
   delete sheet.protection;
   pushHistory({
     sheetIndex,
@@ -1702,7 +1720,7 @@ function sheetProtectionAllows(sheet, permission) {
 
 
 function cellLockedForProtection(sheet, row, col) {
-  return sheet?.cells?.[cellKey(row, col)]?.protection?.locked !== false;
+  return sheet?.cells?.[cellKey(row, col)]?.protection?.locked !== false && !rangePermitted(sheet,row,col);
 }
 
 
@@ -1775,6 +1793,11 @@ function ensureSelectableRangeForProtection(sheet, range) {
 }
 
 
+
+export function ensureHyperlinkPermission(sheet,range) {
+  return ensureSheetProtectionPermission(sheet,"allowInsertHyperlinks","保護されたシートではリンクを変更できません。") &&
+    ensureEditableRangeForProtection(sheet,range,"リンクを変更");
+}
 
 function ensureSheetProtectionPermission(sheet, permission, message) {
   if (sheetProtectionAllows(sheet, permission)) return true;
@@ -2229,7 +2252,7 @@ function contextMenuHasValidationDropdown(row, col) {
   const sheet = activeSheet();
   if (!sheet) return false;
   const cell = sheet.cells[cellKey(row, col)];
-  return Boolean(cell?.validation?.type === "list" && validationListOptions(sheet, cell.validation).length);
+  return Boolean(cell?.validation?.type === "list" && validationListOptions(sheet, cell.validation,row,col).length);
 }
 
 

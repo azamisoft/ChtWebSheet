@@ -208,6 +208,8 @@ function standaloneRuntime() {
   function hyperFormulaBuildConfig() {
     return {
       licenseKey,
+      ...(window.HyperFormula?.DenseSparseChooseBasedOnThreshold ?
+        {chooseAddressMappingPolicy:new window.HyperFormula.DenseSparseChooseBasedOnThreshold(0.25)} : {}),
       leapYear1900: false,
       useArrayArithmetic: true,
       maxRows: 1048576,
@@ -306,18 +308,14 @@ function standaloneRuntime() {
   function denseFormulaDataForSheet(sheet, options) {
     const entries = [];
     let rowCount = 1;
-    let colCount = 1;
     Object.keys(sheet?.cells || {}).forEach(function (key) {
       const entry = standaloneFormulaEngineCellEntry(sheet, sheet.cells[key], options);
       if (!entry) return;
       entries.push(entry);
       rowCount = Math.max(rowCount, entry.row);
-      colCount = Math.max(colCount, entry.col);
     });
     const data = Array.from({ length: rowCount }, function () {
-      return Array.from({ length: colCount }, function () {
-        return null;
-      });
+      return [];
     });
     entries.forEach(function (entry) {
       const row = entry.row;

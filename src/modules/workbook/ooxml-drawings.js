@@ -1,3 +1,4 @@
+import {readPackage, sheetMetadata} from "./excel-package-reader.js";
 import { chartEx } from "../drawing/advanced-charts.js";
 import { groupLeaves, textLayout, lineLayout } from "../drawing/drawing-geometry.js";
 // Feature module; shared bindings are imported explicitly.
@@ -142,7 +143,7 @@ function parsePreservedContentTypeOverrides(xml) {
 
 async function extractWorkbookDefinedNames(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     return workbookXml ? parseWorkbookDefinedNamesXml(workbookXml) : [];
   } catch (error) {
@@ -182,7 +183,7 @@ function parseWorkbookDefinedNamesXml(workbookXml) {
 
 async function extractWorkbookAutoFilters(buffer, themeColors = DEFAULT_THEME_COLORS) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const [workbookXml, workbookRelsXml, stylesXml] = await Promise.all([
       zip.file("xl/workbook.xml")?.async("text"),
       zip.file("xl/_rels/workbook.xml.rels")?.async("text"),
@@ -193,7 +194,7 @@ async function extractWorkbookAutoFilters(buffer, themeColors = DEFAULT_THEME_CO
     const sheetPaths = workbookSheetPaths(workbookXml, workbookRelsXml);
     const entries = await Promise.all(
       sheetPaths.map(async ({ name, path }) => {
-        const worksheetXml = await zip.file(path)?.async("text");
+        const worksheetXml = await sheetMetadata(zip,path);
         const worksheetState = parseWorksheetAutoFilterXml(worksheetXml, styleDxfs);
         const tableStates = await parseWorksheetTableStates(zip, path, worksheetXml, styleDxfs);
         const tableState = preferredImportedTableAutoFilterState(tableStates);
@@ -223,7 +224,7 @@ async function extractWorkbookAutoFilters(buffer, themeColors = DEFAULT_THEME_CO
 
 async function extractWorkbookDataValidationDetails(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const [workbookXml, workbookRelsXml] = await Promise.all([
       zip.file("xl/workbook.xml")?.async("text"),
       zip.file("xl/_rels/workbook.xml.rels")?.async("text"),
@@ -232,7 +233,7 @@ async function extractWorkbookDataValidationDetails(buffer) {
     const entries = await Promise.all(
       workbookSheetPaths(workbookXml, workbookRelsXml).map(async ({ name, path }) => ({
         name,
-        details: parseWorksheetDataValidationDetailsXml(await zip.file(path)?.async("text")),
+        details: parseWorksheetDataValidationDetailsXml(await sheetMetadata(zip,path)),
       })),
     );
     return Object.fromEntries(entries.filter((entry) => entry.details.length).map((entry) => [entry.name, entry.details]));
@@ -249,7 +250,7 @@ function parseWorksheetDataValidationDetailsXml(xml) {
   const doc = parseXmlDocument(xml);
   return xmlElements(doc.documentElement, "dataValidation")
     .map((node) => {
-      const sqref = String(node.getAttribute("sqref") || "").trim();
+      const sqref = String(node.getAttribute("sqref") || firstXmlChild(node,"sqref")?.textContent || "").trim();
       if (!sqref) return null;
       const showDropDown = parseDataValidationShowDropDownAttribute(node.getAttribute("showDropDown"));
       const imeMode = String(node.getAttribute("imeMode") || "").trim();
@@ -262,7 +263,11 @@ function parseWorksheetDataValidationDetailsXml(xml) {
       };
       if (showDropDown != null) details.showDropDown = showDropDown;
       if (imeMode) details.imeMode = imeMode;
-      if (validation) details.validation = validation;
+      if (validation && details.ranges.length) {
+        const {top,left}=details.ranges[0];
+        details.validation = {...validation, anchor:{row:top,col:left},
+          ...(firstXmlChild(node,"sqref")?{extended:true}:{})};
+      }
       const hasDetails =
         Object.prototype.hasOwnProperty.call(details, "showDropDown") ||
         Object.prototype.hasOwnProperty.call(details, "imeMode") ||
@@ -286,7 +291,7 @@ function parseDataValidationShowDropDownAttribute(value) {
 
 async function extractWorkbookCellHyperlinks(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const [workbookXml, workbookRelsXml] = await Promise.all([
       zip.file("xl/workbook.xml")?.async("text"),
       zip.file("xl/_rels/workbook.xml.rels")?.async("text"),
@@ -308,7 +313,7 @@ async function extractWorkbookCellHyperlinks(buffer) {
 
 
 async function extractWorksheetCellHyperlinks(zip, worksheetPath) {
-  const worksheetXml = await zip.file(worksheetPath)?.async("text");
+  const worksheetXml = await sheetMetadata(zip,worksheetPath);
   if (!worksheetXml || !/<hyperlink\b/i.test(worksheetXml)) return [];
   const worksheetDoc = parseXmlDocument(worksheetXml);
   const relationships = await worksheetRelationshipTargets(zip, worksheetPath);
@@ -1054,7 +1059,7 @@ function xmlBooleanAttribute(node, name, defaultValue = false) {
 
 async function prepareWorkbookPhonetics(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const [sharedStringsXml, workbookXml, workbookRelsXml] = await Promise.all([
       zip.file("xl/sharedStrings.xml")?.async("text"),
       zip.file("xl/workbook.xml")?.async("text"),
@@ -1072,12 +1077,19 @@ async function prepareWorkbookPhonetics(buffer) {
     const sheetPaths = workbookSheetPaths(workbookXml, workbookRelsXml);
     const entries = await Promise.all(sheetPaths.map(async ({ name, path }) => {
       const { cells, readerXml } = await parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts);
-      if (readerXml) zip.file(path, readerXml);
-      return { name, cells, changed: Boolean(readerXml) };
+      return { name, path, cells, readerXml };
     }));
+    // ExcelJS needs a normalized copy for some inline phonetic runs. All
+    // other readers must keep seeing the original XML, including rPh.
+    let readerBuffer = buffer;
+    if (entries.some(entry => entry.readerXml)) {
+      const writable = await JSZip.loadAsync(buffer);
+      for (const {path,readerXml} of entries) if (readerXml) writable.file(path,readerXml);
+      readerBuffer = await writable.generateAsync({type:"arraybuffer"});
+    }
     return {
       phonetics: Object.fromEntries(entries.filter(entry => Object.keys(entry.cells).length).map(entry => [entry.name, entry.cells])),
-      buffer: entries.some(entry => entry.changed) ? await zip.generateAsync({ type: "arraybuffer" }) : buffer,
+      buffer: readerBuffer,
     };
   } catch (error) {
     console.warn("Failed to parse workbook phonetics.", error);
@@ -1089,7 +1101,7 @@ async function prepareWorkbookPhonetics(buffer) {
 
 async function extractWorkbookDrawingShapes(buffer, themeColors = DEFAULT_THEME_COLORS) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const [workbookXml, workbookRelsXml] = await Promise.all([
       zip.file("xl/workbook.xml")?.async("text"),
       zip.file("xl/_rels/workbook.xml.rels")?.async("text"),
@@ -1113,7 +1125,7 @@ async function extractWorkbookDrawingShapes(buffer, themeColors = DEFAULT_THEME_
 
 async function parseWorksheetDrawingShapes(zip, worksheetPath, themeColors = DEFAULT_THEME_COLORS) {
   const [worksheetXml, relsXml] = await Promise.all([
-    zip.file(worksheetPath)?.async("text"),
+    sheetMetadata(zip,worksheetPath),
     zip.file(worksheetRelsPath(worksheetPath))?.async("text"),
   ]);
   if (!worksheetXml || !relsXml) return [];
@@ -1223,6 +1235,7 @@ function resolveDrawingShapeConnections(shapes) {
 
 
 
+const drawingMedia = new WeakMap();
 async function drawingRelationshipResources(zip, drawingPath, themeColors = DEFAULT_THEME_COLORS) {
   const relsXml = await zip.file(worksheetRelsPath(drawingPath))?.async("text");
   const resources = { media: new Map(), charts: new Map(), targets: new Map() };
@@ -1242,12 +1255,14 @@ async function drawingRelationshipResources(zip, drawingPath, themeColors = DEFA
       if (type.includes("/image")) {
         const extension = drawingMediaExtension(targetPath);
         const mimeType = imageMimeType(extension);
-        const bytes = await file.async("uint8array");
+        if (!drawingMedia.has(file)) {
+          drawingMedia.set(file,file.async("uint8array").then(bytes => "data:" + mimeType + ";base64," + bytesToBase64(bytes)));
+        }
         resources.media.set(id, {
           name: drawingMediaName(targetPath),
           extension,
           mimeType,
-          src: `data:${mimeType};base64,${bytesToBase64(bytes)}`,
+          src: await drawingMedia.get(file),
         });
       } else if (type.includes("/chart")) {
         const xml = await file.async("text");
@@ -3085,7 +3100,7 @@ function workbookSheetPaths(workbookXml, workbookRelsXml) {
 
 async function extractWorkbookSheetViewDetails(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     const workbookRelsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("text");
     if (!workbookXml || !workbookRelsXml) return {};
@@ -3105,7 +3120,7 @@ async function extractWorkbookSheetViewDetails(buffer) {
 
 async function extractWorkbookOutlineDetails(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     const workbookRelsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("text");
     if (!workbookXml || !workbookRelsXml) return {};
@@ -3210,7 +3225,7 @@ function worksheetOutlineDetailsDimensions(details) {
 
 async function extractWorkbookWindowViews(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     if (!workbookXml) return [];
     const doc = parseXmlDocument(workbookXml);
@@ -3240,7 +3255,7 @@ async function extractWorkbookWindowViews(buffer) {
 
 async function extractWorkbookMetadata(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     if (!workbookXml) return {};
     const doc = parseXmlDocument(workbookXml);
@@ -3277,7 +3292,7 @@ async function extractWorkbookMetadata(buffer) {
 
 
 async function extractWorksheetViewDetails(zip, path, sheetIndex = 0) {
-  const xml = await zip.file(path)?.async("text");
+  const xml = await sheetMetadata(zip,path);
   if (!xml) return null;
   const doc = parseXmlDocument(xml);
   const sheetPr = firstXmlChild(doc.documentElement, "sheetPr");
@@ -3325,7 +3340,7 @@ async function extractWorksheetViewDetails(zip, path, sheetIndex = 0) {
 
 async function extractWorkbookCustomViews(buffer) {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const workbookXml = await zip.file("xl/workbook.xml")?.async("text");
     const workbookRelsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("text");
     if (!workbookXml || !workbookRelsXml) return [];

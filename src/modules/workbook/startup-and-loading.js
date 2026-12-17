@@ -2558,7 +2558,7 @@ function init() {
       const result = executeWorkbookMacroStatements(
         macro,
         macroIndex,
-        parseVbaMacroStatements(macro.code || ""),
+        parseVbaMacroStatements(macro.code || "", macro.name),
         {
           historyLabel: `マクロ実行 ${macro.name || `Macro${macroIndex + 1}`}`,
           statusLabel: macro.name || "マクロ",
@@ -2963,7 +2963,7 @@ function cwsAgentCellValidationInfo(sheet, row, col, options = {}) {
   };
   if (type === "list") {
     const maxOptions = Math.max(1, Math.min(50, Math.floor(Number(options.maxOptions) || 20)));
-    const allOptions = validationListOptions(sheet, rule)
+    const allOptions = validationListOptions(sheet, rule,row,col)
       .map((item) => String(item ?? "").trim())
       .filter(Boolean);
     info.showDropDown = rule.showDropDown !== false;
@@ -3073,13 +3073,13 @@ function workbookFileFromDataTransfer(dataTransfer) {
 function isWorkbookFile(file) {
   if (!file) return false;
   const name = String(file.name || "").toLowerCase();
-  return /\.(html?|xlsx|xlsm|xls)$/i.test(name) || isWorkbookMimeType(file.type);
+  return /\.(html?|xlsx|xlsm|xlsb|xltx|xltm|xls)$/i.test(name) || isWorkbookMimeType(file.type);
 }
 
 
 
 function isWorkbookMimeType(type) {
-  return /text\/html|spreadsheetml\.sheet|spreadsheetml\.macroenabled|ms-excel(?:\.sheet\.macroenabled)?/i.test(String(type || ""));
+  return /text\/html|spreadsheetml\.(?:sheet|template)|spreadsheetml\.macroenabled|ms-excel(?:\.sheet\.macroenabled)?/i.test(String(type || ""));
 }
 
 
@@ -3126,6 +3126,9 @@ function workbookOpenFilePickerOptions() {
           "text/html": [".html", ".htm"],
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
           "application/vnd.ms-excel.sheet.macroEnabled.12": [".xlsm"],
+          "application/vnd.ms-excel.sheet.binary.macroEnabled.12": [".xlsb"],
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.template": [".xltx"],
+          "application/vnd.ms-excel.template.macroEnabled.12": [".xltm"],
           "application/vnd.ms-excel": [".xls"],
         },
       },

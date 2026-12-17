@@ -1,3 +1,5 @@
+import {rememberBinary} from "./excel-binary.js";
+import {readPackage,releasePackage} from "./excel-package-reader.js";
 import { captureExcelParts } from "./excel-compatibility.js";
 // Feature module; shared bindings are imported explicitly.
 import { ungzip } from "pako/lib/inflate.js";
@@ -481,7 +483,7 @@ async function loadExcelFile(file, options = {}) {
     ]);
     debugWorkbookLoadTrace("metadata-extract:done");
     debugWorkbookLoadTrace("ooxml-preserve:start");
-    const preservedOoxmlPackage = excelJsLoad.convertedFromLegacyXls ? null : await extractPreservedOoxmlPackage(buffer, file.name);
+    const preservedOoxmlPackage = await extractPreservedOoxmlPackage(metadataBuffer, file.name);
     debugWorkbookLoadTrace("ooxml-preserve:done");
 
     if (loadVersion !== state.workbookLoadVersion) return;
@@ -514,7 +516,8 @@ async function loadExcelFile(file, options = {}) {
       }
       if (loadVersion !== state.workbookLoadVersion) return;
     }
-    if (excelJsLoad.convertedFromLegacyXls) {
+    releasePackage(metadataBuffer);
+    if (excelJsLoad.convertedFromLegacyXls && !/\.xlsb$/i.test(file.name)) {
       debugWorkbookLoadTrace("legacy-xls-styles:start");
       applyLegacyXlsCellStylesToModel(state.model, buffer);
       debugWorkbookLoadTrace("legacy-xls-styles:done");
@@ -557,6 +560,10 @@ async function loadExcelFile(file, options = {}) {
     state.undoStack = [];
     state.redoStack = [];
     state.workbookRevision = 0;
+    if (excelJsLoad.convertedFromLegacyXls &&
+        (/\.xlsb$/i.test(file.name) ? isZipWorkbookBuffer(buffer) : isLegacyXlsWorkbookBuffer(buffer))) {
+      rememberBinary(state.model,file,state.workbookRevision);
+    }
     markWorkbookSavedClean();
     clearWorkbookClipboardState();
     state.selected = null;
@@ -757,8 +764,8 @@ function normalizeSpreadsheetMainNamespacePrefixesXml(xml) {
 
 function isLegacyXlsWorkbook(file, buffer = null) {
   const name = String(file?.name || "").toLowerCase();
-  if (/\.xls$/i.test(name)) return true;
-  if (/\.(xlsx|xlsm)$/i.test(name)) return false;
+  if (/\.xlsb?$/i.test(name)) return true;
+  if (/\.(xlsx|xlsm|xltx|xltm)$/i.test(name)) return false;
   const type = String(file?.type || "").toLowerCase();
   if (type === "application/vnd.ms-excel") return !isZipWorkbookBuffer(buffer);
   return isLegacyXlsWorkbookBuffer(buffer);
@@ -791,6 +798,7 @@ function isLegacyXlsWorkbookBuffer(buffer) {
 function convertLegacyXlsBufferToXlsxBuffer(buffer, sourceName = "workbook.xls") {
   try {
     const sourceWorkbook = XLSX.read(buffer, {
+      bookVBA: true,
       type: "array",
       cellDates: false,
       cellFormula: true,
@@ -802,12 +810,13 @@ function convertLegacyXlsBufferToXlsxBuffer(buffer, sourceName = "workbook.xls")
     if (!sourceWorkbook?.SheetNames?.length) throw new Error("ワークシートが見つかりません。");
     return normalizeArrayBuffer(XLSX.write(sourceWorkbook, {
       type: "array",
-      bookType: "xlsx",
+      bookType: sourceWorkbook.vbaraw ? "xlsm" : "xlsx",
+      bookVBA: true,
       cellDates: false,
       cellStyles: true,
     }));
   } catch (error) {
-    throw new Error(`旧形式の .xls ブックを読み込めませんでした（${sourceName}）。${error?.message || error}`);
+    throw new Error(`XLS / XLSB ブックを読み込めませんでした（${sourceName}）。${error?.message || error}`);
   }
 }
 
@@ -3488,7 +3497,7 @@ function normalizePreservedOoxmlPackage(value = null) {
 
 async function extractPreservedOoxmlPackage(buffer, sourceName = "") {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const entries = [];
     await Promise.all(Object.keys(zip.files)
       .filter((path) => preservedOoxmlEntryPath(path))
