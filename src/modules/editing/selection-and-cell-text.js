@@ -691,14 +691,20 @@ function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDispl
 
 
 
+import {textFit,paragraphHtml,verticalText} from "../rendering/office-text.js";
 function shapeTextLayerHtml(image, textDisplayScale = 1) {
   const shape = image?.shape;
   if (!shape || isLineShapeObject(image)) return "";
   const text = shapeTextPlainValue(shape);
   const runs = normalizeShapeTextRuns(shape.textRuns);
   if (!text && !runs.length) return "";
-  const content = runs.length ? shapeTextRunsLayerHtml(runs) : shapeTextPlainLayerHtml(text);
-  return `<div class="sheet-shape-text-layer" style="${escapeAttr(shapeTextLayerStyle(shape) + ";" + shapeTextLayerScaleStyle(textDisplayScale))}"><div class="sheet-shape-text-block" style="width:100%;min-width:0;flex:none">${content}</div></div>`;
+  const layout=shape.textLayout;
+  const content = paragraphHtml(runs.length ? shapeTextRunsLayerHtml(runs) : shapeTextPlainLayerHtml(text),layout);
+  const writing=verticalText(layout)?(layout.vertical==="vert270"?"writing-mode:vertical-lr;transform:rotate(180deg);":"writing-mode:vertical-rl;"):"";
+  const factor=image.ext?textFit(shape,image.ext.width,image.ext.height).scale:1;
+  const auto=factor<1?"zoom:"+factor+";":"";
+  const block=writing+(writing?"height:100%;min-height:0;":"width:100%;min-width:0;")+auto+(layout?.wrap===false?"white-space:pre;":"");
+  return `<div class="sheet-shape-text-layer" style="${escapeAttr(shapeTextLayerStyle(shape) + ";" + shapeTextLayerScaleStyle(textDisplayScale))}"><div class="sheet-shape-text-block" style="${block}flex:none">${content}</div></div>`;
 }
 
 
@@ -1029,7 +1035,7 @@ function imageSelectionFrameStyle(image, box, sheet = activeSheet()) {
 
 
 function objectVisualStyle(image) {
-  return `${chartObjectOutlineStyle(image)}${pictureOutlineStyle(image)}${shapeVisualEffectStyle(image?.shape || image, image?.src || "", image)}`;
+  return `${!image.shape&&Number.isFinite(image.opacity)?";opacity:"+Math.min(1,Math.max(0,image.opacity)):""}${chartObjectOutlineStyle(image)}${pictureOutlineStyle(image)}${shapeVisualEffectStyle(image?.shape || image, image?.src || "", image)}`;
 }
 
 
@@ -1660,6 +1666,7 @@ function imageBoxToPixels(sheet, image) {
     height = coordinateToPixels(sheet, "row", image.br.row, image.br.nativeRowOff, image.br.nativeRow) - top;
   }
   if (width <= 0 || height <= 0) return null;
+  if(image.shape?.textLayout?.fit==="grow")({width,height}=textFit(image.shape,width,height));
   return { left, top, width, height };
 }
 

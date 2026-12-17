@@ -2374,7 +2374,7 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
   for (const image of sheet.images || []) {
     if (nativeObject(image)) continue;
-    if (!image?.src || image.hidden) {
+    if (!image?.src) {
       report?.("image",sheet.name+" / "+image.name);
       continue;
     }

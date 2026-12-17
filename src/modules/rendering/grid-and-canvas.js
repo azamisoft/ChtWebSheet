@@ -2359,12 +2359,32 @@ function pageBreakPreviewPlan(sheet, layout = normalizedPageLayoutSettings(sheet
 
 function pageBreakPreviewPrintablePageSize(sheet, layout, range) {
   const page = printablePageSizePixels(sheet, layout);
-  const rect = rangePixelRect(sheet, range);
   const { fitToWidth, fitToHeight } = pageLayoutFitTargets(layout);
-  return {
-    width: fitToWidth > 0 ? Math.max(page.width, rect.width / fitToWidth) : page.width,
-    height: fitToHeight > 0 ? Math.max(page.height, rect.height / fitToHeight) : page.height,
-  };
+  const base=Math.max(.1,Number(layout.scale||100)/100);
+  const display=Math.max(.1,Number(sheet.displayScale)||1);
+  const available={width:page.width*base,height:page.height*base};
+  function limit(axis,begin,end,pageSize,target,heading){
+    if(!target)return base;
+    const sizes=[];
+    for(let i=begin;i<=end;i++)sizes.push(Math.max(0,sheetAxisItemSize(sheet,axis,i-1)));
+    // A split cannot cut through a row or column. Search for the largest
+    // uniform scale that fits whole items on the requested number of pages.
+    let lo=.1,hi=base;
+    for(let i=0;i<20;i++){
+      const scale=i===0?hi:(lo+hi)/2,capacity=pageSize/scale-heading;
+      let used=0,n=1;
+      for(const size of sizes){
+        if(size>capacity+.01){n=target+1;break;}
+        if(used+size>capacity+.01){used=0;n++;}
+        used+=size;
+      }
+      if(n<=target){lo=scale;if(i===0)break;}else hi=scale;
+    }
+    return lo;
+  }
+  const headW=layout.printHeadings?rowHeaderWidthForSheet(sheet):0,headH=layout.printHeadings?COLUMN_HEADER_HEIGHT:0;
+  const scale=Math.min(limit("col",range.left,range.right,available.width,fitToWidth,headW),limit("row",range.top,range.bottom,available.height,fitToHeight,headH));
+  return {width:available.width/scale-headW,height:available.height/scale-headH,scale:scale/display};
 }
 
 
@@ -2382,7 +2402,12 @@ function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBr
   const breaks = [];
 
   if (manual.length) {
-    manual.forEach((index) => breaks.push({ index, manual: true }));
+    let first=start;
+    for(const index of manual){
+      appendAutomaticPageBreaks(sheet,axis,first,index-1,page,breaks);
+      breaks.push({index,manual:true});
+      first=index;
+    }
     const lastManual = manual[manual.length - 1];
     if (lastManual <= end) {
       appendAutomaticPageBreaks(sheet, axis, lastManual, end, page, breaks);
@@ -3147,6 +3172,14 @@ function paintCanvasQuickAnalysisIcon(context, icon, rect) {
   context.strokeStyle = "#ffffff";
   context.lineWidth = 1;
   context.beginPath();
+  if (icon?.glyph) {
+    context.font = "bold "+(size+3)+"px sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(icon.glyph,x,y);
+    context.restore();
+    return;
+  }
   if (icon?.shape === "same") {
     context.arc(x, y, size / 2, 0, Math.PI * 2);
   } else if (icon?.shape === "down") {
@@ -3255,7 +3288,7 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
   const text = String(display);
   const css = cellEffectiveCss(sheet, cell);
   const controlInset = autoFitCellControlInset(sheet, row, col, cell) * canvasFontDisplayScale(sheet);
-  const clipWidth = (textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
+  const clipWidth = (cell.excelTextAlignment?.shrinkToFit?rect.width:textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
   let clipRect = { left: rect.left, top: rect.top, width: Math.max(1, clipWidth), height: rect.height };
   // Match the space reserved by the DOM filter/validation buttons and auto-fit.
   // Both wrapped text and right/center alignment must use the remaining area.
@@ -3276,9 +3309,10 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
 
 
 
+import {fitCell} from "./office-text.js";
 function paintCanvasCellTextLayout(context, text, css, cell, rect, clipRect) {
   const paddingX = 3;
-  const fontScale = 1;
+  const fontScale = fitCell(context,text,css,cell,rect.width,rect.height,canvasFontSize(css.fontSize),canvasFont(css));
   const fontSize = canvasFontSize(css.fontSize, fontScale);
   const lineHeight = canvasTextLineHeight(fontSize);
   const font = canvasFont(css, fontSize);

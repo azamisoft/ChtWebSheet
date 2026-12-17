@@ -2248,7 +2248,7 @@ function formatCellsDialogHtml(cell, sheet = activeSheet()) {
             <legend>文字の制御</legend>
             <div class="format-stack">
               <label class="format-check"><input type="checkbox" ${css.whiteSpace === "pre-wrap" ? "checked" : ""} data-format-field="wrapText" /> 折り返して全体を表示する</label>
-              <label class="format-check"><input type="checkbox" data-format-field="shrinkToFit" /> 縮小して全体を表示する</label>
+              <label class="format-check"><input type="checkbox" ${cell.excelTextAlignment?.shrinkToFit ? "checked" : ""} data-format-field="shrinkToFit" /> 縮小して全体を表示する</label>
             </div>
           </fieldset>
         </section>
@@ -2664,8 +2664,13 @@ function applyDialogAlignmentCss(cell, values) {
     delete css.whiteSpace;
     delete css.overflowWrap;
   }
-  if (values.shrinkToFit) css.fontSizeAdjust = "from-font";
-  else delete css.fontSizeAdjust;
+  delete css.fontSizeAdjust;
+  if (values.shrinkToFit && !values.wrapText) {
+    cell.excelTextAlignment = { ...cell.excelTextAlignment, shrinkToFit: true };
+  } else if (cell.excelTextAlignment?.shrinkToFit) {
+    cell.excelTextAlignment = { ...cell.excelTextAlignment };
+    delete cell.excelTextAlignment.shrinkToFit;
+  }
 }
 
 

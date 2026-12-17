@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 60 exported fixtures in read-only mode. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 68 exported fixtures in read-only mode. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -172,6 +172,25 @@ Use fresh copies of the following synthetic exports. For each case record the op
 - In `floating.xlsx`, clear the West slicer and use the chart category field button to filter Region. Verify that the linked PivotTable and chart agree. Hide the field buttons, save and check their visibility again after the round trip.
 
 Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com/ja-jp/excel/functions/phonetic-function), [REGEXEXTRACT](https://support.microsoft.com/en-us/excel/functions/regexextract-function), [GROUPBY](https://support.microsoft.com/en-us/excel/functions/groupby-function) and [PIVOTBY](https://support.microsoft.com/en-us/excel/functions/pivotby-function) documentation.
+
+## Drawing, text and print regression
+
+`scripts/tests/excel-design.test.mjs` generates all inputs locally. Set `CWS_NATIVE_FIXTURE_DIR` as described above to include the following eight workbooks in the Open XML SDK run.
+
+| Export | Browser checks and package checks |
+| --- | --- |
+| `design-plots`, `design-edited` | Create a group with vertical text, insets, paragraph spacing, shrinking, gradient theme stops, glow, shadow and custom dashes. Open the column and line combination on two value axes, the waterfall and the treemap. Change B2 and inspect the linked values on the second save. Check the rendered SVG for each chart. |
+| `design-connector` | Drag an obstacle into the path between two attached shapes. Reopen the saved elbow and verify both endpoint IDs and site indices. Move the obstacle away and check that the detour clears. A geometry test also checks multiple obstacles. |
+| `design-picture` | Widen a column under a two-cell picture, change cropping, transparency and rotation, and check the displayed size and both anchors after reopening. |
+| `design-diagram`, `design-diagram-edited` | Check child coordinates after nested scaling, reflection and rotation. Compare unchanged SmartArt data, layout, style and colors to the input. Edit a node label in the model, save and reopen. |
+| `design-format` | Check relative expressions against canvas pixels, positive and negative bars, x14 priority and the original fallback. Verify custom icons and formula thresholds after saving twice. |
+| `design-layout` | Test CJK font fallback and line offsets, verify shrink-to-fit in preview, inspect a styled header, check that automatic page breaks precede a manual break, then compare all page ranges, scales and footers with the Chromium PDF page count. |
+
+### Desktop follow-up
+
+Open the eight exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
+
+CWS shows the text of SmartArt nodes and preserves their native parts. Use Excel for layout selection and changes to the number or hierarchy of nodes. The browser uses its own chart shapes and icon glyphs. Untouched native XML remains authoritative for effects and chart types outside the renderer's coverage.
 
 ## Preservation rules
 

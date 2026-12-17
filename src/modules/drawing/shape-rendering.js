@@ -951,7 +951,7 @@ function shapeDescriptorForType(type, style = {}) {
   const glow = normalizeShapeGlow(Object.prototype.hasOwnProperty.call(style, "glow") ? style.glow : themeEffectPatch.glow);
   const softEdges = normalizeShapeSoftEdges(Object.prototype.hasOwnProperty.call(style, "softEdges") ? style.softEdges : themeEffectPatch.softEdges);
   const reflection = normalizeShapeReflection(Object.prototype.hasOwnProperty.call(style, "reflection") ? style.reflection : themeEffectPatch.reflection);
-  const svg = shapeSvgMarkup(preset.type, { width, height, fillColor, fillGradient, fillPattern, outlineColor, outlineWidth, lineDash, lineCompound, lineCap, lineJoin, points, lineStartArrow, lineEndArrow, lineStartArrowType, lineEndArrowType, lineStartArrowSize, lineEndArrowSize, adjust, customPath, shadow, glow, softEdges, reflection, text, textRuns, textColor, textFontSize, textAlign, textVAlign, textBold, textItalic, textUnderline, textFontFamily, textMargin, textOutlineColor, textOutlineWidth, includeTextInSvg });
+  const svg = shapeSvgMarkup(preset.type, { route:style.route, customDash:style.customDash, width, height, fillColor, fillGradient, fillPattern, outlineColor, outlineWidth, lineDash, lineCompound, lineCap, lineJoin, points, lineStartArrow, lineEndArrow, lineStartArrowType, lineEndArrowType, lineStartArrowSize, lineEndArrowSize, adjust, customPath, shadow, glow, softEdges, reflection, text, textRuns, textColor, textFontSize, textAlign, textVAlign, textBold, textItalic, textUnderline, textFontFamily, textMargin, textOutlineColor, textOutlineWidth, includeTextInSvg });
   return {
     name: preset.label || "図形",
     src: svgDataUrl(svg),
@@ -961,6 +961,7 @@ function shapeDescriptorForType(type, style = {}) {
     height,
     shape: {
       type: preset.type,
+      ...Object.fromEntries(["route","customDash","sites","textLayout"].filter(k=>style[k]).map(k=>[k,style[k]])),
       label: preset.label || "図形",
       fillColor,
       ...(fillGradient ? { fillGradient } : {}),
@@ -1492,7 +1493,7 @@ function shapeSvgMarkup(type, options = {}) {
   const lineDash = normalizeShapeLineDash(options.lineDash);
   const lineCap = normalizeShapeLineCap(options.lineCap);
   const lineJoin = normalizeShapeLineJoin(options.lineJoin);
-  const dashArray = shapeLineDashArray(lineDash, strokeWidth);
+  const dashArray = strokeDash(options,lineDash,strokeWidth);
   const dashAttr = dashArray ? ` stroke-dasharray="${dashArray}"` : "";
   const dark = "#1f2937";
   const adjust = normalizeShapeAdjustments(type, options.adjust);
@@ -1518,6 +1519,7 @@ function shapeSvgMarkup(type, options = {}) {
       lineCap,
       lineJoin,
       dashAttr,
+      route:options.route,customDash:options.customDash,
       adjust,
       points,
       lineStartArrow,
@@ -2025,6 +2027,11 @@ function shapeSvgMarkup(type, options = {}) {
 
 
 
+function strokeDash(options,dash,width){
+  if(Array.isArray(options.customDash)&&options.customDash.length&&options.customDash.every(n=>Number.isFinite(n)&&n>=0))return options.customDash.map(n=>roundSvgNumber(n*width)).join(" ");
+  return shapeLineDashArray(dash,width);
+}
+
 function shapeLineSvgMarkup(type, options = {}) {
   const width = Math.max(1, Number(options.width) || 180);
   const height = Math.max(1, Number(options.height) || 70);
@@ -2032,7 +2039,7 @@ function shapeLineSvgMarkup(type, options = {}) {
   const strokeWidth = normalizeShapeOutlineWidth(options.strokeWidth);
   const lineCap = normalizeShapeLineCap(options.lineCap);
   const lineJoin = normalizeShapeLineJoin(options.lineJoin);
-  const dashArray = shapeLineDashArray(options.lineDash, strokeWidth);
+  const dashArray = strokeDash(options,options.lineDash,strokeWidth);
   const dashAttr = dashArray ? ` stroke-dasharray="${dashArray}"` : "";
   const lineAttrs = `fill="none" stroke="${escapeXml(stroke)}" stroke-width="${stroke === "none" ? 0 : strokeWidth}" stroke-linecap="${escapeXml(lineCap)}" stroke-linejoin="${escapeXml(lineJoin)}"${dashAttr} vector-effect="non-scaling-stroke"`;
   const points = normalizeShapeLinePoints(options.points);
@@ -2055,7 +2062,7 @@ function shapeLineSvgMarkup(type, options = {}) {
   let body = "";
   switch (type) {
     case "elbowConnector":
-      body = shapePolylineSvgWithArrows(elbowConnectorRoutePointsPx(p1, p2, options.adjust, width, height), arrowOptions);
+      body = shapePolylineSvgWithArrows(options.route?.length?options.route.map(p=>({x:p.x*width,y:p.y*height})):elbowConnectorRoutePointsPx(p1, p2, options.adjust, width, height), arrowOptions);
       break;
     case "curvedConnector":
       {

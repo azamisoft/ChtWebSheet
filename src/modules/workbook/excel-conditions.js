@@ -1,4 +1,5 @@
-import { child, children, xml, serialize, add } from "./excel-xml.js";
+import { x14, extensionContainer, readScale, dataBar, conditionalIcon } from "./excel-conditional-effects.js";
+import { child, children, descendants, xml, serialize, add } from "./excel-xml.js";
 import { parseDxfFillColor, parseDxfFontColor, excelStyleColorNodeToCss } from "./ooxml-drawings.js";
 import { shiftFormulaReferences } from "../editing/autofill.js";
 import { state } from "../../app-core.js";
@@ -6,12 +7,21 @@ import { state } from "../../app-core.js";
 // Keep the XML independent of ExcelJS's rule subset. Differential style ids are
 // workbook-local, and get rebound after ExcelJS and filter styles are written.
 export function readConditions(root, dxfs, theme) {
-  return children(root, "conditionalFormatting").map((group) => {
+  const primary = children(root, "conditionalFormatting");
+  const extra = descendants(child(root, "extLst"), "conditionalFormatting").filter(
+    (g) => g.namespaceURI === x14 && child(g, "sqref"),
+  );
+  const ids = new Set(
+    extra.flatMap((g) => children(g, "cfRule").map((n) => n.getAttribute("id"))).filter(Boolean),
+  );
+  const fallback = new Map();
+  return [...primary, ...extra].map((group) => {
+    const extended = group.namespaceURI === x14;
     const styles = {};
     const rules = children(group, "cfRule").map((rule) => {
       const attr = (name) => rule.getAttribute(name);
-      const dxf = dxfs[attr("dxfId")];
-      if (dxf) styles[attr("dxfId")] = serialize(dxf);
+      const dxf = child(rule, "dxf") || dxfs[attr("dxfId")];
+      if (dxf && !extended) styles[attr("dxfId")] = serialize(dxf);
       const font = child(dxf, "font");
       const css = {};
       const fill = parseDxfFillColor(dxf, theme);
@@ -21,10 +31,14 @@ export function readConditions(root, dxfs, theme) {
       if (child(font, "b")) css.fontWeight = child(font, "b").getAttribute("val") === "0" ? "normal" : "bold";
       if (child(font, "i")) css.fontStyle = "italic";
       const scale = child(rule, attr("type"));
+      const linked = descendants(rule, "id").find((n) => n.namespaceURI === x14)?.textContent;
+      if (linked) fallback.set(linked, Number(attr("priority")));
       return {
+        ...readScale(scale, theme),
+        fallbackOnly: !!linked && ids.has(linked),
         type: attr("type"),
         op: attr("operator"),
-        priority: Number(attr("priority")),
+        priority: Number(attr("priority")) || fallback.get(attr("id")) || Number.MAX_SAFE_INTEGER,
         stop: /^(true|1)$/.test(attr("stopIfTrue")),
         css,
         rank: Number(attr("rank")),
@@ -32,18 +46,24 @@ export function readConditions(root, dxfs, theme) {
         bottom: attr("bottom") === "1",
         percent: attr("percent") === "1",
         above: attr("aboveAverage") !== "0",
-        reverse: scale?.getAttribute("reverse") === "1",
-        hide: scale?.getAttribute("showValue") === "0",
-        formulas: children(rule, "formula").map((el) => el.textContent),
+        reverse: /^(true|1)$/.test(scale?.getAttribute("reverse")),
+        hide: /^(false|0)$/.test(scale?.getAttribute("showValue")),
+        formulas: children(rule, extended ? "f" : "formula").map((el) => el.textContent),
         points: children(scale, "cfvo").map((el) => ({
           type: el.getAttribute("type"),
-          value: el.getAttribute("val"),
+          value: el.getAttribute("val") ?? child(el, "f")?.textContent,
           strict: el.getAttribute("gte") === "0",
         })),
         colors: children(scale, "color").map((el) => excelStyleColorNodeToCss(el, theme)),
       };
     });
-    return { ref: group.getAttribute("sqref"), xml: serialize(group), styles, rules };
+    return {
+      extended,
+      ref: extended ? child(group, "sqref").textContent.trim() : group.getAttribute("sqref"),
+      xml: serialize(group),
+      styles,
+      rules,
+    };
   });
 }
 
@@ -59,6 +79,11 @@ export function restoreConditions(sheet, root, styles, styleIds) {
   for (const group of groups) {
     const node = xml(group.xml);
     if (node.localName !== "conditionalFormatting") throw new Error("Invalid formatting rule");
+    if (group.extended) {
+      child(node, "sqref").textContent = group.ref;
+      extensionContainer(root).appendChild(node);
+      continue;
+    }
     node.setAttribute("sqref", group.ref);
     for (const rule of children(node, "cfRule")) {
       if (!rule.hasAttribute("dxfId")) continue;
@@ -129,6 +154,8 @@ function valueAt(sheet, sheetId, row, col) {
 function threshold(point, values, calc) {
   const min = values[0],
     max = values.at(-1);
+  if (point.type === "autoMin") return Math.min(min, 0);
+  if (point.type === "autoMax") return Math.max(max, 0);
   if (point.type === "min") return min;
   if (point.type === "max") return max;
   if (point.type === "formula") return Number(calc(point.value));
@@ -208,7 +235,7 @@ export function conditionalPainter(sheet, sheetId, visible) {
       stats = { values, counts, mean: values.reduce((a, b) => a + b, 0) / values.length };
       return stats;
     };
-    for (const rule of group.rules) active.push({ rule, ranges, summary });
+    for (const rule of group.rules) if (!rule.fallbackOnly) active.push({ rule, ranges, summary });
   }
   if (!active.length) return null;
   active.sort((a, b) => a.rule.priority - b.rule.priority);
@@ -247,14 +274,7 @@ export function conditionalPainter(sheet, sheetId, visible) {
         } else if (type === "aboveAverage") {
           if (rule.above ? value <= mean : value >= mean) continue;
         } else if (type === "dataBar") {
-          const low = Math.min(0, cuts[0]),
-            high = Math.max(0, cuts.at(-1));
-          const width = high - low || 1;
-          effects.quickAnalysisBar ??= {
-            color: rule.colors[0],
-            ratio: Math.abs(Math.max(low, Math.min(value, high))) / width,
-            offset: (Math.min(0, Math.max(low, value)) - low) / width,
-          };
+          effects.quickAnalysisBar ??= dataBar(rule, value, cuts);
         } else if (type === "colorScale" && cuts.length >= 2) {
           const i = cuts.length > 2 && value > cuts[1] ? 1 : 0;
           const ratio = Math.max(0, Math.min(1, (value - cuts[i]) / (cuts[i + 1] - cuts[i] || 1)));
@@ -345,6 +365,12 @@ export function shiftConditionReferences(sheet, context, sheetIndex, shiftRange,
     }
     let dirty = false;
     for (const rule of group.rules) {
+      for (const p of rule.points || [])
+        if (p.type === "formula" && p.value) {
+          const next = shiftFormula("=" + p.value, context, sheetIndex).slice(1);
+          if (next !== p.value) dirty = true;
+          p.value = next;
+        }
       rule.formulas = rule.formulas.map((f) => {
         const next = shiftFormula("=" + f, context, sheetIndex).slice(1);
         if (next !== f) dirty = true;
@@ -353,11 +379,17 @@ export function shiftConditionReferences(sheet, context, sheetIndex, shiftRange,
     }
     if (dirty) {
       const node = xml(group.xml);
-      children(node, "cfRule").forEach((r, i) =>
-        children(r, "formula").forEach((f, j) => {
+      children(node, "cfRule").forEach((r, i) => {
+        children(r, group.extended ? "f" : "formula").forEach((f, j) => {
           f.textContent = group.rules[i].formulas[j];
-        }),
-      );
+        });
+        descendants(r, "cfvo").forEach((item, j) => {
+          const p = group.rules[i].points[j];
+          if (p?.type !== "formula") return;
+          if (child(item, "f")) child(item, "f").textContent = p.value;
+          else item.setAttribute("val", p.value);
+        });
+      });
       group.xml = serialize(node);
       changed = true;
     }

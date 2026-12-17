@@ -2869,6 +2869,11 @@ function runQuickAnalysisAction(action) {
     case "chart-pie":
       insertChartFromSelection("pie");
       break;
+    case "chart-combo":
+    case "chart-waterfall":
+    case "chart-treemap":
+      insertChartFromSelection(action.slice(6));
+      break;
     case "chart-scatter":
       insertChartFromSelection("scatter");
       break;

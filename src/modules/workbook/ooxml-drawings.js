@@ -1,3 +1,5 @@
+import { chartEx } from "../drawing/advanced-charts.js";
+import { groupLeaves, textLayout, lineLayout } from "../drawing/drawing-geometry.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   CUSTOM_SHAPE_TYPE,
@@ -1164,10 +1166,14 @@ async function parseDrawingXmlShapes(zip, drawingPath, themeColors = DEFAULT_THE
   ]);
   if (!xml) return [];
   const doc = parseXmlDocument(xml);
-  const anchors = xmlChildren(doc.documentElement).filter((node) => ["oneCellAnchor", "twoCellAnchor", "absoluteAnchor"].includes(xmlLocalName(node)));
+  const anchors = xmlChildren(doc.documentElement).filter((node) => ["oneCellAnchor", "twoCellAnchor", "absoluteAnchor", "AlternateContent"].includes(xmlLocalName(node)));
   let index = 0;
   const shapes = [];
   anchors.forEach((anchor,anchorIndex) => {
+    if (xmlLocalName(anchor) === "AlternateContent") {
+      anchor = xmlChildren(firstXmlChild(anchor, "Choice")).find(n => /Anchor$/.test(xmlLocalName(n)));
+      if (!anchor) return;
+    }
     const parsedShapes = safeDrawingShapesFromAnchor(anchor, index, themeColors, resources, drawingPath);
     parsedShapes.forEach((shape) => {
       shape.excelAnchor = anchorIndex;
@@ -1245,7 +1251,7 @@ async function drawingRelationshipResources(zip, drawingPath, themeColors = DEFA
         });
       } else if (type.includes("/chart")) {
         const xml = await file.async("text");
-        const chart = drawingChartFromXml(xml, themeColors);
+        const chart = type.toLowerCase().endsWith("/chartex") ? chartEx(xml) : drawingChartFromXml(xml, themeColors);
         if (chart) resources.charts.set(id, { path: targetPath, chart });
       }
     } catch (error) {
@@ -1279,7 +1285,8 @@ function drawingMediaExtension(targetPath) {
 
 function drawingShapesFromAnchor(anchorNode, startIndex, themeColors = DEFAULT_THEME_COLORS, resources = {}) {
   const media = resources instanceof Map ? resources : resources.media || new Map();
-  const directShapeNode = xmlChildren(anchorNode).find((node) => ["sp", "cxnSp", "pic", "graphicFrame"].includes(xmlLocalName(node)));
+  const directShapeNode = xmlChildren(anchorNode).find((node) => ["sp", "cxnSp", "pic", "graphicFrame"].includes(xmlLocalName(node))) ||
+    xmlElements(firstXmlChild(anchorNode, "AlternateContent"), "graphicFrame")[0];
   if (directShapeNode) {
     const localName = xmlLocalName(directShapeNode);
     const geometry = drawingShapeGeometryFromAnchor(anchorNode, directShapeNode);
@@ -1302,8 +1309,9 @@ function drawingShapeGeometryFromAnchor(anchorNode, shapeNode = null) {
   const isAbsolute = xmlLocalName(anchorNode) === "absoluteAnchor";
   const from = isAbsolute ? anchorPointFromAbsoluteDrawingNode(firstXmlChild(anchorNode, "pos")) : anchorPointFromDrawingNode(firstXmlChild(anchorNode, "from"));
   if (!from) return null;
-  const extNode = firstXmlChild(anchorNode, "ext") || firstXmlChild(firstXmlChild(firstXmlChild(shapeNode, "spPr"), "xfrm"), "ext");
   const to = anchorPointFromDrawingNode(firstXmlChild(anchorNode, "to"));
+  const dynamicPicture = to && xmlLocalName(shapeNode) === "pic" && (anchorNode.getAttribute("editAs") || "twoCell") === "twoCell";
+  const extNode = firstXmlChild(anchorNode, "ext") || (dynamicPicture ? null : firstXmlChild(firstXmlChild(firstXmlChild(shapeNode, "spPr"), "xfrm"), "ext"));
   const ext = extNode
     ? {
         width: Math.max(1, emuToPixels(xmlNumber(extNode, "cx"))),
@@ -1311,7 +1319,7 @@ function drawingShapeGeometryFromAnchor(anchorNode, shapeNode = null) {
       }
     : null;
   return {
-    editAs: isAbsolute ? "absolute" : xmlLocalName(anchorNode) === "twoCellAnchor" ? "twoCell" : "oneCell",
+    editAs: isAbsolute ? "absolute" : (anchorNode.getAttribute("editAs") || (to ? "twoCell" : "oneCell")),
     tl: from,
     br: ext ? null : to,
     ext,
@@ -1325,122 +1333,27 @@ function drawingGroupShapesToModels(anchorNode, groupNode, startIndex, themeColo
   const from = xmlLocalName(anchorNode) === "absoluteAnchor"
     ? anchorPointFromAbsoluteDrawingNode(firstXmlChild(anchorNode, "pos"))
     : anchorPointFromDrawingNode(firstXmlChild(anchorNode, "from"));
-  const xfrm = firstXmlChild(firstXmlChild(groupNode, "grpSpPr"), "xfrm");
-  const extNode = firstXmlChild(anchorNode, "ext") || firstXmlChild(xfrm, "ext") || firstXmlChild(xfrm, "chExt");
-  if (!from || !extNode) return [];
-
-  const anchorCx = Math.max(1, xmlNumber(extNode, "cx"));
-  const anchorCy = Math.max(1, xmlNumber(extNode, "cy"));
-  const chOff = firstXmlChild(xfrm, "chOff") || firstXmlChild(xfrm, "off");
-  const chExt = firstXmlChild(xfrm, "chExt") || firstXmlChild(xfrm, "ext");
-  const childOrigin = {
-    x: xmlNumber(chOff, "x"),
-    y: xmlNumber(chOff, "y"),
-  };
-  const childSize = {
-    cx: Math.max(1, xmlNumber(chExt, "cx") || anchorCx),
-    cy: Math.max(1, xmlNumber(chExt, "cy") || anchorCy),
-  };
-  const scale = {
-    x: anchorCx / childSize.cx,
-    y: anchorCy / childSize.cy,
-  };
-  const groupTransform = {
-    childSize,
-    rotation: normalizeRotationDegrees(xmlNumber(xfrm, "rot") / 60000),
-    flipH: xfrm?.getAttribute("flipH") === "1" || xfrm?.getAttribute("flipH") === "true",
-    flipV: xfrm?.getAttribute("flipV") === "1" || xfrm?.getAttribute("flipV") === "true",
-  };
-  const shapeNodes = drawingShapeNodesInGroup(groupNode);
+  if (!from) return [];
+  const shapeNodes = groupLeaves(groupNode, anchorNode, from);
   const groupName = drawingShapeName(groupNode, startIndex);
   const groupId = `shape-group-${startIndex + 1}-${stableObjectId(groupName) || "group"}`;
   return shapeNodes
-    .map((shapeNode, offset) => {
-      const geometry = drawingShapeGeometryFromGroupChild(from, shapeNode, childOrigin, scale, groupTransform);
-      if (!geometry) return null;
+    .map(({leaf: shapeNode, geometry, groupTransform, path}, offset) => {
       const options = { groupId, groupName, groupTransform };
       const localName = xmlLocalName(shapeNode);
       try {
-        return localName === "pic"
+        const model = localName === "pic"
           ? drawingPictureToModelWithGeometry(shapeNode, startIndex + offset, geometry, media, options, themeColors)
           : localName === "graphicFrame"
             ? drawingGraphicFrameToModelWithGeometry(shapeNode, startIndex + offset, geometry, resources, options)
           : drawingShapeToModelWithGeometry(shapeNode, startIndex + offset, geometry, themeColors, options);
+        return model && { ...model, groupPath: path };
       } catch (error) {
         console.warn("Skipped an unsupported grouped DrawingML object.", { groupName, index: startIndex + offset, error });
         return null;
       }
     })
     .filter(Boolean);
-}
-
-
-
-function drawingShapeNodesInGroup(groupNode) {
-  const result = [];
-  xmlChildren(groupNode).forEach((child) => {
-    const localName = xmlLocalName(child);
-    if (["sp", "cxnSp", "pic", "graphicFrame"].includes(localName)) {
-      result.push(child);
-    } else if (localName === "grpSp") {
-      result.push(...drawingShapeNodesInGroup(child));
-    }
-  });
-  return result;
-}
-
-
-
-function drawingShapeGeometryFromGroupChild(anchorFrom, shapeNode, childOrigin, scale, groupTransform = null) {
-  const xfrm = firstXmlChild(firstXmlChild(shapeNode, "spPr"), "xfrm") || firstXmlChild(shapeNode, "xfrm");
-  const off = firstXmlChild(xfrm, "off");
-  const ext = firstXmlChild(xfrm, "ext");
-  if (!off || !ext) return null;
-  const localLeft = xmlNumber(off, "x") - childOrigin.x;
-  const localTop = xmlNumber(off, "y") - childOrigin.y;
-  const localWidth = Math.max(1, xmlNumber(ext, "cx"));
-  const localHeight = Math.max(1, xmlNumber(ext, "cy"));
-  const transformed = transformGroupedShapeBox(localLeft, localTop, localWidth, localHeight, groupTransform);
-  const leftEmu = Math.round(anchorFrom.nativeColOff + transformed.left * scale.x);
-  const topEmu = Math.round(anchorFrom.nativeRowOff + transformed.top * scale.y);
-  const widthEmu = Math.max(1, Math.round(localWidth * scale.x));
-  const heightEmu = Math.max(1, Math.round(localHeight * scale.y));
-  return {
-    editAs: "oneCell",
-    tl: {
-      col: anchorFrom.col,
-      row: anchorFrom.row,
-      nativeCol: anchorFrom.nativeCol,
-      nativeRow: anchorFrom.nativeRow,
-      nativeColOff: leftEmu,
-      nativeRowOff: topEmu,
-    },
-    br: null,
-    ext: {
-      width: Math.max(1, emuToPixels(widthEmu)),
-      height: Math.max(1, emuToPixels(heightEmu)),
-    },
-  };
-}
-
-
-
-function transformGroupedShapeBox(left, top, width, height, groupTransform = null) {
-  const size = groupTransform?.childSize;
-  if (!size || (!groupTransform.rotation && !groupTransform.flipH && !groupTransform.flipV)) {
-    return { left, top, width, height };
-  }
-  const groupCenter = { x: size.cx / 2, y: size.cy / 2 };
-  let center = { x: left + width / 2, y: top + height / 2 };
-  if (groupTransform.flipH) center.x = size.cx - center.x;
-  if (groupTransform.flipV) center.y = size.cy - center.y;
-  if (groupTransform.rotation) center = rotatePointAround(center, groupCenter, groupTransform.rotation);
-  return {
-    left: center.x - width / 2,
-    top: center.y - height / 2,
-    width,
-    height,
-  };
 }
 
 
@@ -1464,7 +1377,9 @@ function drawingShapeToModelWithGeometry(shapeNode, index, geometry, themeColors
   const text = drawingShapeText(shapeNode);
   const textRuns = drawingShapeTextRuns(shapeNode, themeColors);
   const textStyle = drawingShapeTextStyle(shapeNode, themeColors);
-  const descriptorStyle = drawingShapeDescriptorStyle(type, geometry, { ...style, ...textStyle, text, ...(textRuns.length ? { textRuns } : {}) });
+  const route=type==="elbowConnector"?descendantsForRoute(shapeNode):null;
+  const fullStyle={ ...style,...lineLayout(shapeNode),...textLayout(shapeNode), ...textStyle, text, ...(textRuns.length ? { textRuns } : {}) };
+  const descriptorStyle = route ? {...fullStyle,width:geometry.ext?.width,height:geometry.ext?.height,route,points:{x1:route[0].x,y1:route[0].y,x2:route.at(-1).x,y2:route.at(-1).y}}:drawingShapeDescriptorStyle(type, geometry, fullStyle);
   const descriptor = shapeDescriptorForType(type, { ...descriptorStyle, label: name });
   return {
     id: `shape-import-${index + 1}-${stableObjectId(name)}`,
@@ -1480,7 +1395,7 @@ function drawingShapeToModelWithGeometry(shapeNode, index, geometry, themeColors
     _drawingObjectId: drawingShapeDrawingId(shapeNode),
     _drawingConnections: drawingShapeConnectorConnections(shapeNode),
     ...(options.groupId ? { groupId: options.groupId, groupName: options.groupName || "" } : {}),
-    shape: { ...descriptor.shape, sourcePreset: preset || "" },
+    shape: { ...descriptor.shape,...textLayout(shapeNode),...lineLayout(shapeNode), sourcePreset: preset || "" },
   };
 }
 
@@ -1646,17 +1561,28 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
     const chartRoot = xmlElements(doc.documentElement, "chart")[0] || doc.documentElement;
     const chartNode = drawingChartPlotNode(chartRoot);
     if (!chartNode) return null;
-    const type = drawingChartType(chartNode);
-    const rawSeries = xmlChildren(chartNode, "ser");
+    const plots = xmlChildren(firstXmlChild(chartRoot, "plotArea")).filter(node =>
+      ["barChart", "lineChart", "pieChart", "scatterChart", "areaChart"].includes(xmlLocalName(node)));
+    if (!plots.length) plots.push(chartNode);
+    const rightAxes = new Set(xmlElements(chartRoot, "valAx").filter(n =>
+      firstXmlChild(n, "axPos")?.getAttribute("val") === "r").map(n => firstXmlChild(n, "axId")?.getAttribute("val")));
+    const combo = plots.length > 1;
+    const type = combo ? "combo" : drawingChartType(chartNode);
+    const rawSeries = plots.flatMap(node => xmlChildren(node, "ser"));
     const series = rawSeries
-      .map((seriesNode, index) => drawingChartSeries(seriesNode, index, type, themeColors))
+      .map((node, index) => {
+        const plotType = drawingChartType(node.parentElement);
+        const item = drawingChartSeries(node, index, plotType, themeColors);
+        if (!item || !combo) return item;
+        return { ...item, plotType, secondary: xmlChildren(node.parentElement, "axId").some(id => rightAxes.has(id.getAttribute("val"))) };
+      })
       .filter((item) => item && item.values.some((value) => Number.isFinite(value)));
     if (!series.length) return null;
     const labels = drawingChartLabels(rawSeries[0], series[0], type);
     const labelsRef = drawingChartLabelsReference(rawSeries[0], type);
     const titleRef = drawingChartTitleReference(chartRoot);
     return {
-      type,
+      type, ...(combo ? { combo } : {}),
       title: drawingChartTitle(chartRoot),
       ...(titleRef ? { titleRef } : {}),
       titleStyle: drawingChartTitleStyle(chartRoot, themeColors),
@@ -2034,6 +1960,7 @@ function drawingPictureToModelWithGeometry(pictureNode, index, geometry, media =
     ext: geometry.ext,
     hyperlink: "",
     ...pictureStyle,
+    ...(xmlElements(pictureNode,"alphaModFix").length?{opacity:Math.min(1,Math.max(0,xmlNumber(xmlElements(pictureNode,"alphaModFix")[0],"amt")/100000))}:{}),
     _drawingObjectId: drawingShapeDrawingId(pictureNode),
     ...(options.groupId ? { groupId: options.groupId, groupName: options.groupName || "" } : {}),
   };
@@ -2055,7 +1982,7 @@ function drawingPictureRelationshipId(pictureNode) {
 
 function drawingPictureStyleWithGroup(pictureNode, groupTransform = null, themeColors = DEFAULT_THEME_COLORS) {
   const xfrm = firstXmlChild(firstXmlChild(pictureNode, "spPr"), "xfrm");
-  const rotation = normalizeRotationDegrees((xmlNumber(xfrm, "rot") || 0) / 60000 + (groupTransform?.rotation || 0));
+  const rotation = normalizeRotationDegrees((groupTransform?.flipH !== groupTransform?.flipV ? -1 : 1)*(xmlNumber(xfrm, "rot") || 0) / 60000 + (groupTransform?.rotation || 0));
   const flipH = (xfrm?.getAttribute("flipH") === "1" || xfrm?.getAttribute("flipH") === "true") !== Boolean(groupTransform?.flipH);
   const flipV = (xfrm?.getAttribute("flipV") === "1" || xfrm?.getAttribute("flipV") === "true") !== Boolean(groupTransform?.flipV);
   const crop = drawingPictureCrop(pictureNode);
@@ -2172,7 +2099,7 @@ function drawingShapeStyleWithGroup(style, groupTransform = null) {
   if (!groupTransform) return style;
   return {
     ...style,
-    rotation: normalizeRotationDegrees((style.rotation || 0) + (groupTransform.rotation || 0)),
+    rotation: normalizeRotationDegrees((groupTransform.flipH !== groupTransform.flipV ? -1 : 1)*(style.rotation || 0) + (groupTransform.rotation || 0)),
     flipH: Boolean(style.flipH) !== Boolean(groupTransform.flipH),
     flipV: Boolean(style.flipV) !== Boolean(groupTransform.flipV),
   };
@@ -2360,16 +2287,23 @@ function drawingShapePreset(shapeNode) {
 
 
 
+function descendantsForRoute(shapeNode){
+  const path=xmlElements(firstXmlChild(firstXmlChild(shapeNode,"spPr"),"custGeom"),"path")[0];
+  if(!path||!xmlNumber(path,"w")||!xmlNumber(path,"h")||xmlChildren(path).some(n=>!["moveTo","lnTo"].includes(xmlLocalName(n))))return null;
+  const list=xmlElements(path,"pt").map(p=>({x:xmlNumber(p,"x")/xmlNumber(path,"w"),y:xmlNumber(p,"y")/xmlNumber(path,"h")}));
+  return list.length>1?list:null;
+}
+
 function drawingShapeType(shapeNode, preset) {
   const localName = xmlLocalName(shapeNode);
   if (localName === "cxnSp") {
     const line = firstXmlChild(firstXmlChild(shapeNode, "spPr"), "ln");
     const hasHead = drawingLineEndHasArrow(firstXmlChild(line, "headEnd"));
     const hasTail = drawingLineEndHasArrow(firstXmlChild(line, "tailEnd"));
+    if (/curved/i.test(preset)) return "curvedConnector";
+    if (/bent|elbow/i.test(preset)||descendantsForRoute(shapeNode)) return "elbowConnector";
     if (hasHead && hasTail) return "doubleArrow";
     if (hasHead || hasTail) return "arrow";
-    if (/curved/i.test(preset)) return "curvedConnector";
-    if (/bent|elbow/i.test(preset)) return "elbowConnector";
     return "line";
   }
   if (xmlElements(shapeNode, "cNvSpPr")[0]?.getAttribute("txBox") === "1") {
@@ -3574,7 +3508,6 @@ export {
   drawingShapeFillGradient,
   drawingShapeFillPattern,
   drawingShapeGeometryFromAnchor,
-  drawingShapeGeometryFromGroupChild,
   drawingShapeGlowEffect,
   drawingShapeGuideValues,
   drawingShapeLineDash,
@@ -3582,7 +3515,6 @@ export {
   drawingShapeLineJoin,
   drawingShapeLinePoints,
   drawingShapeName,
-  drawingShapeNodesInGroup,
   drawingShapeOutlineColor,
   drawingShapePathCoordinate,
   drawingShapePreset,
@@ -3669,7 +3601,6 @@ export {
   stableObjectId,
   systemDrawingColor,
   themeColorForScheme,
-  transformGroupedShapeBox,
   workbookSheetPaths,
   worksheetHyperlinkToModel,
   worksheetOutlineDetailForIndex,

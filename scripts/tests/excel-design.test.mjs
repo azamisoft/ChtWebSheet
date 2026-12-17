@@ -1,0 +1,630 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { test } from "node:test";
+import { session } from "./helpers/excel-session.mjs";
+import JSZip from "jszip";
+import ExcelJS from "exceljs";
+import { JSDOM } from "jsdom";
+import { measuredLineRanges } from "../../src/modules/rendering/text-wrap.js";
+import { languageFallback } from "../../src/modules/rendering/office-text.js";
+import { detour, routeFrame } from "../../src/modules/drawing/orthogonal-route.js";
+
+const all = (doc, k) => Array.from(doc.getElementsByTagNameNS("*", k));
+const one = (doc, k) => all(doc, k)[0];
+const part = async (z, path) =>
+  new JSDOM(await z.file(path).async("string"), { contentType: "text/xml" }).window.document;
+const sheetPath = "xl/worksheets/sheet1.xml",
+  drawingPath = "xl/drawings/drawing1.xml";
+const modelOf = async (save) =>
+  JSON.parse(
+    (await save("html"))
+      .toString()
+      .match(/<script id="websheet-model"[^>]*data-cws-model[^>]*>([\s\S]*?)<\/script>/)[1],
+  );
+const standalone = (model) =>
+  Buffer.from(
+    '<script id="websheet-model" type="application/json">' +
+      JSON.stringify(model).replace(/</g, "\\u003c") +
+      "</script>",
+  );
+async function emit(name, data) {
+  if (process.env.CWS_NATIVE_FIXTURE_DIR)
+    await writeFile(process.env.CWS_NATIVE_FIXTURE_DIR + "/design-" + name + ".xlsx", data);
+  return JSZip.loadAsync(data);
+}
+function sample() {
+  const book = new ExcelJS.Workbook(),
+    sheet = book.addWorksheet("Sales");
+  sheet.addRows([
+    ["場所", "金額", "達成率"],
+    ["東京", 15, 0.3],
+    ["北京", -5, 0.7],
+    ["大阪", 25, 0.9],
+  ]);
+  return { book, sheet };
+}
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const shape = (id, col, row) => ({
+  id,
+  name: id,
+  tl: { col, row },
+  ext: { width: 90, height: 65 },
+  src: "data:image/svg+xml,%3Csvg/%3E",
+  shape: { type: "rect", text: id, fillColor: "#335577", outlineColor: "#333333", outlineWidth: 1 },
+});
+test("CJK wrap shares source offsets and keeps punctuation attached at a full line boundary", () => {
+  for (const text of ["東京（新宿）駅前", "北京上海，香港。", "通貨「円」単位"]) {
+    const ranges = measuredLineRanges(text, 3, (a, b) => b - a);
+    const lines = ranges.map(([a, b]) => text.slice(a, b));
+    assert.equal(lines.join(""), text);
+    for (const line of lines) {
+      assert.ok(line.length <= 3);
+      assert.doesNotMatch(line, /^[），。」]|[（「]$/u);
+    }
+  }
+  assert.ok(languageFallback("微软雅黑").includes("PingFang SC"));
+  assert.ok(languageFallback("ＭＳ 明朝").includes("Yu Mincho"));
+});
+
+test("a connector detours around multiple obstructions and clears when the lane is free", () => {
+  const a = { x: 0, y: 50 },
+    b = { x: 200, y: 50 },
+    boxes = [
+      { left: 25, top: 25, width: 40, height: 55 },
+      { left: 96, top: 0, width: 22, height: 100 },
+    ];
+  const route = detour(a, b, boxes, [a, b]);
+  assert.ok(route.length >= 4);
+  assert.deepEqual(route[0], a);
+  assert.deepEqual(route.at(-1), b);
+  for (let i = 1; i < route.length; i++) {
+    const p = route[i - 1],
+      q = route[i];
+    assert.ok(p.x === q.x || p.y === q.y);
+    for (const box of boxes)
+      assert.ok(
+        Math.max(p.x, q.x) < box.left ||
+          Math.min(p.x, q.x) > box.left + box.width ||
+          Math.max(p.y, q.y) < box.top ||
+          Math.min(p.y, q.y) > box.top + box.height,
+      );
+  }
+  assert.equal(detour(a, b, [], [a, b]), null);
+  assert.equal(routeFrame(route).route.length, route.length);
+});
+
+test("native groups, styled vertical text and editable mixed and ChartEx plots survive two Excel saves", async (t) => {
+  const { open, save, errors, prompts, p, edit } = await session(t);
+  const { book } = sample();
+  await open("sales.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save),
+    sheet = model.sheets[0];
+  const a = shape("Plan", 0, 5),
+    b = shape("Finish", 3, 6);
+  a.groupId = b.groupId = "design";
+  Object.assign(a.shape, {
+    text: "第一段\n計画",
+    textFontSize: 14,
+    textMargin: { left: 6, right: 4, top: 3, bottom: 2 },
+    textLayout: {
+      vertical: "eaVert",
+      fit: "shrink",
+      scale: 0.9,
+      paragraphs: [{ after: { pt: 4 }, line: { em: 1.2 } }, { before: { pt: 2 } }],
+    },
+    customDash: [2, 1, 4, 1],
+    shadow: { dx: 3, dy: 2, blur: 3, color: "rgba(20,40,80,0.4)" },
+    glow: { radius: 2, color: "#ffaa33" },
+    fillGradient: {
+      angle: 45,
+      stops: [
+        { pos: 0, color: "#aaddee" },
+        { pos: 1, color: "#556699", theme: "accent1" },
+      ],
+    },
+  });
+  const charts = ["combo", "waterfall", "treemap"].map((type, i) => ({
+    id: type,
+    name: type,
+    tl: { col: i * 5, row: 11 },
+    ext: { width: 295, height: 184 },
+    chart: {
+      type,
+      title: type,
+      labels: ["東京", "北京", "大阪"],
+      labelsRef: "Sales!$A$2:$A$4",
+      series: [
+        { name: "金額", values: [15, -5, 25], valuesRef: "Sales!$B$2:$B$4", plotType: "column" },
+        ...(i
+          ? []
+          : [
+              {
+                name: "率",
+                values: [0.3, 0.7, 0.9],
+                valuesRef: "Sales!$C$2:$C$4",
+                plotType: "line",
+                secondary: true,
+              },
+            ]),
+      ],
+    },
+  }));
+  sheet.images = [a, b, ...charts];
+  await open("design.html", standalone(model));
+  let data = await save();
+  for (let round = 0; round < 2; round++) {
+    const z = await emit(round ? "edited" : "plots", data),
+      drawing = await part(
+        z,
+        Object.keys(z.files).find((n) => /^xl\/drawings\/drawing\d+\.xml$/.test(n)),
+      );
+    for (const k of ["grpSp", "gradFill", "outerShdw", "glow", "custDash", "schemeClr", "normAutofit"])
+      assert.equal(all(drawing, k).length, 1, k);
+    assert.equal(all(drawing, "graphicFrame").length, 3);
+    assert.equal(one(drawing, "bodyPr").getAttribute("vert"), "eaVert");
+    assert.equal(one(drawing, "spcPts").getAttribute("val"), "400");
+    const chartFiles = Object.keys(z.files).filter((path) => /^xl\/charts\/[^/]+\.xml$/.test(path));
+    assert.equal(chartFiles.length, 3);
+    const parts = await Promise.all(chartFiles.map((n) => part(z, n)));
+    const mixed = parts.find((c) => one(c, "barChart"));
+    assert.ok(one(mixed, "lineChart"));
+    assert.equal(all(mixed, "valAx").length, 2);
+    assert.ok(all(mixed, "axPos").some((n) => n.getAttribute("val") === "r"));
+    for (const name of ["waterfall", "treemap"]) {
+      const ex = parts.find((d) => one(d, "series")?.getAttribute("layoutId") === name);
+      assert.ok(ex, name);
+      assert.equal(one(one(ex, "numDim"), "pt").textContent, round ? "85" : "15");
+    }
+    await open("reopen" + round + ".xlsx", data);
+    const ss = (await modelOf(save)).sheets[0],
+      next = ss.images;
+
+    assert.deepEqual(
+      next
+        .filter((i) => i.chart)
+        .map((i) => i.chart.type)
+        .sort(),
+      ["combo", "treemap", "waterfall"],
+    );
+    assert.equal(next.find((i) => i.chart?.type === "combo").chart.series[1].secondary, true);
+    const box = next.find((i) => i.name === "Plan");
+    assert.ok(box.groupId);
+    assert.deepEqual(box.shape.customDash, [2, 1, 4, 1]);
+    const shown = p.locator(".sheet-shape-text-block").filter({ hasText: "計画" }).first();
+    assert.equal(await shown.evaluate((n) => getComputedStyle(n).writingMode), "vertical-rl");
+    for (const chart of next.filter((i) => i.chart)) {
+      const svg = await p
+        .locator('.sheet-image[data-image-id="' + chart.id + '"] img')
+        .first()
+        .evaluate(async (n) => {
+          await n.decode();
+          return (await fetch(n.src)).text();
+        });
+      assert.match(svg, /東京/);
+      assert.doesNotMatch(svg, /NaN|undefined/);
+    }
+    if (!round) {
+      await edit("B2", "85");
+      data = await save();
+    }
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+test("two-cell pictures preserve both endpoints, crop, rotation and opacity after edits", async (t) => {
+  const { open, save, errors, prompts, p } = await session(t);
+  const { book, sheet } = sample();
+  sheet.addImage(book.addImage({ buffer: png, extension: "png" }), {
+    tl: { col: 1, row: 4 },
+    br: { col: 4, row: 9 },
+    editAs: "twoCell",
+  });
+  await open("image.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save),
+    s = model.sheets[0],
+    pic = s.images[0];
+  assert.ok(pic.br && !pic.ext);
+  const width = async () =>
+    p
+      .locator(".sheet-image")
+      .first()
+      .evaluate((n) => n.offsetWidth);
+  const w = await width();
+  s.columns[2] = { ...s.columns[2], width: 210 };
+  Object.assign(pic, { rotation: 30, opacity: 0.65, crop: { left: 0.1, right: 0.2, top: 0, bottom: 0.05 } });
+  await open("pic.html", standalone(model));
+  assert.ok((await width()) > w + 50);
+  const bytes = await save(),
+    out = await emit("picture", bytes),
+    drawing = await part(out, drawingPath);
+  assert.equal(one(drawing, "twoCellAnchor").getAttribute("editAs"), "twoCell");
+  assert.equal(one(drawing, "srcRect").getAttribute("r"), "20000");
+  assert.equal(one(drawing, "alphaModFix").getAttribute("amt"), "65000");
+  assert.equal(one(drawing, "xfrm").getAttribute("rot"), "1800000");
+  await open("edited-pic.xlsx", bytes);
+  const second = (await modelOf(save)).sheets[0].images[0];
+  assert.equal(second.opacity, 0.65);
+  assert.equal(second.crop.left, 0.1);
+  assert.equal(second.rotation, 30);
+  assert.equal(second.br.nativeCol, 4);
+  assert.ok((await width()) > w + 50);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+
+test("manual breaks coexist with automatic pagination and styled print headers across PDF pages", async (t) => {
+  const { open, save, errors, prompts, p } = await session(t);
+  const { book, sheet } = sample();
+  sheet.getColumn(1).width = 12;
+  sheet.getCell("A2").value = "商品企画（東京・上海）2026年度";
+  sheet.getCell("A2").font = { name: "Microsoft YaHei", size: 13 };
+  sheet.getCell("A2").alignment = { shrinkToFit: true };
+  for (let i = 5; i <= 125; i++) {
+    sheet.getCell("A" + i).value = "row " + i;
+    sheet.getRow(i).height = 18;
+  }
+  sheet.getRow(82).addPageBreak();
+  Object.assign(sheet.pageSetup, {
+    paperSize: 9,
+    orientation: "portrait",
+    scale: 90,
+    fitToPage: false,
+    printArea: "A1:C125",
+  });
+  sheet.headerFooter.oddHeader = "&C&B&14&K0055AB請求一覧";
+  sheet.headerFooter.oddFooter = "&R&P / &N";
+  await open("pages.xlsx", await book.xlsx.writeBuffer());
+  const out = await emit("layout", await save());
+  assert.ok(one(await part(out, sheetPath), "rowBreaks"));
+  assert.ok(
+    all(await part(out, "xl/styles.xml"), "alignment").some((n) => n.getAttribute("shrinkToFit") === "1"),
+  );
+  await p.keyboard.press("Control+p");
+  await p.waitForSelector(".print-dialog-preview-paper");
+  const title = p.locator('[data-print-margin="Header"] span span').filter({ hasText: "請求一覧" }).first();
+  assert.equal(await title.evaluate((el) => getComputedStyle(el).color), "rgb(0, 85, 171)");
+  assert.equal(await title.evaluate((el) => getComputedStyle(el).fontWeight), "700");
+  const shrunk = p.locator(".workbook-print-cell-text").filter({ hasText: "商品企画" }).first();
+  assert.ok(
+    await shrunk.evaluate(
+      (n) =>
+        Number.parseFloat(n.style.fontSize) < 1 &&
+        n.getBoundingClientRect().width <= n.closest("td").getBoundingClientRect().width + 1,
+    ),
+  );
+  const previewScale = await p
+    .locator(".print-dialog-preview-paper [data-print-sheet]")
+    .evaluate((n) => n.style.getPropertyValue("--print-effective-scale"));
+  await p.evaluate(() => {
+    window.print = () => {
+      window.printStarted = true;
+    };
+  });
+  await p.click('[data-data-dialog-action="print-now"]');
+  await p.waitForFunction(() => window.printStarted);
+  const pages = await p.locator("#workbookPrintSurface .workbook-print-page").evaluateAll((els) =>
+    els.map((el) => ({
+      top: Number(el.querySelector("[data-print-range-top]").dataset.printRangeTop),
+      bottom: Number(el.querySelector("[data-print-range-bottom]").dataset.printRangeBottom),
+      scale: el.querySelector("[data-print-sheet]").style.getPropertyValue("--print-effective-scale"),
+      footer: el.querySelector('[data-print-margin="Footer"]').textContent.trim(),
+    })),
+  );
+  assert.ok(pages.length >= 3, JSON.stringify(pages));
+  assert.ok(pages.some((n) => n.bottom === 82));
+  assert.equal(pages.at(-1).bottom, 125);
+  pages.forEach((n, i) => {
+    assert.equal(n.top, i ? pages[i - 1].bottom + 1 : 1);
+    assert.equal(n.scale, previewScale);
+    assert.equal(n.footer, i + 1 + " / " + pages.length);
+  });
+  const pdf = await p.pdf({ printBackground: true, preferCSSPageSize: true });
+  assert.equal((pdf.toString("latin1").match(/\/Type\s*\/Page\b/g) || []).length, pages.length);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+test("extended formatting overrides its fallback, evaluates relative expressions, and survives Excel reopen", async (t) => {
+  const { open, save, p, errors, prompts } = await session(t);
+  const { book, sheet } = sample();
+  sheet.addConditionalFormatting({
+    ref: "A2:A4",
+    rules: [
+      {
+        priority: 1,
+        type: "expression",
+        formulae: ['AND($B2<0,COUNTIF($B$2:$B$4,">0")=2)'],
+        style: {
+          fill: {
+            type: "pattern",
+            pattern: "solid",
+            bgColor: { argb: "FF11CC66" },
+            fgColor: { argb: "FF11CC66" },
+          },
+        },
+      },
+    ],
+  });
+  const z = await JSZip.loadAsync(await book.xlsx.writeBuffer());
+  const id = "{A0000000-0000-0000-0000-000000000001}";
+  const x14 = 'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"';
+  const legacy =
+    '<conditionalFormatting sqref="B2:B4"><cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF0000CC"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" ' +
+    x14 +
+    "><x14:id>" +
+    id +
+    "</x14:id></ext></extLst></cfRule></conditionalFormatting>";
+  const extra =
+    '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" ' +
+    x14 +
+    '><x14:conditionalFormattings xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">' +
+    '<x14:conditionalFormatting><x14:cfRule type="dataBar" id="' +
+    id +
+    '"><x14:dataBar minLength="0" maxLength="100" gradient="0" border="1" axisPosition="middle"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:fillColor rgb="FF0055CC"/><x14:borderColor rgb="FF111111"/><x14:negativeFillColor rgb="FFDD2244"/><x14:axisColor rgb="FF222222"/></x14:dataBar></x14:cfRule><xm:sqref>B2:B4</xm:sqref></x14:conditionalFormatting>' +
+    '<x14:conditionalFormatting><x14:cfRule type="iconSet" priority="3" id="' +
+    id.replace("1}", "2}") +
+    '"><x14:iconSet iconSet="3Arrows" custom="1" showValue="0"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>0.5</xm:f></x14:cfvo><x14:cfvo type="formula"><xm:f>MAX($C$2:$C$4)</xm:f></x14:cfvo><x14:cfIcon iconSet="3Flags" iconId="0"/><x14:cfIcon iconSet="3Arrows" iconId="1"/><x14:cfIcon iconSet="3Symbols" iconId="2"/></x14:iconSet></x14:cfRule><xm:sqref>C2:C4</xm:sqref></x14:conditionalFormatting>' +
+    "</x14:conditionalFormattings></ext></extLst>";
+  z.file(
+    sheetPath,
+    (await z.file(sheetPath).async("string"))
+      .replace("</conditionalFormatting>", "</conditionalFormatting>" + legacy)
+      .replace("</worksheet>", extra + "</worksheet>"),
+  );
+  let bytes = await z.generateAsync({ type: "nodebuffer" });
+  for (let i = 0; i < 2; i++) {
+    await open("format" + i + ".xlsx", bytes);
+    const s = (await modelOf(save)).sheets[0],
+      rules = s.excelConditions.flatMap((g) => g.rules);
+    assert.equal(rules.filter((r) => r.fallbackOnly).length, 1);
+    assert.equal(rules.find((r) => r.type === "iconSet").icons[2].set, "3Symbols");
+    const colors = await p.evaluate(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return ["A2", "A3", "B3", "B4"].map((addr) => {
+        const box = document
+            .querySelector('.sheet-cell[data-address="' + addr + '"]')
+            .getBoundingClientRect(),
+          set = new Set();
+        for (const canvas of document.querySelectorAll("#sheetHost canvas")) {
+          const r = canvas.getBoundingClientRect();
+          if (!r.width || !r.height) continue;
+          const pixels = canvas
+            .getContext("2d")
+            .getImageData(
+              ((box.left + 3 - r.left) * canvas.width) / r.width,
+              ((box.top + 5 - r.top) * canvas.height) / r.height,
+              ((box.width - 6) * canvas.width) / r.width,
+              2,
+            ).data;
+          for (let j = 0; j < pixels.length; j += 4)
+            if (pixels[j + 3]) set.add(Array.from(pixels.slice(j, j + 3)).join(","));
+        }
+        return [...set];
+      });
+    });
+    bytes = await save();
+    const out = await emit("format", bytes),
+      doc = await part(out, sheetPath);
+    assert.ok(!colors[0].includes("17,204,102"));
+    assert.ok(colors[1].includes("17,204,102"), colors[1].join("/"));
+    assert.ok(colors[2].includes("221,34,68"));
+    assert.equal(rules.find((r) => r.bar?.negative === "#DD2244").bar.fill, "#0055CC");
+    // Allow one level of raster rounding under antialiased text.
+    assert.ok(colors[3].some((rgb) => rgb.split(",").every((v, j) => Math.abs(+v - [0, 85, 204][j]) <= 1)));
+    assert.equal(all(doc, "cfIcon").length, 3);
+    assert.equal(all(doc, "dataBar").length, 2);
+    assert.equal(all(doc, "sqref").length, 2);
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+test("nested coordinate frames, flipped rotation and SmartArt relationship graphs stay editable", async (t) => {
+  const { open, save, errors, prompts, p } = await session(t);
+  const { book, sheet } = sample();
+  sheet.addImage(book.addImage({ buffer: png, extension: "png" }), {
+    tl: { col: 5, row: 0 },
+    ext: { width: 32, height: 32 },
+  });
+  const z = await JSZip.loadAsync(await book.xlsx.writeBuffer());
+  const main = "http://schemas.openxmlformats.org/drawingml/2006",
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    d = main + "/diagram";
+  const anchor = (row, content) =>
+    '<xdr:oneCellAnchor xmlns:xdr="' +
+    main +
+    '/spreadsheetDrawing" xmlns:a="' +
+    main +
+    '/main" xmlns:dgm="' +
+    d +
+    '" xmlns:r="' +
+    r +
+    '"><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>' +
+    row +
+    '</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1905000" cy="952500"/>' +
+    content +
+    "<xdr:clientData/></xdr:oneCellAnchor>";
+  const group = (i, attrs, offset, size, body) =>
+    '<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="' +
+    i +
+    '" name="G' +
+    i +
+    '"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm ' +
+    attrs +
+    '><a:off x="' +
+    offset +
+    '" y="0"/><a:ext cx="' +
+    size +
+    '" cy="' +
+    size / 2 +
+    '"/><a:chOff x="0" y="0"/><a:chExt cx="200" cy="100"/></a:xfrm></xdr:grpSpPr>' +
+    body +
+    "</xdr:grpSp>";
+  const nested = group(
+    2,
+    'rot="5400000"',
+    0,
+    1905000,
+    group(
+      3,
+      'flipH="1"',
+      30,
+      100,
+      '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Nested"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="20" y="10"/><a:ext cx="80" cy="40"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>',
+    ),
+  );
+  const smart =
+    '<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="5" name="Process"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></xdr:xfrm><a:graphic><a:graphicData uri="' +
+    d +
+    '"><dgm:relIds r:dm="rDm" r:lo="rLo" r:qs="rQs" r:cs="rCs"/></a:graphicData></a:graphic></xdr:graphicFrame>';
+  z.file(
+    drawingPath,
+    (await z.file(drawingPath).async("string")).replace(
+      /<\/(?:xdr:)?wsDr>/,
+      (m) => anchor(5, nested) + anchor(12, smart) + m,
+    ),
+  );
+  const relPath = "xl/drawings/_rels/drawing1.xml.rels",
+    typePath = "[Content_Types].xml";
+  let rel = await z.file(relPath).async("text"),
+    types = await z.file(typePath).async("text");
+  const nodes = ["受付", "審査"]
+    .map(
+      (x, i) =>
+        '<dgm:pt modelId="' +
+        (i + 1) +
+        '"><dgm:t><a:bodyPr/><a:p><a:r><a:t>' +
+        x +
+        "</a:t></a:r></a:p></dgm:t></dgm:pt>",
+    )
+    .join("");
+  const input = [
+    ["Dm", "data", "Data", "dataModel", "<dgm:ptLst>" + nodes + "</dgm:ptLst><dgm:cxnLst/>"],
+    [
+      "Lo",
+      "layout",
+      "Layout",
+      "layoutDef",
+      '<dgm:title val="Process"/><dgm:desc val="Flow"/><dgm:layoutNode name="root"/>',
+    ],
+    [
+      "Qs",
+      "quickStyle",
+      "QuickStyle",
+      "styleDef",
+      '<dgm:title val="Style"/><dgm:desc val="Style"/><dgm:styleLbl name="node0"><dgm:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></dgm:scene3d><dgm:sp3d/><dgm:txPr/></dgm:styleLbl>',
+    ],
+    ["Cs", "colors", "Colors", "colorsDef", '<dgm:title val="Color"/><dgm:desc val="Color"/>'],
+  ];
+  for (const [id, name, kind, tag, content] of input) {
+    rel = rel.replace(
+      "</Relationships>",
+      '<Relationship Id="r' +
+        id +
+        '" Type="' +
+        r +
+        "/diagram" +
+        kind +
+        '" Target="../diagrams/' +
+        name +
+        '1.xml"/></Relationships>',
+    );
+    types = types.replace(
+      "</Types>",
+      '<Override PartName="/xl/diagrams/' +
+        name +
+        '1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagram' +
+        (kind === "QuickStyle" ? "Style" : kind) +
+        '+xml"/></Types>',
+    );
+    z.file(
+      "xl/diagrams/" + name + "1.xml",
+      "<dgm:" + tag + ' xmlns:dgm="' + d + '" xmlns:a="' + main + '/main">' + content + "</dgm:" + tag + ">",
+    );
+  }
+  z.file(relPath, rel);
+  z.file(typePath, types);
+  await open("process.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  const model = await modelOf(save),
+    images = model.sheets[0].images;
+  const obj = images.find((i) => i.name === "Nested");
+  assert.equal(obj.groupPath.length, 2);
+  assert.equal(obj.ext.width, 40);
+  assert.equal(obj.ext.height, 20);
+  assert.equal(obj.tl.nativeColOff, 115 * 9525);
+  assert.equal(obj.tl.nativeRowOff, 40 * 9525);
+  assert.equal(obj.shape.rotation ?? obj.rotation, 90);
+  const diagram = images.find((i) => i.smartArt);
+  assert.equal(diagram.shape.text, "受付\n審査");
+  assert.ok(await p.locator(".sheet-shape-text-block").filter({ hasText: "審査" }).count());
+  const original = await emit("diagram", await save());
+  for (const [, name] of input) {
+    const path = "xl/diagrams/" + name + "1.xml";
+    assert.equal(await original.file(path).async("string"), await z.file(path).async("string"));
+  }
+  diagram.shape.text = "受付\n承認";
+  await open("diagram.html", standalone(model));
+  const updated = await save(),
+    newZip = await emit("diagram-edited", updated);
+  const drawing = await part(newZip, drawingPath);
+  assert.equal(all(drawing, "grpSp").length, 2);
+  assert.equal(all(drawing, "relIds").length, 1);
+  assert.equal(all(await part(newZip, "xl/diagrams/data1.xml"), "pt")[1].textContent, "承認");
+  await open("smart-art.xlsx", updated);
+  assert.equal((await modelOf(save)).sheets[0].images.find((i) => i.smartArt).shape.text, "受付\n承認");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+test("moving an obstacle reroutes an attached elbow, preserving both sites, then clears the detour", async (t) => {
+  const { open, save, p, errors, prompts } = await session(t);
+  const { book } = sample();
+  await open("routes.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save);
+  const start = shape("start", 1, 6),
+    end = shape("end", 9, 6),
+    block = shape("block", 5, 14),
+    line = shape("line", 2.4, 7);
+  Object.assign(line.shape, {
+    type: "elbowConnector",
+    text: "",
+    lineEndArrow: true,
+    points: { x1: 0, y1: 0.5, x2: 1, y2: 0.5 },
+    connections: { start: { imageId: "start", site: "right" }, end: { imageId: "end", site: "left" } },
+  });
+  line.ext = { width: 420, height: 20 };
+  model.sheets[0].images = [line, start, end, block];
+  await open("connected.html", standalone(model));
+  const node = (name) => p.locator(".sheet-image").filter({ hasText: name }).first();
+  async function moveTo(y) {
+    const b = await node("block").boundingBox();
+    const x = b.x + b.width / 2;
+    await p.mouse.move(x, b.y + 10);
+    await p.mouse.down();
+    await p.mouse.move(x, y + 10, { steps: 8 });
+    await p.mouse.up();
+  }
+  const a = await node("start").boundingBox(),
+    b = await node("block").boundingBox();
+  await moveTo(a.y);
+  const changed = (await modelOf(save)).sheets[0].images.find((i) => i.name === "line");
+  assert.ok(changed.shape.route?.length >= 4, JSON.stringify(changed.shape.points));
+  const bytes = await save(),
+    z = await emit("connector", bytes),
+    doc = await part(
+      z,
+      Object.keys(z.files).find((n) => /^xl\/drawings\/drawing\d+\.xml$/.test(n)),
+    );
+  assert.equal(one(doc, "stCxn").getAttribute("idx"), "3");
+  assert.equal(one(doc, "endCxn").getAttribute("idx"), "1");
+  assert.ok(all(doc, "lnTo").length >= 3);
+  await open("bent.xlsx", bytes);
+  const read = async () => (await modelOf(save)).sheets[0].images.find((i) => i.name === "line").shape;
+  const reopened = await read();
+  assert.equal(reopened.route.length, changed.shape.route.length);
+  assert.equal(reopened.connections.start.site, "connection-3");
+  await moveTo(b.y);
+  assert.ok(!(await read()).route?.length);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});

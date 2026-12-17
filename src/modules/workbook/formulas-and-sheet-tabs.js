@@ -277,10 +277,11 @@ function colorToCss(color, themeColors = DEFAULT_THEME_COLORS) {
 
 
 
+import {languageFallback} from "../rendering/office-text.js";
 function fontFamilyForExcel(name) {
   const cleaned = String(name || "").replaceAll('"', "").trim();
   if (!cleaned) return "";
-  const aliases = EXCEL_FONT_FALLBACKS[cleaned.toLowerCase()] || [cleaned];
+  const aliases = EXCEL_FONT_FALLBACKS[cleaned.toLowerCase()] || languageFallback(cleaned);
   return uniqueFontFamilies([...aliases, ...CJK_FONT_FALLBACKS]).map(quoteFont).join(", ");
 }
 

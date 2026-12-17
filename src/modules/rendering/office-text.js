@@ -1,0 +1,102 @@
+import { measuredLineRanges } from "./text-wrap.js";
+
+export function languageFallback(name) {
+  const n = name.normalize("NFKC").toLowerCase().replaceAll(" ", "");
+  if (/^(宋体|新宋体|simsun|nsimsun|仿宋|fangsong|楷体|kaiti|st宋体|stsong|华文宋体|songtisc)/.test(n))
+    return [name, "SimSun", "Songti SC", "Noto Serif CJK SC", "STSong"];
+  if (/^(微软雅黑|microsoftyahei|黑体|simhei|等线|dengxian|pingfangsc|思源黑体)/.test(n))
+    return [name, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC"];
+  if (/明朝|mincho/.test(n)) return [name, "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"];
+  return [name];
+}
+export function fitCell(context, text, css, cell, width, height, size, font) {
+  if (!cell?.excelTextAlignment?.shrinkToFit || css.whiteSpace === "pre-wrap" || !text || css.textRotation)
+    return 1;
+  context.save();
+  context.font = font;
+  const lines = String(text).split(/\r?\n/);
+  let extent = 0;
+  for (const line of lines) extent = Math.max(extent, context.measureText(line).width);
+  context.restore();
+  return Math.min(
+    1,
+    Math.max(
+      1 / size,
+      Math.min((width - 6) / Math.max(1, extent), (height - 2) / Math.max(1, size * 1.2 * lines.length)),
+    ),
+  );
+}
+export const verticalText = (style) =>
+  ["eaVert", "vert", "vert270", "mongolianVert", "wordArtVert", "wordArtVertRtl"].includes(style?.vertical);
+const spacing = (sp, size) => (sp?.pt != null ? (sp.pt * 96) / 72 : (sp?.em || 0) * size);
+export function textFit(shape, w, h) {
+  const layout = shape.textLayout;
+  if (!layout || !shape.text || !["grow", "shrink"].includes(layout.fit))
+    return { width: w, height: h, scale: 1 };
+  const vertical = verticalText(layout),
+    margin = shape.textMargin || {};
+  const mx = (margin.left || 0) + (margin.right || 0),
+    my = (margin.top || 0) + (margin.bottom || 0);
+  const ctx = document.createElement("canvas").getContext("2d");
+  const lines = String(shape.text).split(/\r?\n/);
+  const space = Math.max(1, vertical ? h - my : w - mx);
+  const limit = Math.max(1, vertical ? w - mx : h - my);
+  function measure(scale) {
+    const size = (((shape.textFontSize || 11) * 96) / 72) * scale;
+    ctx.font = (shape.textBold ? "bold " : "") + size + "px " + (shape.textFontFamily || "sans-serif");
+    let inline = 0,
+      block = 0;
+    lines.forEach((line, i) => {
+      const p = layout.paragraphs?.[i];
+      const width = (start, end) =>
+        vertical ? [...line.slice(start, end)].length * size : ctx.measureText(line.slice(start, end)).width;
+      const ranges = layout.wrap === false ? [[0, line.length]] : measuredLineRanges(line, space, width);
+      for (const [a, b] of ranges) inline = Math.max(inline, width(a, b));
+      block +=
+        ranges.length * (spacing(p?.line, size) || size * 1.22) +
+        spacing(p?.before, size) +
+        spacing(p?.after, size);
+    });
+    return { inline, block };
+  }
+  if (layout.fit === "grow") {
+    const { inline, block } = measure(1);
+    return {
+      width: Math.max(w, Math.ceil((vertical ? block : inline) + mx)),
+      height: Math.max(h, Math.ceil((vertical ? inline : block) + my)),
+      scale: 1,
+    };
+  }
+  let lo = 0.05,
+    hi = Math.min(1, layout.scale || 1);
+  for (let i = 0; i < 12; i++) {
+    const m = i === 0 ? hi : (lo + hi) / 2;
+    const { inline, block } = measure(m);
+    if (inline <= space + 0.01 && block <= limit + 0.01) {
+      lo = m;
+      if (i === 0) break;
+    } else hi = m;
+  }
+  return { width: w, height: h, scale: lo };
+}
+export function paragraphHtml(content, layout) {
+  if (!layout?.paragraphs?.length) return content;
+  return content
+    .split("<br>")
+    .map((s, i) => {
+      const p = layout.paragraphs[i] || {},
+        styles = [];
+      for (const [key, css] of [
+        ["before", "margin-block-start"],
+        ["after", "margin-block-end"],
+        ["line", "line-height"],
+      ]) {
+        const v = p[key];
+        if (v) styles.push(css + ":" + (v.pt != null ? Number(v.pt) + "pt" : Number(v.em) + "em"));
+      }
+      const align = { ctr: "center", l: "left", r: "right", just: "justify" }[p.align];
+      if (align) styles.push("text-align:" + align);
+      return '<div style="' + styles.join(";") + '">' + (s || "&#8203;") + "</div>";
+    })
+    .join("");
+}

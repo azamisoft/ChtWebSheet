@@ -5,7 +5,8 @@ import { graphemes } from "../../workbook-runtime-state.js";
 
 export function measuredLineRanges(text, maxWidth, measure) {
   if (!text) return [[0, 0]];
-  const tokens = /\p{Sc}[ \t]*[+−-]?\p{N}+(?:[.,]\p{N}+)*(?:[ \t]+[\p{Script=Latin}]{1,4}(?![\p{Script=Latin}]))?|[\p{Script=Latin}\p{N}_][\p{Script=Latin}\p{M}\p{N}'’]*|[ \t]+|\P{M}\p{M}*|\p{M}/gu;
+  // Keep CJK brackets and trailing punctuation with their adjacent character.
+  const tokens = /[（「『【《]+[^\r\n]\p{M}*[。、，！？：；」』】）》]*|[^\r\n]\p{M}*[。、，！？：；」』】）》]+|\p{Sc}[ \t]*[+−-]?\p{N}+(?:[.,]\p{N}+)*(?:[ \t]+[\p{Script=Latin}]{1,4}(?![\p{Script=Latin}]))?|[\p{Script=Latin}\p{N}_][\p{Script=Latin}\p{M}\p{N}'’]*|[ \t]+|\P{M}\p{M}*|\p{M}/gu;
   const lines = [];
   let start = 0;
   let end = 0;

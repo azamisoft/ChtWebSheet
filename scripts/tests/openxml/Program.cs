@@ -20,6 +20,7 @@ names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","bt
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
 names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
+names = [.. names, "design-connector", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -44,6 +45,12 @@ foreach (var path in paths)
         book.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timelineCache")) == 1 &&
         sheets.SelectMany(s=>s.Parts).Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/timeline")) == reports;
     var linked = fixture switch {
+      "design-connector" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"stCxn")==1 && Nodes(d,"endCxn")==1 && Nodes(d,"lnTo")>=3),
+      "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
+      "design-plots" or "design-edited" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"grpSp")==1 && d.ChartParts.Any(c=>Nodes(c,"valAx")==2) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==2),
+      "design-picture" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"pic")==1 && Nodes(d,"srcRect")==1 && d.ImageParts.Any()),
+      "design-layout" => sheets.Any(s => Nodes(s,"headerFooter")==1 && Nodes(s,"rowBreaks")==1),
+      "design-format" => sheets.Any(s => Nodes(s,"conditionalFormattings")==1 && Nodes(s,"negativeFillColor")==1),
       "compact" => SharesCache(1),
       "rank" or "running" or "changePct" => SharesCache(1) && Nodes(pivots[0],"pageField")==1,
       "dependent" => SharesCache(1) && book.PivotTableCacheDefinitionParts.Any(c=>Nodes(c,"calculatedItem")==2),

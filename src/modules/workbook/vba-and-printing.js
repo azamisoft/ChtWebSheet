@@ -1,4 +1,7 @@
+import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
+import { fitCell } from "../rendering/office-text.js";
 import { printMargins } from "./excel-print.js";
+import { printEffects } from "./excel-conditional-effects.js";
 import { conditionalPainter } from "./excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2782,7 +2785,7 @@ function renderPrintDialogPreview(dialog) {
       <div class="print-dialog-preview-paper" style="width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
         ${printMargins(page,margins)}
         <div class="print-dialog-preview-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
-          ${printSheetHtml(page.sheet, page.range, page.layout, index)}
+          ${printSheetHtml(page.sheet, page.range, page.layout, index,{scale:page.printScale})}
         </div>
       </div>
     </div>`;
@@ -2886,6 +2889,7 @@ function printPreviewPagesForTarget(target, sheetOrder = 0) {
         layout: target.layout,
         pageNumber,
         totalPages: totalRows * totalCols,
+        printScale:plan.page.scale,
         printRange: { ...target.range },
         range: normalizePrintRange(target.sheet, {
           top: rowSegment.start,
@@ -3137,7 +3141,7 @@ function printWorkbookPageHtml(page, index = 0) {
     <section class="workbook-print-page" data-print-page="${index + 1}" style="--print-paper-width:${roundCssNumber(paper.width)}px;--print-paper-height:${roundCssNumber(paper.height)}px;width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
       ${printMargins(page,margins)}
       <div class="workbook-print-page-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
-        ${printSheetHtml(page.sheet, page.range, page.layout, index, { materializeScale: true })}
+        ${printSheetHtml(page.sheet, page.range, page.layout, index, { materializeScale: true,scale:page.printScale })}
       </div>
     </section>`;
 }
@@ -3150,7 +3154,7 @@ function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
     const printCols = printColumnIndexes(sheet, range);
     const rawWidth = printCols.reduce((total, col) => total + printColumnWidth(sheet, col), layout.printHeadings ? rowHeaderWidthForSheet(sheet) : 0);
     const rawHeight = printRows.reduce((total, row) => total + printRowHeight(sheet, row), layout.printHeadings ? COLUMN_HEADER_HEIGHT : 0);
-    const scale = printSheetEffectiveScale(sheet, range, layout);
+    const scale = options.scale ?? printSheetEffectiveScale(sheet, range, layout);
     const renderScale = options.materializeScale ? scale : 1;
     const transformScale = options.materializeScale ? 1 : scale;
     const width = Math.max(1, rawWidth * renderScale);
@@ -3175,19 +3179,7 @@ function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
 
 
 function printSheetEffectiveScale(sheet, printRange, layout) {
-  const baseScale = Math.max(0.1, Math.min(4, Number(layout.scale || 100) / 100));
-  const pageSize = printRangeContentSize(sheet, printRange, layout);
-  const printable = printLayoutPrintablePixels(layout);
-  let scale = baseScale;
-  const previewPadding = 0.94;
-  const { fitToWidth, fitToHeight, active } = pageLayoutFitTargets(layout);
-  if (fitToWidth > 0 || (!active && pageSize.width * scale > printable.width * previewPadding)) {
-    scale = Math.min(scale, (printable.width * previewPadding) / Math.max(1, pageSize.width));
-  }
-  if (fitToHeight > 0 || (!active && pageSize.height * scale > printable.height * previewPadding)) {
-    scale = Math.min(scale, (printable.height * previewPadding) / Math.max(1, pageSize.height));
-  }
-  return Math.max(0.1, Math.min(4, scale));
+  return pageBreakPreviewPlan(sheet, layout, printRange).page.scale;
 }
 
 
@@ -3318,7 +3310,13 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const display = showMergedContent
     ? (state.showFormulas && cell.formula ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
     : "";
-  const overflowWidth = printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
+  let fontRatio=1;
+  if(cell.excelTextAlignment?.shrinkToFit&&display!==""){
+    const css=cellEffectiveCss(sheet,cell);
+    const cellWidth=printCols.filter(c=>c>=col&&c<(merge?merge.right+1:col+1)).reduce((n,c)=>n+printColumnWidth(sheet,c),0);
+    fontRatio=fitCell(document.createElement("canvas").getContext("2d"),display,css,cell,cellWidth,cellHeight/scaleValue,canvasFontSize(css.fontSize),canvasFont(css));
+  }
+  const overflowWidth = cell.excelTextAlignment?.shrinkToFit?null:printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
   const suppressGridSides = merge ? printMergeSliceSuppressedSides(merge) : null;
   const attrs = [
     overflowWidth ? `class="workbook-print-cell-overflow"` : "",
@@ -3326,7 +3324,10 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
     colSpan > 1 ? `colspan="${colSpan}"` : "",
     `style="${escapeAttr(printCellStyle(sheet, cell, cellHeight, layout, scaleValue, suppressGridSides))}"`,
   ].filter(Boolean).join(" ");
-  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth))}"><span class="workbook-print-cell-text">${printCellContentHtml(display)}</span></div></td>`;
+  const layer = printEffects(cell,escapeAttr);
+  const textStyle = (layer ? "position:relative;" : "") + (fontRatio<1 ? `font-size:${fontRatio}em;white-space:nowrap` : "");
+  const extras = layer ? ";position:relative;" + (cell.quickAnalysisIcon ? "padding-left:16px;box-sizing:border-box" : "") : "";
+  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth)+extras)}">${layer}<span class="workbook-print-cell-text"${textStyle?` style="${textStyle}"`:""}>${printCellContentHtml(cell.hideConditionalValue?"":display)}</span></div></td>`;
 }
 
 

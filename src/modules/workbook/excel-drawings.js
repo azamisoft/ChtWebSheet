@@ -1,4 +1,8 @@
-import {connectChart} from "./excel-pivot-charts.js";
+import { paint, surface, effects, dashXml, paragraph, textOptions } from "./excel-drawing-style.js";
+import { extendedXml } from "../drawing/advanced-charts.js";
+import { drawingAssets, writeAssets, diagramText } from "./excel-drawing-assets.js";
+import { snapshot, patchAnchor, patchPicture } from "./excel-drawing-edits.js";
+import { connectChart } from "./excel-pivot-charts.js";
 import {
   add,
   child,
@@ -15,7 +19,7 @@ import {
   signature,
   xml,
 } from "./excel-xml.js";
-import { nativeChart, refreshChartPart } from "./excel-charts.js";
+import { nativeChart, refreshChartPart, chartBindings } from "./excel-charts.js";
 import { nativeAnchorFromSheetPixel } from "../editing/pointers-and-formula-evaluation.js";
 import { inkStrokeBoundingBox } from "../ui/printing-and-home-tools.js";
 import { isLineShapeType, normalizeShapeCustomPath } from "../drawing/shape-rendering.js";
@@ -51,6 +55,9 @@ function drawingKey(image) {
     editAs,
     groupId,
     rotation,
+    flipH: image.flipH,
+    flipV: image.flipV,
+    opacity: image.opacity,
     hidden: !!hidden,
     chart: info,
     crop: image.crop,
@@ -79,45 +86,82 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
     return;
   }
   const parts = await relationships(zip, file);
-  const anchors = children(xml(source)).filter((a) => /^(twoCell|oneCell|absolute)Anchor$/.test(a.localName));
+  const anchors = children(xml(source)).filter((a) =>
+    /^(?:(twoCell|oneCell|absolute)Anchor|AlternateContent)$/.test(a.localName),
+  );
   const saved = [];
   for (const [index, anchor] of anchors.entries()) {
     const items = sheet.images.filter((i) => i.excelAnchor === index);
     if (isPivotAnchor(anchor) && !relationshipAttributes(anchor).length) {
       (sheet.excelSlicerAnchors ||= []).push(serialize(anchor));
       // A slicer's fallback drawing must not also be exported as a textbox.
-      sheet.images = sheet.images.filter(i=>i.excelAnchor!==index);
-      continue;
-    }
-    if (!items.length) {
-      warnings.push("drawing");
+      sheet.images = sheet.images.filter((i) => i.excelAnchor !== index);
       continue;
     }
     if (child(anchor, "pic") && items.length === 1) {
       const [picture] = items;
       const attrs = relationshipAttributes(anchor);
       if (attrs.length === 1 && attrs[0].localName === "embed") {
-        picture.excelPicture = { key: drawingKey(picture), anchor: serialize(anchor) };
-      } else if (attrs.length > 1) warnings.push("drawing");
-      continue;
+        picture.excelPicture = {
+          key: drawingKey(picture),
+          anchor: serialize(anchor),
+          base: snapshot(picture, sheet),
+        };
+        continue;
+      }
     }
-    let chartXml = null;
+    let chartXml = null,
+      assets = null;
     const attrs = relationshipAttributes(anchor);
     if (attrs.length === 1 && attrs[0].ownerElement.localName === "chart") {
       const rel = children(parts).find((el) => el.getAttribute("Id") === attrs[0].value);
       const target = rel && relativePart(file, rel.getAttribute("Target"));
-      if (target && /^xl\/charts\/[^/]+\.xml$/.test(target)) chartXml = await zip.file(target)?.async("text");
+      if (
+        !rel?.getAttribute("Type")?.endsWith("/chartEx") &&
+        target &&
+        /^xl\/charts\/[^/]+\.xml$/.test(target)
+      )
+        chartXml = await zip.file(target)?.async("text");
       if (chartXml && relationshipAttributes(xml(chartXml)).length) chartXml = null;
-      if (chartXml && zip.file(relsPath(target))) warnings.push("chartExtras");
+      if (chartXml && zip.file(relsPath(target))) chartXml = null;
     }
     if (attrs.length && !chartXml) {
-      warnings.push("drawing");
-      continue;
+      try {
+        assets = await drawingAssets(zip, file, parts, attrs);
+        const smart = diagramText(assets);
+        const item = items.find((i) => i.shape?.graphicFrameKind === "SmartArt");
+        if (item && smart) {
+          item.shape.text = smart;
+          item.smartArt = { text: smart };
+        }
+      } catch {
+        warnings.push("drawing");
+        continue;
+      }
     }
+    const group = child(anchor, "grpSp");
+    const from = child(anchor, "from");
+    const left = Number(child(from, "colOff")?.textContent || child(anchor, "pos")?.getAttribute("x") || 0);
+    const top = Number(child(from, "rowOff")?.textContent || child(anchor, "pos")?.getAttribute("y") || 0);
     saved.push({
+      assets,
       anchor: serialize(anchor),
       chartXml,
-      members: items.map((image) => ({ id: image.id, key: drawingKey(image), nv: image.excelObjectId })),
+      members: items.map((image) => ({
+        id: image.id,
+        key: drawingKey(image),
+        nv: image.excelObjectId,
+        base: snapshot(image, sheet),
+        bindings: chartBindings(image.chart),
+        ...(group
+          ? {
+              relative: {
+                x: (image.tl.nativeColOff - left) / 9525 + image.ext.width / 2,
+                y: (image.tl.nativeRowOff - top) / 9525 + image.ext.height / 2,
+              },
+            }
+          : {}),
+      })),
     });
   }
   if (saved.length) sheet.excelAnchors = saved;
@@ -142,13 +186,6 @@ function marker(sheet, pos, name) {
   return `<xdr:${name}>${axis("col")}${axis("row")}</xdr:${name}>`;
 }
 
-function paint(color, opacity = 1) {
-  if (!color || /^(none|transparent)$/.test(color)) return "<a:noFill/>";
-  const rgb = color.match(/^#([a-f0-9]{6})$/i)?.[1] || "000000";
-  const alpha = opacity >= 0 && opacity < 1 ? '<a:alpha val="' + Math.round(opacity * 100000) + '"/>' : "";
-  return '<a:solidFill><a:srgbClr val="' + rgb + '">' + alpha + "</a:srgbClr></a:solidFill>";
-}
-
 function textBody(shape) {
   const text = shapeTextPlainValue(shape);
   if (!text && shape.type !== "textBox") return "";
@@ -158,13 +195,13 @@ function textBody(shape) {
   const family = esc((shape.textFontFamily || "").split(",")[0].replace(/['"]/g, "").trim());
   const paragraphs = String(text)
     .split(/\r?\n/)
-    .map((line) => {
+    .map((line, i) => {
       const size = Math.round((Number(shape.textFontSize) || 11) * 100);
       const font = family ? `<a:latin typeface="${family}"/><a:ea typeface="${family}"/>` : "";
-      return `<a:p><a:pPr algn="${align}"/><a:r><a:rPr sz="${size}" b="${+!!shape.textBold}" i="${+!!shape.textItalic}" u="${shape.textUnderline ? "sng" : "none"}">${paint(shape.textColor || "#000000")}${font}</a:rPr><a:t>${esc(line)}</a:t></a:r></a:p>`;
+      return `<a:p>${paragraph(shape.textLayout?.paragraphs?.[i], align)}<a:r><a:rPr sz="${size}" b="${+!!shape.textBold}" i="${+!!shape.textItalic}" u="${shape.textUnderline ? "sng" : "none"}">${paint(shape.textColor || "#000000")}${font}</a:rPr><a:t>${esc(line)}</a:t></a:r></a:p>`;
     })
     .join("");
-  return `<xdr:txBody><a:bodyPr anchor="${anchor}" lIns="${emu(margin.left)}" tIns="${emu(margin.top)}" rIns="${emu(margin.right)}" bIns="${emu(margin.bottom)}"/><a:lstStyle/>${paragraphs}</xdr:txBody>`;
+  return `<xdr:txBody><a:bodyPr anchor="${anchor}" lIns="${emu(margin.left)}" tIns="${emu(margin.top)}" rIns="${emu(margin.right)}" bIns="${emu(margin.bottom)}"${textOptions(shape.textLayout)}<a:lstStyle/>${paragraphs}</xdr:txBody>`;
 }
 
 function connection(side, info, ids) {
@@ -207,7 +244,11 @@ function preset(shape) {
 // A freeform is editable in Excel. Keep the original control points when
 // converting pen strokes instead of rasterizing or sampling the SVG preview.
 function freeformXml(shape) {
-  const path = shape[inkSource] ? shape.customPath : normalizeShapeCustomPath(shape.customPath);
+  const path = shape.route?.length
+    ? { commands: shape.route.map((p, i) => ({ cmd: i ? "L" : "M", points: [p] })) }
+    : shape[inkSource]
+      ? shape.customPath
+      : normalizeShapeCustomPath(shape.customPath);
   if (!path) return "";
   const tags = { M: "moveTo", L: "lnTo", C: "cubicBezTo", Q: "quadBezTo" };
   const units = (n) => Math.round(n * 100000);
@@ -261,15 +302,11 @@ function shapeXml(image, props, ids, transform) {
   const s = image.shape;
   const line = isLineShapeType(s.type);
   const sites = connection("st", s.connections?.start, ids) + connection("end", s.connections?.end, ids);
-  const dash =
-    { dash: "dash", dot: "dot", dashDot: "dashDot", longDash: "lgDash", dashed: "dash", dotted: "dot" }[
-      s.lineDash
-    ] || "solid";
   const arrows =
     arrow("head", s.lineStartArrow, s.lineStartArrowType) + arrow("tail", s.lineEndArrow, s.lineEndArrowType);
-  const edge = `<a:ln w="${Math.max(0, emu(s.outlineWidth))}">${paint(s.outlineWidth === 0 ? "none" : s.outlineColor, s.opacity)}<a:prstDash val="${dash}"/>${arrows}</a:ln>`;
+  const edge = `<a:ln w="${Math.max(0, emu(s.outlineWidth))}">${paint(s.outlineWidth === 0 ? "none" : s.outlineColor, s.opacity)}${dashXml(s)}${arrows}</a:ln>`;
   const geometry = freeformXml(s) || `<a:prstGeom prst="${preset(s)}"><a:avLst/></a:prstGeom>`;
-  const body = `<xdr:spPr>${transform}${geometry}${line ? "" : paint(s.fillColor)}${edge}</xdr:spPr>`;
+  const body = `<xdr:spPr>${transform}${geometry}${line ? "" : surface(s)}${edge}${effects(s)}</xdr:spPr>`;
   if (line)
     return `<xdr:cxnSp><xdr:nvCxnSpPr>${props}<xdr:cNvCxnSpPr>${sites}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>${body}</xdr:cxnSp>`;
   return `<xdr:sp><xdr:nvSpPr>${props}<xdr:cNvSpPr${s.type === "textBox" ? ' txBox="1"' : ""}/></xdr:nvSpPr>${body}${textBody(s)}</xdr:sp>`;
@@ -278,7 +315,7 @@ function shapeXml(image, props, ids, transform) {
 function newAnchor(sheet, image, ids, rid) {
   const props = `<xdr:cNvPr id="${ids.get(image.id)}" name="${esc(image.name || image.id)}" hidden="${+!!image.hidden}"/>`;
   const s = image.shape || {},
-    p = s.points;
+    p = s.route ? null : s.points;
   const box = imageBoxToPixels(sheet, image) || {
     left: 0,
     top: 0,
@@ -291,8 +328,11 @@ function newAnchor(sheet, image, ids, rid) {
   const flipH = p ? p.x1 > p.x2 : !!s.flipH,
     flipV = p ? p.y1 > p.y2 : !!s.flipV;
   const transform = `<a:xfrm flipH="${+flipH}" flipV="${+flipV}" rot="${Math.round(60000 * (Number(image.rotation ?? s.rotation) || 0))}"><a:off x="${x}" y="${y}"/><a:ext ${ext}/></a:xfrm>`;
+  const chartElement = ["waterfall", "treemap"].includes(image.chart?.type)
+    ? `<a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="${rid}"/></a:graphicData>`
+    : `<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="${rid}"/></a:graphicData>`;
   const body = rid
-    ? `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>${props}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="${x}" y="${y}"/><a:ext ${ext}/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="${rid}"/></a:graphicData></a:graphic></xdr:graphicFrame>`
+    ? `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>${props}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="${x}" y="${y}"/><a:ext ${ext}/></xdr:xfrm><a:graphic>${chartElement}</a:graphic></xdr:graphicFrame>`
     : shapeXml(image, props, ids, transform);
   const start = marker(sheet, image.tl || {}, "from");
   const tag = image.br && !image.ext ? "twoCellAnchor" : "oneCellAnchor";
@@ -332,47 +372,102 @@ export async function drawingTarget(zip, sheetPath, root, types, index) {
   };
 }
 
-export async function writeDrawings(zip, sheet, sheetPath, root, types, index, warn, hasPivots = false,plans=[]) {
+export async function writeDrawings(
+  zip,
+  sheet,
+  sheetPath,
+  root,
+  types,
+  index,
+  warn,
+  hasPivots = false,
+  plans = [],
+) {
   const slicers = hasPivots ? sheet.excelSlicerAnchors || [] : [];
   const objects = [...(sheet.images || [])];
   for (const [i, stroke] of (sheet.inkStrokes || []).entries()) {
     if (stroke.points?.length > 1) objects.push(inkDrawing(sheet, stroke, i));
   }
   const images = objects.filter(nativeObject);
-  if (!slicers.length && !images.length && (!child(root, "drawing") || !objects.some((i) => i.excelPicture))) return;
+  if (!sheet.excelAnchors?.length && !slicers.length && !images.length && !child(root, "drawing")) return;
   const { path, doc } = await drawingTarget(zip, sheetPath, root, types, index);
   const rels = await relationships(zip, path);
   const originals = new Map();
   const previousIds = new Map();
-  const byId = new Map(images.map((image) => [image.id, image]));
+  const byId = new Map(objects.map((image) => [image.id, image]));
   const ids = new Map();
   let id = Math.max(0, ...descendants(doc, "cNvPr").map((el) => Number(el.getAttribute("id")) || 0));
   for (const source of slicers) {
     const anchor = xml(source);
-    if ([...descendants(anchor,"slicer"),...descendants(anchor,"timeslicer")].some(n=>hasPivots.has?.(n.getAttribute("name")))) continue;
+    if (
+      [...descendants(anchor, "slicer"), ...descendants(anchor, "timeslicer")].some((n) =>
+        hasPivots.has?.(n.getAttribute("name")),
+      )
+    )
+      continue;
     if (!isPivotAnchor(anchor) || relationshipAttributes(anchor).length) {
-      warn("pivot",sheet.name);
+      warn("pivot", sheet.name);
       continue;
     }
-    for (const nv of descendants(anchor,"cNvPr")) nv.setAttribute("id",String(++id));
+    for (const nv of descendants(anchor, "cNvPr")) nv.setAttribute("id", String(++id));
     doc.appendChild(anchor);
   }
-  for (const image of images) ids.set(image.id, ++id);
+  for (const image of objects) ids.set(image.id, ++id);
   for (const saved of sheet.excelAnchors || []) {
     for (const item of saved.members)
       if (item.nv && ids.has(item.id)) previousIds.set(String(item.nv), ids.get(item.id));
-    if (saved.members.every((item) => byId.has(item.id) && item.key === drawingKey(byId.get(item.id)))) {
+    if (
+      saved.members.every((item) => {
+        const image = byId.get(item.id);
+        if (!image) return false;
+        if (item.key === drawingKey(image)) return true;
+        return (
+          item.base &&
+          (item.base.groupId || "") === (image.groupId || "") &&
+          (!image.chart || image.chart.combo || image.chart.extended || saved.assets) &&
+          (!image.shape ||
+            !isLineShapeType(image.shape.type) ||
+            !item.base.style ||
+            item.base.style.connections === signature([image.shape.connections]))
+        );
+      })
+    ) {
       for (const item of saved.members) originals.set(item.id, saved);
     }
   }
+  for (const saved of sheet.excelAnchors || []) {
+    if (saved.members.length) continue;
+    const anchor = xml(saved.anchor);
+    if (saved.assets)
+      await writeAssets(zip, types, path, rels, relationshipAttributes(anchor), saved.assets, null, (src) =>
+        refreshChartPart(src, index),
+      );
+    for (const nv of descendants(anchor, "cNvPr")) nv.setAttribute("id", String(++id));
+    doc.appendChild(anchor);
+  }
+  const groups = new Map();
+  function append(image, anchor) {
+    doc.appendChild(anchor);
+    if (!image.groupId) return;
+    if (!groups.has(image.groupId)) groups.set(image.groupId, []);
+    groups.get(image.groupId).push({ image, anchor, box: imageBoxToPixels(sheet, image) });
+  }
+  const refreshFor = (saved) => (src, path) => {
+    const member = saved.members.find((m) => byId.get(m.id)?.chart?.sourcePath === path);
+    return refreshChartPart(src, index, member?.bindings, byId.get(member?.id)?.chart);
+  };
   const appended = new Set();
   const pictureNodes = children(doc).filter((n) => child(n, "pic"));
   let pic = 0;
   for (const image of objects) {
-    if (!nativeObject(image)) {
-      if (!image.src || image.hidden || !pictureNodes[pic]) continue;
+    const saved = originals.get(image.id);
+    if (saved && !nativeObject(image) && image.src && pictureNodes[pic]) pictureNodes[pic++].remove();
+    if (!saved && !nativeObject(image)) {
+      if (!image.src || !pictureNodes[pic]) continue;
       const picNode = pictureNodes[pic++];
-      if (image.excelPicture?.key === drawingKey(image)) {
+      const nv = descendants(picNode, "cNvPr")[0];
+      if (nv) nv.setAttribute("id", String(ids.get(image.id)));
+      if (image.excelPicture?.anchor) {
         // Reuse the original crop, effects and anchor. Bind to the actual media
         // part ExcelJS wrote, never to an old or dangling relationship.
         const original = xml(image.excelPicture.anchor);
@@ -384,38 +479,77 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
             "id",
             descendants(picNode, "cNvPr")[0].getAttribute("id"),
           );
+          if (image.excelPicture.key !== drawingKey(image))
+            patchPicture(original, image, sheet, image.excelPicture.base);
           picNode.remove();
-          doc.appendChild(original);
+          append(image, original);
           continue;
         }
       }
-      doc.appendChild(picNode);
+      patchPicture(picNode, image, sheet);
+      append(image, picNode);
       continue;
     }
-    const saved = originals.get(image.id);
     if (saved && appended.has(saved)) continue;
     const anchor = saved ? xml(saved.anchor) : null;
     let rid = "";
-    if (saved?.chartXml || image.chart?.series?.length) {
+    if (!saved?.assets && (saved?.chartXml || image.chart?.series?.length)) {
       const chartName = "chart" + (index + 1) + "_" + ids.get(image.id) + ".xml";
-      if (!saved && !["bar", "column", "line", "pie", "scatter"].includes(image.chart.type))
+      const extended = ["waterfall", "treemap"].includes(image.chart?.type);
+      if (
+        !saved &&
+        !extended &&
+        !["bar", "column", "line", "pie", "scatter", "combo"].includes(image.chart.type)
+      )
         warn("chartExtras", image.name);
-      const rebuilt = image.chart?.pivotId && sheet.tables?.some(t=>t.id===image.chart.pivotId&&t.pivotLayout)
-      const source = connectChart(saved?.chartXml && !rebuilt ? refreshChartPart(saved.chartXml, index) : nativeChart(image.chart),sheet,image.chart,plans);
+      const rebuilt =
+        image.chart?.pivotId && sheet.tables?.some((t) => t.id === image.chart.pivotId && t.pivotLayout);
+      const source = extended
+        ? extendedXml(image.chart)
+        : connectChart(
+            saved?.chartXml && !rebuilt
+              ? refreshChartPart(saved.chartXml, index, saved.members[0]?.bindings, image.chart)
+              : nativeChart(image.chart),
+            sheet,
+            image.chart,
+            plans,
+          );
       zip.file("xl/charts/" + chartName, source);
       contentType(
         types,
         "xl/charts/" + chartName,
-        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+        extended
+          ? "application/vnd.ms-office.chartex+xml"
+          : "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
       );
       rid = relation(rels, "chart", "../charts/" + chartName);
+      if (extended)
+        children(rels)
+          .find((n) => n.getAttribute("Id") === rid)
+          .setAttribute("Type", "http://schemas.microsoft.com/office/2014/relationships/chartEx");
     }
     if (anchor) {
       appended.add(saved);
-      for (const attr of relationshipAttributes(anchor)) {
-        if (!rid || attr.ownerElement.localName !== "chart") throw new Error("Invalid drawing reference");
-        attr.value = rid;
-      }
+      if (saved.members.some((m) => m.key !== drawingKey(byId.get(m.id))))
+        patchAnchor(anchor, saved, byId, sheet, (i) => newAnchor(sheet, i, ids, ""));
+      if (saved.assets) {
+        const smart = saved.members.map((m) => byId.get(m.id)).find((i) => i.smartArt);
+        const edited = smart && smart.shape.text !== smart.smartArt.text ? smart.shape.text : null;
+        await writeAssets(
+          zip,
+          types,
+          path,
+          rels,
+          relationshipAttributes(anchor),
+          saved.assets,
+          edited,
+          refreshFor(saved),
+        );
+      } else
+        for (const attr of relationshipAttributes(anchor)) {
+          if (!rid || attr.ownerElement.localName !== "chart") throw new Error("Invalid drawing reference");
+          attr.value = rid;
+        }
       for (const nv of descendants(anchor, "cNvPr"))
         nv.setAttribute("id", previousIds.get(nv.getAttribute("id")) || ++id);
       for (const site of [...descendants(anchor, "stCxn"), ...descendants(anchor, "endCxn")]) {
@@ -425,15 +559,49 @@ export async function writeDrawings(zip, sheet, sheetPath, root, types, index, w
       }
       doc.appendChild(anchor);
     } else {
-      if (
-        image.groupId ||
-        (image.shape?.customPath && !freeformXml(image.shape)) ||
-        (image.shape?.graphicFrameKind && !rid)
-      )
+      if ((image.shape?.customPath && !freeformXml(image.shape)) || (image.shape?.graphicFrameKind && !rid))
         warn("drawing", image.name);
-      doc.appendChild(newAnchor(sheet, image, ids, rid));
+      append(image, newAnchor(sheet, image, ids, rid));
     }
   }
+  for (const members of groups.values()) {
+    if (members.length < 2 || members.some((m) => !m.box)) continue;
+    const x = Math.min(...members.map((m) => m.box.left)),
+      y = Math.min(...members.map((m) => m.box.top));
+    const cx = emu(Math.max(...members.map((m) => m.box.left + m.box.width)) - x),
+      cy = emu(Math.max(...members.map((m) => m.box.top + m.box.height)) - y);
+    const off = `x="${emu(x - coordinateToPixels(sheet, "col", 0))}" y="${emu(y - coordinateToPixels(sheet, "row", 0))}"`;
+    const ext = `cx="${cx}" cy="${cy}"`;
+    const pos = (axis) => nativeAnchorFromSheetPixel(sheet, axis, axis === "col" ? x : y);
+    const col = pos("col"),
+      row = pos("row");
+    const from = marker(
+      sheet,
+      {
+        nativeCol: col.index,
+        nativeRow: row.index,
+        nativeColOff: col.offsetEmu,
+        nativeRowOff: row.offsetEmu,
+      },
+      "from",
+    );
+    const name = esc(members[0].image.groupName || "Group");
+    const anchor = xml(
+      `<xdr:oneCellAnchor xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${from}<xdr:ext ${ext}/><xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="${++id}" name="${name}"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off ${off}/><a:ext ${ext}/><a:chOff ${off}/><a:chExt ${ext}/></a:xfrm></xdr:grpSpPr></xdr:grpSp><xdr:clientData/></xdr:oneCellAnchor>`,
+    );
+    doc.insertBefore(anchor, members[0].anchor);
+    for (const m of members) {
+      const obj = children(m.anchor).find((n) =>
+        ["sp", "cxnSp", "graphicFrame", "pic"].includes(n.localName),
+      );
+      if (!obj) throw Error("Cannot place group member");
+      child(anchor, "grpSp").appendChild(obj);
+      m.anchor.remove();
+    }
+  }
+  // Some producers put editAs on single-cell anchors. Excel only permits it on two-cell anchors.
+  for (const tag of ["oneCellAnchor", "absoluteAnchor"])
+    for (const node of descendants(doc, tag)) node.removeAttribute("editAs");
   zip.file(path, serialize(doc));
   if (children(rels).length) zip.file(relsPath(path), serialize(rels));
 }

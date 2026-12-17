@@ -1909,7 +1909,11 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
 
 
 
+import { advancedPlot } from "./advanced-charts.js";
 function chartDescriptor(chart, type, range, options = {}) {
+  if (type === "combo") chart = { ...chart, combo: true, series: chart.series.map((s, i) => ({
+    ...s, plotType: s.plotType || (i ? "line" : "column"), secondary: s.secondary ?? i > 0,
+  })) };
   const width = Math.max(1, Math.round(Number(options.width) || 520));
   const height = Math.max(1, Math.round(Number(options.height) || 320));
   const title = Object.prototype.hasOwnProperty.call(options, "title") && String(options.title || "").trim()
@@ -2016,7 +2020,9 @@ function chartSvg(chart, type, options = {}) {
   const title = String(titleText || "").trim()
     ? `<text data-chart-title="chart" x="${width / 2}" y="25" text-anchor="middle" ${chartTextSvgAttrs(chart?.titleStyle, { fontSize: 16, fontWeight: "600", fill: "#1f2937" })}>${escapeXml(titleText)}</text>`
     : "";
-  const content = type === "line"
+  const content = ["waterfall", "treemap", "combo"].includes(type)
+    ? advancedPlot(chart, type, plot)
+    : type === "line"
     ? lineChartSvg(chart, plot)
     : type === "pie"
       ? pieChartSvg(chart, plot)
@@ -2649,6 +2655,9 @@ function chartMinValue(chart) {
 
 
 function chartTypeLabel(type) {
+  if (type === "combo") return "組み合わせ";
+  if (type === "waterfall") return "ウォーターフォール";
+  if (type === "treemap") return "ツリーマップ";
   switch (type) {
     case "line":
       return "折れ線グラフ";

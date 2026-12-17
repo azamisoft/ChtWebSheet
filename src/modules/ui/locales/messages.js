@@ -90,6 +90,9 @@ Web版で開く|Open web version|打开网页版
 縦棒/横棒グラフ|Column / bar chart|柱形图／条形图
 折れ線/面グラフ|Line / area chart|折线图／面积图
 円/ドーナツ グラフ|Pie / doughnut chart|饼图／圆环图
+組み合わせ|Combination|组合图
+ウォーターフォール|Waterfall|瀑布图
+ツリーマップ|Treemap|树状图
 散布図/バブル|Scatter / bubble|散点图／气泡图
 おすすめ|Recommended|推荐
 マップ|Maps|地图

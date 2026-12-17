@@ -23,6 +23,11 @@ This is a source-organization change, not yet a complete elimination of shared a
 
 ## Excel compatibility and tests
 
+- `src/modules/workbook/ooxml-drawings.js` reads DrawingML. `excel-drawings.js` retains the anchor, `excel-drawing-assets.js` follows owned parts and SmartArt data, `excel-drawing-edits.js` patches changed properties and `excel-drawing-style.js` writes effects and text formatting.
+- `src/modules/drawing/drawing-geometry.js` maps nested coordinate systems. `orthogonal-route.js` finds detours when shapes move. `advanced-charts.js` draws mixed series, waterfalls and treemaps and handles ChartEx. `src/modules/workbook/excel-charts.js` writes classic charts and updates linked caches.
+- `src/modules/rendering/office-text.js` handles font fallback and fitting. `text-wrap.js` returns shared line offsets. `grid-and-canvas.js` calculates page breaks for preview and printing. `src/modules/workbook/excel-print.js` expands header and footer codes. `excel-conditions.js` resolves classic and x14 rules with `excel-conditional-effects.js` providing colors, icons and data bars.
+- `scripts/tests/excel-design.test.mjs` covers these paths in Chromium and exports eight drawings, formatting and print samples for `scripts/tests/openxml`.
+
 - `src/modules/formula/excel-references.js` expands 3D, spill, external and callable-name references for the engine. `lexical.js` binds local expressions, `pivot-value.js` reads visible pivot results, `iterations.js` recalculates cyclic numeric components, and `calendar.js` parses civil dates. `src/modules/workbook/excel-external-links.js` owns Excel link parts, caches and staged local refresh. See `scripts/tests/excel-formula-engine.test.mjs` for the browser checks.
 - `src/modules/formula/excel-functions.js` registers the extra Excel functions and translates formula names. `excel-text.js` handles Japanese character widths and phonetic runs. `excel-regex.js` owns the embedded PCRE2 engine.
 - `src/modules/formula/excel-arrays.js` keeps calculated matrices and derived engine cells scoped to the active calculation. `src/modules/workbook/excel-arrays.js` handles Excel dynamic-array metadata.

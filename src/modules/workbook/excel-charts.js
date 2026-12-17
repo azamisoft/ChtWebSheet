@@ -25,11 +25,62 @@ function source(values, formula, numeric = false) {
 
 // Preserve original chart layout, axes, series styling and extensions. Only update
 // individual references whose current values differ from the stored point cache.
-export function refreshChartPart(sourceXml, sheetIndex) {
+export function chartBindings(chart) {
+  if (!chart) return null;
+  return [
+    chart.labelsRef,
+    chart.titleRef,
+    ...(chart.series || []).flatMap((s) => [s.nameRef, s.valuesRef, s.xValuesRef, s.yValuesRef]),
+  ];
+}
+
+export function refreshChartPart(sourceXml, sheetIndex, bindings, chart) {
   const root = xml(sourceXml);
   if (root.localName !== "chartSpace") throw new Error("Invalid chart");
   let changed = false;
+  const next = chartBindings(chart);
+  if (bindings && next) {
+    const replacements = new Map();
+    bindings.forEach((old, i) => {
+      if (old && next[i] && old !== next[i]) replacements.set(old, next[i]);
+    });
+    for (const f of descendants(root, "f")) {
+      const value = replacements.get(f.textContent);
+      if (value) {
+        f.textContent = value;
+        changed = true;
+      }
+    }
+  }
   for (const kind of ["num", "str"]) {
+    for (const dim of descendants(root, kind + "Dim")) {
+      const formula = child(dim, "f")?.textContent,
+        levels = children(dim, "lvl");
+      if (!formula || levels.length !== 1) continue;
+      const values = (kind === "num" ? chartNumericValuesForReference : chartTextValuesForReference)(
+        formula,
+        sheetIndex,
+      );
+      if (!values?.length) continue;
+      const level = levels[0],
+        pts = children(level, "pt");
+      const old = new Map(pts.map((p) => [+p.getAttribute("idx"), p.textContent]));
+      if (
+        +level.getAttribute("ptCount") === values.length &&
+        values.every((v, i) => String(v ?? "") === String(old.get(i) ?? ""))
+      )
+        continue;
+      changed = true;
+      level.setAttribute("ptCount", String(values.length));
+      pts.forEach((p) => p.remove());
+      values.forEach((v, i) => {
+        if (v == null) return;
+        const p = level.ownerDocument.createElementNS(level.namespaceURI, "cx:pt");
+        p.setAttribute("idx", String(i));
+        p.textContent = String(v);
+        level.insertBefore(p, child(level, "extLst") || null);
+      });
+    }
     for (const ref of descendants(root, kind + "Ref")) {
       const formula = child(ref, "f")?.textContent;
       const cache = child(ref, kind + "Cache");
@@ -67,7 +118,58 @@ export function refreshChartPart(sourceXml, sheetIndex) {
   return changed ? serialize(root) : sourceXml;
 }
 
+// Share the standard series writer and keep one axis pair per scale.
+function combinationChart(chart) {
+  const groups = new Map(),
+    axes = new Map();
+  let result, area;
+  chart.series.forEach((s, i) => {
+    const type = s.plotType || (i ? "line" : "column"),
+      secondary = s.secondary ?? i > 0;
+    const part = xml(nativeChart({ ...chart, type, series: [s] }));
+    const plot = descendants(part, "plotArea")[0];
+    const node = children(plot).find((n) => n.localName.endsWith("Chart"));
+    const key = type + secondary;
+    if (!result) {
+      result = part;
+      area = plot;
+      children(area)
+        .filter((n) => n.localName !== "layout")
+        .forEach((n) => n.remove());
+    }
+    const series = child(node, "ser");
+    for (const tag of ["idx", "order"]) child(series, tag).setAttribute("val", String(i));
+    if (groups.has(key)) {
+      const group = groups.get(key);
+      group.insertBefore(series, child(group, "axId") || null);
+      return;
+    }
+    groups.set(key, node);
+    if (secondary)
+      children(node, "axId").forEach((id) => id.setAttribute("val", String(+id.getAttribute("val") + 2)));
+    if (axes.has(secondary)) return;
+    // Generate the axes independently of the series node moved into the plot.
+    const pair = descendants(xml(nativeChart({ ...chart, type, series: [] })), "plotArea")[0];
+    const list = children(pair).filter((n) => /Ax$/.test(n.localName));
+    if (secondary)
+      list.forEach((axis, j) => {
+        for (const tag of ["axId", "crossAx"]) {
+          const id = child(axis, tag);
+          id.setAttribute("val", String(+id.getAttribute("val") + 2));
+        }
+        child(axis, "axPos").setAttribute("val", j ? "r" : "t");
+        if (!j) child(axis, "delete").setAttribute("val", "1");
+        child(axis, "crosses").setAttribute("val", "max");
+      });
+    axes.set(secondary, list);
+  });
+  for (const node of groups.values()) area.appendChild(node);
+  for (const pair of axes.values()) for (const axis of pair) area.appendChild(axis);
+  return serialize(result);
+}
+
 export function nativeChart(chart) {
+  if (chart.type === "combo") return combinationChart(chart);
   const type = chart.type || "column";
   const pie = type === "pie",
     scatter = type === "scatter",

@@ -102,6 +102,8 @@ function printSource(sheet, root) {
 
 export async function captureExcelParts(buffer, model, theme) {
   const zip = await JSZip.loadAsync(buffer);
+  const originalTheme = await zip.file("xl/theme/theme1.xml")?.async("text");
+  if (originalTheme && xml(originalTheme).localName === "theme") model.excelTheme = originalTheme;
   const bookXml = await zip.file("xl/workbook.xml").async("text");
   const paths = workbookSheetPaths(bookXml, await zip.file("xl/_rels/workbook.xml.rels").async("text"));
   const styleXml = await zip.file("xl/styles.xml")?.async("text");
@@ -132,7 +134,7 @@ export async function captureExcelParts(buffer, model, theme) {
       }
       const conditions = readConditions(root, dxfs, theme);
       if (conditions.length) sheet.excelConditions = conditions;
-      if (descendants(child(root, "extLst"), "conditionalFormatting").length) warnings.push("extended");
+      if (descendants(child(root, "extLst"), "conditionalFormatting").length > conditions.filter(g=>g.extended).length) warnings.push("extended");
       await readDrawings(zip, sheet, root, path, warnings);
     } catch (err) {
       console.warn("Cannot capture all Excel features", name, err);
@@ -140,7 +142,8 @@ export async function captureExcelParts(buffer, model, theme) {
     }
     if (warnings.length) sheet.excelWarnings = [...new Set(warnings)];
   }
-  const pathsInZip = Object.keys(zip.files);
+  const capturedAssets = new Set(model.sheets.flatMap(s=>(s.excelAnchors || []).flatMap(a=>(a.assets?.files || []).map(f=>f.path))));
+  const pathsInZip = Object.keys(zip.files).filter(path=>!path.endsWith("/") && !capturedAssets.has(path));
   let hasLinks=false;
   try { hasLinks=await readExternalBooks(zip,model,bookXml); } catch { /* reported below */ }
   const unsupported = [
@@ -264,6 +267,7 @@ function orderFontProperties(styles) {
 }
 
 export async function writeExcelParts(zip, model, report, newPivots) {
+  if (model.excelTheme && xml(model.excelTheme).localName === "theme") zip.file("xl/theme/theme1.xml", model.excelTheme);
   await restorePrintNames(zip, model);
   const types = xml(await zip.file("[Content_Types].xml").async("text"));
   const styles = xml(await zip.file("xl/styles.xml").async("text"));
@@ -279,6 +283,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
       !sheet.excelPrint &&
       !sheet.excelConditions?.length &&
       !sheet.images?.length &&
+      !sheet.excelAnchors?.length &&
       !sheet.inkStrokes?.length
     )
       continue;
