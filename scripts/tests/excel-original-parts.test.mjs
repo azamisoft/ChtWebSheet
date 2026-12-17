@@ -495,6 +495,12 @@ test("P1B external cache can be analyzed offline without rewriting the binary mo
     assert.match(await grid.innerText(), /North\s+30/);
     await p.locator("[data-cache-field=values]").first().selectOption("3");
     assert.match(await grid.innerText(), /North\s+17/);
+    await p.selectOption("[data-cache-field=filters]", "1");
+    await p.selectOption("[data-cache-field=slicers]", [{ label: "North" }, { label: "South" }]);
+    assert.match(await grid.innerText(), /North\s+17/);
+    assert.doesNotMatch(await grid.innerText(), /West/);
+    await p.selectOption("[data-cache-field=filters]", "0");
+    assert.match(await grid.innerText(), /West/);
     await p.click('.sheet-tab[data-sheet-index="0"]');
     file = await save();
     const result = await JSZip.loadAsync(file);

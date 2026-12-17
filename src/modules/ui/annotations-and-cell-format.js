@@ -1,3 +1,5 @@
+import {guid as discussionGuid} from "../workbook/discussion-id.js";
+import {discussionState, toggleDiscussion, publishDiscussion, syncLabel} from "./comment-sync.js";
 import {manualHidden,setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -682,6 +684,7 @@ function appendCommentReply(comment, text) {
     replies: [
       ...normalizeCommentReplies(comment),
       {
+        id: discussionGuid(),
         author: annotationAuthor(),
         text: trimmed,
         createdAt: new Date().toISOString(),
@@ -958,6 +961,7 @@ function showCommentThreadPopup(row, col, options = {}) {
 
 
 function commentThreadPopupHtml(row, col, replies, resolved = false) {
+  const live=discussionState(state.model, activeSheet(),row,col,replies[0]?.id);
   const address = `${columnName(col)}${row}`;
   return `
     <span class="cell-annotation-pointer" aria-hidden="true"></span>
@@ -966,6 +970,7 @@ function commentThreadPopupHtml(row, col, replies, resolved = false) {
         <strong>コメント</strong>
         <span>${escapeHtml(address)}</span>
       </div>
+      ${live==null?"":`<button type="button" class="comment-thread-button" title="${syncLabel("title")}" data-comment-thread-action="sync" aria-pressed="${live}">${syncLabel(live?"on":"off")}</button>`}
       <button type="button" class="comment-thread-button" data-comment-thread-action="resolve" aria-pressed="${!!resolved}">${resolved ? "再開" : "解決済みにする"}</button>
       <button class="comment-thread-close" type="button" data-comment-thread-action="close" aria-label="閉じる">×</button>
     </div>
@@ -1022,22 +1027,56 @@ function annotationPopupPosition(sheet, row, col) {
 
 
 
+function mayComment(sheet) {
+  return ensureSheetProtectionPermission(sheet,"allowEditObjects","保護されたシートではコメントを変更できません。");
+}
+function receiveDiscussion(row,col,root,reply,resolved){
+  const sheet=state.model && activeSheet(),cell=sheet?.cells[cellKey(row,col)];
+  if (!cell?.comment || !discussionState(state.model,sheet,row,col,root) || !mayComment(sheet))return false;
+  const replies=normalizeCommentReplies(cell.comment);
+  if(replies[0]?.id!==root)return false;
+  if(reply && replies.some(r=>r.id===reply.id))return true;
+  const point={sheetIndex:state.activeSheetIndex,row,col},range=normalizeRange(point,point);
+  const before=captureCellsForHistory(sheet,range);
+  if(reply)replies.push(reply);
+  cell.comment={replies,resolved:resolved??cell.comment.resolved,updatedAt:new Date().toISOString()};
+  pushHistory({sheetIndex:state.activeSheetIndex,before,after:captureCellsForHistory(sheet,range),
+    selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメント同期"});
+  const popup=document.querySelector("#cellCommentThreadPopup");
+  if(popup && +popup.dataset.row===row && +popup.dataset.col===col){
+    const draft=popup.querySelector("textarea").value;
+    showCommentThreadPopup(row,col);
+    const field=document.querySelector("#cellCommentThreadPopup textarea");
+    if(field)field.value=draft;
+  }
+  setStatus(columnName(col)+row+syncLabel(reply?"post":"status"));
+  return true;
+}
 function handleCommentThreadAction(event) {
   const popup = event.currentTarget.closest("#cellCommentThreadPopup");
   if (!popup) return;
   event.preventDefault();
   event.stopPropagation();
   const action = event.currentTarget.dataset.commentThreadAction;
-  if (action === "resolve") {
+  if (action === "sync") {
+    const row=+popup.dataset.row,col=+popup.dataset.col,sheet=activeSheet();
+    const root=sheet.cells[cellKey(row,col)]?.comment?.replies?.[0]?.id;
+    if(!discussionState(state.model,sheet,row,col,root) && !mayComment(sheet))return;
+    toggleDiscussion(state.model,sheet,row,col,root,receiveDiscussion);
+    const live=discussionState(state.model,sheet,row,col,root);
+    event.currentTarget.setAttribute("aria-pressed",String(live));
+    event.currentTarget.textContent=syncLabel(live?"on":"off");
+  } else if (action === "resolve") {
     const row = Number(popup.dataset.row), col = Number(popup.dataset.col);
     const sheet = activeSheet(), cell = sheet.cells[cellKey(row,col)];
-    if (!cell?.comment) return;
+    if (!cell?.comment || !mayComment(sheet)) return;
     const point = {sheetIndex:state.activeSheetIndex,row,col};
     const range = normalizeRange(point,point);
     const before = captureCellsForHistory(sheet,range);
     cell.comment = {replies:normalizeCommentReplies(cell.comment),resolved:!cell.comment.resolved,updatedAt:new Date().toISOString()};
     pushHistory({sheetIndex:state.activeSheetIndex,before,after:captureCellsForHistory(sheet,range),
       selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメントの状態"});
+    publishDiscussion(state.model,sheet,row,col,cell.comment);
     renderSheet();
     showCommentThreadPopup(row,col);
   } else if (action === "reply") {
@@ -1080,7 +1119,9 @@ function appendCommentReplyFromPopup(popup) {
   const range = normalizeRange({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col });
   const before = captureCellsForHistory(sheet, range);
   const cell = ensureCellModel(sheet, row, col);
+  if(!mayComment(sheet))return false;
   cell.comment = appendCommentReply(cell.comment, text);
+  publishDiscussion(state.model,sheet,row,col,cell.comment,cell.comment.replies.at(-1));
   internCellsInRange(sheet, range);
   const after = captureCellsForHistory(sheet, range);
   pushHistory({
@@ -1123,6 +1164,7 @@ function replyToCellComment(row, col) {
 
 function deleteCellComment(row, col) {
   const sheet = activeSheet();
+  if(!mayComment(sheet))return;
   const cell = sheet.cells[cellKey(row, col)];
   if (!cellHasComment(cell)) return;
   const range = normalizeRange({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col });

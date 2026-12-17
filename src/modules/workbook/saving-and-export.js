@@ -1,4 +1,4 @@
-import {binaryWorkbook,originalBinary} from "./excel-binary.js";
+import {binaryWorkbook,originalBinary,editedBinary} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
@@ -2726,7 +2726,11 @@ async function workbookBlobForSaveType(type, options = {}) {
   if (binary) {
     const original = originalBinary(state.model,type,state.workbookRevision);
     if(original) return original;
+    const current=state.model,revision=state.workbookRevision;
     await loadXlsxModule();
+    const patched=await editedBinary(XLSX,current,type);
+    if(current!==state.model || revision!==state.workbookRevision)return null;
+    if(patched)return patched;
   }
   const model = state.model;
   refreshWorkbookChartsFromSources();

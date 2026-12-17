@@ -466,7 +466,7 @@ export function renderPivotPanel(force = false) {
       const options = element(box, "div", null, "pivot-options");
       options.dataset.slicer = field;
       const items = new Map(records.map((r) => [itemKey(r[field]), r[field]]));
-      const active = new Set(layout.selections[field] || []);
+      const active = new Set((layout.selections[field] || []).filter((key) => items.has(key)));
       for (const [key, value] of items) {
         const b = button(options, String(value ?? label("blank")), () => {
           const next = structuredClone(layout);
@@ -681,6 +681,20 @@ function renderCache(view, alert) {
   const col = choice("columns", ["—", ...headers], 0);
   const dataField = choice("values", headers, index);
   const op = choice("values", summaries.map(label), index < 0 ? 2 : 0);
+  const filter = choice("filters", ["—", ...headers], 0);
+  const members = choice("slicers", [], 0);
+  members.multiple = true;
+  members.size = 4;
+  members.parentElement.hidden = true;
+  filter.onchange = () => {
+    members.replaceChildren();
+    members.parentElement.hidden = filter.value === "0";
+    if (filter.value !== "0") {
+      const items = new Map(records.map((r) => [itemKey(r[+filter.value - 1]), r[+filter.value - 1]]));
+      for (const [key, value] of items) members.add(new Option(String(value ?? label("blank")), key));
+    }
+    update();
+  };
   const results = element(panel, "div", null, "pivot-cache-body");
   function update() {
     results.replaceChildren();
@@ -690,6 +704,11 @@ function renderCache(view, alert) {
       columns: col.value === "0" ? [] : [+col.value - 1],
       values: [{ field: +dataField.value, op: summaries[+op.value] }],
     };
+    if (filter.value !== "0" && members.selectedOptions.length) {
+      const field = +filter.value - 1;
+      layout.slicers = [field];
+      layout.selections[field] = Array.from(members.selectedOptions, (o) => o.value);
+    }
     let matrix;
     try {
       if (validLayout(layout, headers.length)) matrix = reportMatrix(layout, headers, records, label);

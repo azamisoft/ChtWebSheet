@@ -1234,11 +1234,23 @@ function syncShapeSelectionPane() {
     count.textContent = `${images.length} 個のオブジェクト${hiddenCount ? ` / 非表示 ${hiddenCount}` : ""}${selectedCount ? ` / 選択 ${selectedCount}` : ""}`;
   }
   const list = pane.querySelector(".shape-selection-pane-list");
-  if (list) list.innerHTML = shapeSelectionPaneListHtml();
+  if (list) {
+    // The selection, icon and sheet render paths can all refresh this list.
+    // Rebind keyboard focus to the same object, never to its old list index.
+    const focused = document.activeElement;
+    const id = list.contains(focused) && focused.matches("[data-shape-selection-pane-object]")
+      ? focused.dataset.imageId : null;
+    list.innerHTML = shapeSelectionPaneListHtml();
+    if (id) focusShapePaneObject(id);
+  }
   createIcons({ icons });
 }
 
 
+
+function focusShapePaneObject(id) {
+  document.querySelector(`#shapeSelectionPane [data-shape-selection-pane-object][data-image-id="${cssEscape(id)}"]`)?.focus({ preventScroll: true });
+}
 
 function handleShapeSelectionPaneAction(event) {
   const action = event.currentTarget.dataset.shapeSelectionPaneAction || "";
@@ -1342,9 +1354,7 @@ function handleShapeSelectionPaneObjectKeydown(event) {
   event.preventDefault();
   event.stopPropagation();
   selectShapeObjectFromPane(nextId, event);
-  requestAnimationFrame(() => {
-    document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(nextId)}"]`)?.focus({ preventScroll: true });
-  });
+  focusShapePaneObject(nextId);
 }
 
 
@@ -1439,9 +1449,7 @@ function reorderSelectionPaneObjects(direction) {
   reorderSelectedObjects(direction);
   syncShapeSelectionPane();
   const focusId = state.selectedImage?.id || selectedIds[0];
-  requestAnimationFrame(() => {
-    document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(focusId)}"]`)?.focus({ preventScroll: true });
-  });
+  focusShapePaneObject(focusId);
   return true;
 }
 
@@ -1532,9 +1540,7 @@ function toggleShapeObjectVisibility(imageId) {
   renderSheet();
   updateSelectionUi();
   if (restorePaneFocus) {
-    requestAnimationFrame(() => {
-      document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(imageId)}"]`)?.focus({ preventScroll: true });
-    });
+    focusShapePaneObject(imageId);
   }
   setStatus(`${label}を${image.hidden ? "非表示に" : "表示"}しました。`);
 }
@@ -1567,9 +1573,7 @@ function toggleShapeObjectVisibilityForSheetGroup(image, restorePaneFocus = fals
     renderSheet();
     updateSelectionUi();
     if (restorePaneFocus) {
-      requestAnimationFrame(() => {
-        document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(image.id)}"]`)?.focus({ preventScroll: true });
-      });
+      focusShapePaneObject(image.id);
     }
     setStatus(`${items.length} 個のシートの${label}を${nextHidden ? "非表示に" : "表示"}しました。`);
   } catch (error) {

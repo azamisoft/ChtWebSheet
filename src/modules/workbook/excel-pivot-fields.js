@@ -182,7 +182,9 @@ export function compileNativeFields(l, fields, dicts) {
     const index = c.dict.values.length + c.extras.length;
     c.extras.push(it.caption);
     c.members = distinct([...c.dict.values, ...c.extras]);
-    const pos = (l.rows.includes(i) ? l.rows : l.columns).indexOf(i);
+    // A hierarchy expands one logical dimension into multiple native positions.
+    const pos = (l.rows.includes(i) ? l.rows : l.columns).flatMap((id) => axes[id]).indexOf(i);
+    if (pos < 0) return null;
     items.push(
       '<calculatedItem formula="' +
         text(expr) +

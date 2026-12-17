@@ -189,11 +189,11 @@ function axisGroups(data, axis, ids, l, totals) {
   return list.flatMap((g) => [g, ...(g.after || [])]);
 }
 
-function siblings(list, level) {
+function siblings(list, level, calendar = []) {
   const sets = new Map();
   for (const g of list) {
     if (g.totalLevel != null || g.calc) continue;
-    const key = JSON.stringify(g.labels.map((v, i) => (i === level ? null : v)));
+    const key = JSON.stringify(g.labels.map((v, i) => (i === level || calendar.includes(i) ? null : v)));
     if (!sets.has(key)) sets.set(key, { members: new Map() });
     const set = sets.get(key);
     set.members.set(String(g.labels[level]).toLowerCase(), g);
@@ -202,7 +202,7 @@ function siblings(list, level) {
   return sets;
 }
 function showSeries(list, level, spec, read, result) {
-  for (const { members } of siblings(list, level).values()) {
+  for (const { members } of siblings(list, level, spec.calendar).values()) {
     const peers = [...members.values()];
     const values = peers.map(read);
     const sorted = spec.show.startsWith("rank")
@@ -323,13 +323,23 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
           : undefined) ??
         rows.at(-1) ??
         columns.at(-1);
-      const base = [...rows, ...columns].findLast((i) => sourceId(i) === selected) ?? selected;
+      const base = [...rows, ...columns].findLast((i) => sourceId(i) === sourceId(selected)) ?? selected;
+      // Parent date buckets change together with the leaf. Keep all independent dimensions.
+      const series =
+        show === "yoy"
+          ? {
+              ...v,
+              calendar: (rows.includes(base) ? rows : columns).flatMap((id, j) =>
+                sourceId(id) === sourceId(base) ? [j] : [],
+              ),
+            }
+          : v;
       if (rows.includes(base))
         for (const c of cg)
           showSeries(
             rg,
             rows.indexOf(base),
-            v,
+            series,
             (r) => read(r, c),
             (r, x) => write(r, c, x),
           );
@@ -338,7 +348,7 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
           showSeries(
             cg,
             columns.indexOf(base),
-            v,
+            series,
             (c) => read(r, c),
             (c, x) => write(r, c, x),
           );

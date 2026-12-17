@@ -409,3 +409,22 @@ test("Visible pivot axes disambiguate multiple measures and totals independent o
     assert.equal(pivotValue(model, "Pivot", 1, 1, m, p, "error"), e);
   }
 });
+
+test("Three-dimensional whole columns compose with spills and scalar iteration across saves", async (t) => {
+  const ui = await session(t),
+    { w, s } = book();
+  for (const n of [1, 2, 3]) w.addWorksheet("Q " + n).getCell("A3").value = n;
+  formulas(s, {
+    A1: "SUM('Q 1:Q 3'!A:A)",
+    B1: 'IF(C1=1,"ready","wait")',
+    C1: 'IF(B1="ready",1,1)',
+    D1: "MAP(SEQUENCE(2),LAMBDA(x,x*A1))",
+  });
+  await ui.open(
+    "span.xlsx",
+    await patch(w, (x) =>
+      x.replace("<calcPr ", '<calcPr iterate="1" iterateCount="40" iterateDelta="0.001" '),
+    ),
+  );
+  await roundtrip(ui, { A1: 6, B1: "ready", C1: 1, D1: 6, D2: 12 }, "span");
+});

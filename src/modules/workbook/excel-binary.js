@@ -1,9 +1,85 @@
 // Retain a native binary source without duplicating the payload in undo/HTML.
 // A same-format save can return the exact bytes only for an unedited open.
+import { patchBinary } from "./binary-records.js";
 const sources = new WeakMap();
+function snapshot(model) {
+  const values = [];
+  // Ignore only transient selections, recalculation buffers and the extra
+  // empty viewport rows created when the active cell scrolls into view.
+  const { sourceName, saveType, activeSheetIndex, mainWindowView, sheets, ...document } = model;
+  const structure = sheets.map((sheet) => {
+    const {
+      selectedCell,
+      selectionRange,
+      selectionRanges,
+      topLeftCell,
+      tabSelected,
+      hfData,
+      cells,
+      rows,
+      rowCount,
+      ...settings
+    } = sheet;
+    const raw = new Map(),
+      metadata = {};
+    for (const [k, cell] of Object.entries(cells)) {
+      const { raw: value, ...rest } = cell;
+      if (
+        !cell.formula &&
+        (Number.isFinite(value) || typeof value === "boolean" || typeof value === "string")
+      ) {
+        raw.set(k, value);
+        metadata[k] = rest;
+      } else metadata[k] = cell;
+    }
+    values.push(raw);
+    let n = rows.length;
+    while (
+      n > sheet.baseRowCount &&
+      JSON.stringify(rows[n - 1]) === JSON.stringify({ height: sheet.defaultRowHeight, hidden: false })
+    )
+      n--;
+    return { ...settings, rows: rows.slice(0, n), cells: metadata };
+  });
+  const { selectedCell, selectionRange, selectionRanges, topLeftCell, ...view } = mainWindowView || {};
+  return { key: JSON.stringify([document, view, structure]), values };
+}
+export async function editedBinary(lib, model, type) {
+  const source = sources.get(model);
+  if (!source || source.format !== type.value || !source.baseline) return;
+  try {
+    const next = snapshot(model),
+      old = source.baseline;
+    if (old.key !== next.key) return;
+    const changes = [];
+    for (const [i, values] of next.values.entries()) {
+      const map = new Map();
+      if (values.size !== old.values[i].size) return;
+      for (const [key, after] of values) {
+        const before = old.values[i].get(key);
+        if (typeof before !== typeof after) return;
+        if (before !== after) map.set(key, { before, after });
+      }
+      changes.push(map);
+    }
+    if (!changes.some((m) => m.size)) return;
+    const bytes = await patchBinary(lib, source.file, source.format, model, changes);
+    if (bytes) return new Blob([bytes], { type: type.mime });
+  } catch {
+    // Fall through to the conversion confirmation. Never return a partial patch.
+  }
+}
 export function rememberBinary(model, file, revision) {
   const format = /\.(xlsb?)$/i.exec(file.name)?.[1].toLowerCase();
-  if (format) sources.set(model, { file, format, revision });
+  if (format) {
+    const entry = { file, format, revision };
+    sources.set(model, entry);
+    try {
+      entry.baseline = snapshot(model);
+    } catch {
+      /* The original remains available. */
+    }
+  }
 }
 export function originalBinary(model, type, revision) {
   const source = sources.get(model);

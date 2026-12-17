@@ -1,8 +1,7 @@
 // A local relationship projects lookup columns onto the fact rows. Keep the
 // original grain and never expand an ambiguous key into multiple fact rows.
 import { add, child, children, serialize, xml } from "./excel-xml.js";
-import { itemKey, bounded } from "./pivot-layout.js";
-import { tableDataRange } from "./pivot-dependencies.js";
+import { itemKey, bounded, tableDataRange } from "./pivot-layout.js";
 
 export function modelTables(model) {
   return model.sheets.flatMap((sheet, i) =>
@@ -27,7 +26,7 @@ export function connections(model, refs) {
 export function restoreRelationships(model, edges) {
   const refs = modelTables(model);
   const saved = (model.relationships ??= []);
-  const known = connections(model, refs);
+  const known = connections({ relationships: saved.map((r) => ({ ...r, active: true })) }, refs);
   const byName = new Map(refs.map((ref) => [ref.name, ref.key]));
   for (const e of edges) {
     if (!byName.has(e.source) || !byName.has(e.target) || known.some((r) => sameLink(e, r))) continue;
@@ -44,8 +43,8 @@ export function restoreRelationships(model, edges) {
 const sameLink = (a, b) =>
   a.source === b.source &&
   a.target === b.target &&
-  a.sourceColumn === b.sourceColumn &&
-  a.targetColumn === b.targetColumn;
+  itemKey(a.sourceColumn) === itemKey(b.sourceColumn) &&
+  itemKey(a.targetColumn) === itemKey(b.targetColumn);
 export function projectModel(model, spec, headers, records, cell) {
   if (!spec.sourceTable || (!model.relationships?.length && !spec.modelEdges?.length)) return [];
   const refs = modelTables(model),
@@ -72,10 +71,13 @@ export function projectModel(model, spec, headers, records, cell) {
         headers.length + labels.length > 16384
       )
         return null;
-      if (e.labels && JSON.stringify(e.labels) !== JSON.stringify(labels)) return null;
+      const pinned = e.labels || labels;
+      const indexes = new Map(labels.map((h, j) => [itemKey(h), j]));
+      const mapping = pinned.map((h) => indexes.get(itemKey(h)));
+      if (mapping.includes(undefined) || new Set(mapping).size !== mapping.length) return null;
       const parent = fields.get(source);
-      const src = parent.labels.indexOf(sourceColumn),
-        dst = labels.indexOf(targetColumn);
+      const src = parent.labels.findIndex((h) => itemKey(h) === itemKey(sourceColumn)),
+        dst = indexes.get(itemKey(targetColumn)) ?? -1;
       if (src < 0 || dst < 0) return null;
       const index = new Map();
       for (let i = r.top + 1; i <= r.bottom; i++) {
@@ -84,13 +86,12 @@ export function projectModel(model, spec, headers, records, cell) {
         if (index.has(itemKey(key))) return null;
         index.set(itemKey(key), i);
       }
-      fields.set(target, { labels, offset: headers.length });
-      edges.push({ source, target, sourceColumn, targetColumn, labels });
-      for (const label of labels) headers.push(target + "." + label);
+      fields.set(target, { labels: pinned, offset: headers.length });
+      edges.push({ source, target, sourceColumn, targetColumn, labels: pinned });
+      for (const label of pinned) headers.push(target + "." + label);
       for (const row of records) {
         const i = index.get(itemKey(row[parent.offset + src]));
-        for (let c = r.left; c <= r.right; c++)
-          row.push(i === undefined ? null : (cell(sheet, i, c) ?? null));
+        for (const c of mapping) row.push(i === undefined ? null : (cell(sheet, i, r.left + c) ?? null));
       }
     }
   }
@@ -106,7 +107,7 @@ export function materializeModels(workbook, plans, report) {
   for (const plan of plans) {
     if (!plan.projection) continue;
     const { rows, previous } = plan.projection;
-    const key = JSON.stringify([plan.source, plan.sourceTable, plan.fields]);
+    const key = JSON.stringify([plan.source, plan.sourceTable, plan.fields, plan.projection.edges]);
     let name = snapshots.get(key);
     if (!name) {
       const existing = previous && workbook.getWorksheet(previous);

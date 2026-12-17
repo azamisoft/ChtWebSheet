@@ -598,6 +598,13 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
   await editor.fill("受付\n承認");
   await editor.press("End");
   await editor.press("Enter");
+  const cursor = await editor.evaluate(async field=>{
+    const selection = field.selectionStart;
+    document.querySelector("#sheetHost").dispatchEvent(new Event("scroll"));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return field.isConnected && document.activeElement===field && field.selectionStart===selection;
+  });
+  assert.equal(cursor,true,"The SmartArt editor lost its caret on viewport refresh");
   await editor.press("Tab");
   await p.keyboard.insertText("承認");
   assert.equal(await editor.inputValue(), "受付\n承認\n\t承認");

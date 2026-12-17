@@ -107,6 +107,7 @@ import {
 import {
   activateSheetView,
   captureWorkbookMacroState,
+  restoreWorkbookMacroState,
   captureWorkbookViewState,
   commitWorkbookViewChange,
   createSheetView,
@@ -2142,19 +2143,23 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     context.depth = context.calls = 0;
     executeVbaMacroStatementsSequence(statements, context);
   } catch (error) {
-    if (error instanceof WriteDenied) {
-      restoreSheetsFromHistory(sheetsBefore);
-      state.activeSheetIndex = activeBefore;
-      state.selected = selectedBefore;
-      state.selectionRange = selectionBefore;
-      state.selectionRanges = selectionBeforeRanges;
-      state.hf = buildFormulaEngine(state.model);
-      context.writeCount = 0;
-      context.touchedSheetIndexes.clear();
-      context.messages.length = 0;
-      context.denied = true;
-    }
+    context.denied = error instanceof WriteDenied;
     context.unsupported.push(error.message);
+  }
+  // One explicit run (or debugger step) is a transaction. A rejected
+  // operation cannot leave earlier writes or announce a success message.
+  if(context.unsupported.length){
+    restoreSheetsFromHistory(sheetsBefore);
+    restoreWorkbookMacroState(macroStateBefore);
+    state.activeSheetIndex = activeBefore;
+    state.selected = selectedBefore;
+    state.selectionRange = selectionBefore;
+    state.selectionRanges = selectionBeforeRanges;
+    state.hf = buildFormulaEngine(state.model);
+    context.writeCount = 0;
+    context.touchedSheetIndexes.clear();
+    context.messages.length = 0;
+    context.rolledBack = true;
   }
   const storedMacro = state.model.macros?.[macroIndex];
   if (storedMacro && !context.unsupported.length && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
@@ -2165,7 +2170,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   }
   const selectionAfter = activeSelectionRange();
   const selectionAfterRanges = activeSelectionRanges();
-  if (!context.denied && (touched || storedMacro)) {
+  if (!context.rolledBack && (touched || storedMacro)) {
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -2194,7 +2199,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   } else if (options.showMessages !== false && context.messages.length) {
     showMessageBox(`${context.messages.join("\n")}${unsupportedText}`, { title: "Cht WebSheet" });
   } else if (options.showMessages !== false && context.unsupported.length) {
-    showMessageBox(`対応しているステートメントを実行しました。${unsupportedText}`, { title: "Cht WebSheet" });
+    showMessageBox(`処理を中止し、今回の変更を元に戻しました。${unsupportedText}`, { title: "Cht WebSheet" });
   }
   return context;
 }
@@ -2330,6 +2335,7 @@ function isIgnoredVbaStatement(statement) {
 function executeVbaMacroStatementsSequence(statements, context) {
   const source = Array.isArray(statements) ? statements : [];
   for (let index = 0; index < source.length; index += 1) {
+    if (context.unsupported.length) return;
     const statement = String(source[index] || "").trim();
     const ifStatement = parseVbaIfStatement(statement);
     if (ifStatement) {
@@ -2700,6 +2706,10 @@ function executeVbaAssignmentStatement(statement, context) {
   const targetText = parts.shift();
   const expression = parts.join("=");
   const value = evaluateVbaExpression(expression, context);
+  if (/^Application\.EnableEvents$/i.test(targetText.trim())) {
+    context.eventsDisabled = !vbaTruthy(value);
+    return true;
+  }
   const target = parseVbaRangeTarget(targetText, context);
   if (!target) {
     const variableMatch = String(targetText || "").trim().match(/^([A-Za-z_][A-Za-z0-9_]*)$/);
@@ -2724,15 +2734,16 @@ function vbaVariableKey(name) {
 function parseVbaRangeTarget(targetText, context) {
   let text = String(targetText || "").trim();
   let sheetIndex = state.activeSheetIndex;
+  text = text.replace(/^Application\./i,"");
   text = text.replace(/^(?:Application\.)?(?:ActiveSheet|ThisWorkbook\.ActiveSheet)\./i, "");
   const sheetMatch = text.match(/^(?:(?:ThisWorkbook|ActiveWorkbook)\.)?(?:Worksheets?|Sheets)\(\s*(?:"((?:[^"]|"")*)"|(\d+))\s*\)\.(.+)$/i);
   if (sheetMatch) {
     const sheetName = sheetMatch[1]?.replace(/""/g, '"');
     const sheetNumber = Number(sheetMatch[2]);
     const index = sheetName
-      ? state.model?.sheets?.findIndex((sheet) => sheet.name === sheetName)
-      : Math.max(0, sheetNumber - 1);
-    if (index == null || index < 0) return null;
+      ? state.model?.sheets?.findIndex((sheet) => sheet.name.toUpperCase() === sheetName.toUpperCase())
+      : sheetNumber - 1;
+    if (index == null || index < 0 || !state.model?.sheets?.[index]) return null;
     sheetIndex = index;
     text = sheetMatch[3].trim();
   }
@@ -2884,6 +2895,19 @@ function applyVbaRangePostfix(target, postfix, context) {
     return target;
   }
   while (remaining) {
+    const item = remaining.match(/^(?:Item|Cells)\s*\(([^()]+)\)(?:\.(.*))?$/i);
+    if (item) {
+      const offsets = splitVbaTopLevelArguments(item[1]).map(v=>Number(evaluateVbaExpression(v,context)));
+      const {top,left,right}=target.range;
+      if(!offsets.length||offsets.length>2||!offsets.every(n=>Number.isSafeInteger(n)&&n>0))return null;
+      const width=right-left+1;
+      const row=top+(offsets.length===1?Math.floor((offsets[0]-1)/width):offsets[0]-1);
+      const col=left+(offsets.length===1?(offsets[0]-1)%width:offsets[1]-1);
+      if(row>1048576||col>16384)return null;
+      target.range={sheetIndex:target.sheetIndex,top:row,bottom:row,left:col,right:col};
+      remaining=item[2]||"";
+      continue;
+    }
     const offsetMatch = remaining.match(/^Offset\s*\(([\s\S]*?)\)(?:\.(.*))?$/i);
     if (offsetMatch) {
       applyVbaRangeOffset(target, offsetMatch[1], context);
@@ -3006,14 +3030,33 @@ function executeVbaMethodStatement(statement, context) {
 
 
 
+// Restrict events to writes in the module explicitly run by the user.
+// Opening a workbook, refreshing data or typing in a cell cannot run code.
+function dispatchMacroChange(target, context) {
+  if (context.eventsDisabled || context.handlingChange || context.unsupported.length) return;
+  const handler = context.procedures?.get("worksheet_change");
+  if (!handler || handler.kind !== "sub") return;
+  const range = () => vbaRangeHandle({...target, property:"Value"});
+  context.handlingChange = true;
+  try {
+    callProcedure(handler, ["<Target>"], context, {
+      execute:executeVbaMacroStatementsSequence, evaluate:range, range,
+    });
+  } finally {
+    context.handlingChange = false;
+  }
+}
+
 function applyVbaRangePropertyAssignment(target, value, context) {
   const property = String(target?.property || "Value").toLowerCase();
   if (["value", "value2", "formula", "formula2", "formulalocal", "formula2local", "text"].includes(property)) {
     writeVbaValueToRange(target, value, context);
+    dispatchMacroChange(target, context);
     return true;
   }
   if (["formular1c1", "formula2r1c1", "formular1c1local", "formula2r1c1local"].includes(property)) {
     writeVbaFormulaR1C1ToRange(target, value, context);
+    dispatchMacroChange(target, context);
     return true;
   }
   const permission = property === "columnwidth" || (property === "hidden" && target.range.fullColumn)
@@ -3516,6 +3559,7 @@ function rangeCellCount(range) {
 function evaluateVbaExpression(expression, context) {
   let text = String(expression || "").trim();
   text = trimVbaOuterParentheses(text);
+  if (/^Application\.EnableEvents$/i.test(text)) return !context.eventsDisabled;
   const orParts = splitVbaTopLevelWord(text, "Or");
   if (orParts.length > 1) return orParts.some((part) => vbaTruthy(evaluateVbaExpression(part, context)));
   const andParts = splitVbaTopLevelWord(text, "And");

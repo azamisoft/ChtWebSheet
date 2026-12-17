@@ -2446,6 +2446,9 @@ function selectedShapeForKeyboardSink() {
 function isSelectionKeyboardSinkEligibleActiveElement(element = document.activeElement, options = {}) {
   if (!element || element === document.body || element === document.documentElement) return true;
   if (isSelectionKeyboardSink(element)) return true;
+  // A pending animation frame must not steal Space or arrow keys from
+  // a pane button when the newly selected object is a shape.
+  if (element.closest?.("#shapeSelectionPane")) return false;
   if (element === $sheetHost[0]) return true;
   if (element.closest?.(".sheet-cell[data-row][data-col], .sheet-grid")) return true;
   if (options.allowShape && !isTextEditingTarget(element)) return true;

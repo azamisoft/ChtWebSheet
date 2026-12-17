@@ -15,13 +15,15 @@ function uniqueViewportDrawings(grid) {
   return drawings;
 }
 
-function reconcileViewportGrid(current, next) {
+function reconcileViewportGrid(current, next, editor = null) {
   if (!current || !next || current.tagName !== next.tagName
     || current.getAttribute('data-sheet') !== next.getAttribute('data-sheet')) return false;
 
   const existing = uniqueViewportDrawings(current);
   const incoming = uniqueViewportDrawings(next);
+  // Keep an active editor attached, including its selection and IME state.
   const preserved = new Set();
+  if (editor && editor.parentNode === current) preserved.add(editor);
   const children = Array.from(next.childNodes, (node) => {
     const key = viewportDrawingKey(node);
     const previous = key && incoming.get(key) === node ? existing.get(key) : null;

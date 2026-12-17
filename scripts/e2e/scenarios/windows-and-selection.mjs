@@ -3536,6 +3536,12 @@ async function runWindowsAndSelection(scenarioState) {
   await page.focus("#shapeSelectionPane .shape-selection-pane-row.is-selected [data-shape-selection-pane-object]");
 
 
+  const paneObject = "#shapeSelectionPane .shape-selection-pane-row.is-selected [data-shape-selection-pane-object]";
+  const focusedId = await page.locator(paneObject).getAttribute("data-image-id");
+  const paneFocused = () => page.waitForFunction(({selector,id}) =>
+    document.activeElement?.matches(selector) && document.activeElement.dataset.imageId === id,
+    { selector:paneObject, id:focusedId }, { timeout:5000 });
+  await paneFocused();
   await page.keyboard.press("Space");
 
 
@@ -3548,6 +3554,7 @@ async function runWindowsAndSelection(scenarioState) {
   })));
 
 
+  await paneFocused();
   await page.keyboard.press("Space");
 
 

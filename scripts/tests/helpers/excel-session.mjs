@@ -2,18 +2,24 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
 
-export async function session(t) {
-  const server = await preview({
-    logLevel: "error",
-    preview: { host: "127.0.0.1", port: 0 },
-    build: { outDir: process.env.CWS_DIST_DIR || "dist" },
-  });
-  t.after(() => server.close());
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const p = await browser.newPage({ acceptDownloads: true, viewport: { width: 1420, height: 900 } });
+export async function session(t, peer) {
+  const start = async () => {
+    const server = await preview({
+      logLevel: "error",
+      preview: { host: "127.0.0.1", port: 0 },
+      build: { outDir: process.env.CWS_DIST_DIR || "dist" },
+    });
+    t.after(() => server.close());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    return {
+      context: await browser.newContext({ acceptDownloads: true, viewport: { width: 1420, height: 900 } }),
+      origin: "http://127.0.0.1:" + server.httpServer.address().port,
+    };
+  };
+  const { context, origin } = peer || (await start());
+  const p = await context.newPage();
   p.setDefaultTimeout(12000);
-  const origin = "http://127.0.0.1:" + server.httpServer.address().port;
   const errors = [],
     prompts = [],
     downloads = [];
@@ -70,5 +76,5 @@ export async function session(t) {
     await p.waitForFunction(() => document.querySelector("#statusText")?.textContent.includes("キャンセル"));
   }
   const grid = (a) => p.locator('.sheet-cell[data-address="' + a + '"] .cell-content').textContent();
-  return { p, open, edit, save, errors, prompts, downloads, grid };
+  return { context, origin, p, open, edit, save, errors, prompts, downloads, grid };
 }

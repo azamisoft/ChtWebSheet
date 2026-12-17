@@ -868,3 +868,64 @@ test("P1B numeric bins remain dynamic when sliced on the same field", async (t) 
   assert.equal(await option("group-1").inputValue(), "number");
   assert.deepEqual(errors, []);
 });
+
+test("Calendar comparison follows the previous year across parent levels without mixing regions or missing periods", () => {
+  const layout = {
+    ...base,
+    rows: [0, 2],
+    groups: { 2: { kind: "month", levels: ["year", "quarter", "month"] } },
+    values: [{ field: 1, op: "SUM", show: "yoy", base: 2 }],
+  };
+  const rows = reportMatrix(layout, fields, [...records, ["North", 90, "2027-01-01", 3]], (k) => k);
+  assert.deepEqual(
+    rows.slice(1).map((r) => r.at(-1)),
+    ["", 1, "", "", 2 / 3, ""],
+  );
+});
+test("Contiguous annual comparisons stay editable after Excel reload", async (t) => {
+  const { panel, add, tool, option, save, open, tab, check, errors } = await book(t, false, true);
+  await add(2, "rows");
+  await panel.locator("[data-pivot-zone=rows] .pivot-remove").first().click();
+  await tool("group");
+  await option("group-2").selectOption("year");
+  await tool("show");
+  await option("show-1").selectOption("yoy");
+  await check({ C3: "175.00%" });
+  await tab(0);
+  const bytes = await save();
+  await nativeDefinition("yoy", bytes, /showDataAs="percentDiff"/);
+  await open("year.xlsx", bytes);
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ C3: "175.00%" });
+  assert.equal(await option("show-1").inputValue(), "yoy");
+  assert.deepEqual(errors, []);
+});
+
+test("Refreshing linked slicers drops retired members without widening the other selected values", async (t) => {
+  const { panel, add, insert, save, open, tab, edit, check, errors } = await book(t);
+  await tab(0);
+  await insert();
+  await add(0, "slicers");
+  for (const name of ["North", "West"])
+    await panel.locator('[data-slicer="0"]').getByText(name, { exact: true }).click();
+  await tab(0);
+  await edit("A5", "Central");
+  await tab(2);
+  await panel.locator("[data-pivot-refresh]").click();
+  for (const i of [1, 2]) {
+    await tab(i);
+    await check({ A2: "North", C2: 30, A3: "" });
+  }
+  await tab(0);
+  const bytes = await save();
+  const z = await JSZip.loadAsync(bytes);
+  assert.equal(z.file(/^xl\/pivotTables\/pivotTable\d+.xml$/).length, 2);
+  await open("linked.xlsx", bytes);
+  for (const i of [1, 2]) {
+    await tab(i);
+    await check({ A2: "North", C2: 30, A3: "" });
+    assert.equal(await panel.locator('[data-slicer="0"] [aria-pressed=true]').textContent(), "North");
+  }
+  assert.deepEqual(errors, []);
+});

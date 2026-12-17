@@ -39,16 +39,44 @@ export function readPermissions(sheet, root) {
       lock: passwordDetails(n),
     }));
 }
+// Normalize the entire union before checking access. A malformed part must not
+// accidentally grant edit access to a valid-looking prefix of the reference.
+const compiled = new WeakMap();
+function areas(rule) {
+  const cached = compiled.get(rule);
+  if (cached?.ref === rule.ref) return cached.areas;
+  const list = [];
+  for (const token of rule.ref.trim().split(/\s+/)) {
+    let parts = token.split(":");
+    if (parts.length > 2) return [];
+    if (parts.length === 2 && parts.every((p) => /^\$?[a-z]+$/i.test(p)))
+      parts = [parts[0] + "1", parts[1] + "1048576"];
+    if (parts.length === 2 && parts.every((p) => /^\$?\d+$/.test(p)))
+      parts = ["A" + parts[0], "XFD" + parts[1]];
+    const [a, b = a] = parts.map(parseCorner);
+    if ([a, b].some((p) => !p || p.row < 1 || p.row > 1048576 || p.col < 1 || p.col > 16384)) return [];
+    list.push([
+      Math.min(a.row, b.row),
+      Math.max(a.row, b.row),
+      Math.min(a.col, b.col),
+      Math.max(a.col, b.col),
+    ]);
+  }
+  compiled.set(rule, { ref: rule.ref, areas: list });
+  return list;
+}
 export function rangePermitted(sheet, row, col) {
+  if (!Number.isInteger(row) || !Number.isInteger(col)) return false;
   return (
     sheet?.excelEditRanges?.some((rule) => {
-      if (Object.keys(rule.lock).length && !grants.get(sheet)?.has(rule)) return false;
-      return rule.ref.split(/\s+/).some((ref) => {
-        const [start, end = start] = ref.split(":");
-        const a = parseCorner(start),
-          b = parseCorner(end);
-        return a && b && a.row <= row && row <= b.row && a.col <= col && col <= b.col;
-      });
+      if (!rule.lock || typeof rule.ref !== "string" || rule.lock.securityDescriptor || rule.lock.restricted)
+        return false;
+      if (
+        Object.keys(rule.lock).length &&
+        grants.get(sheet)?.get(rule) !== JSON.stringify([rule.ref, rule.lock])
+      )
+        return false;
+      return areas(rule).some(([t, b, l, r]) => row >= t && row <= b && col >= l && col <= r);
     }) || false
   );
 }
@@ -57,8 +85,8 @@ export function changeRangeGrant(sheet, range) {
     grants.delete(sheet);
     return;
   }
-  if (!grants.has(sheet)) grants.set(sheet, new Set());
-  grants.get(sheet).add(range);
+  if (!grants.has(sheet)) grants.set(sheet, new Map());
+  grants.get(sheet).set(range, JSON.stringify([range.ref, range.lock]));
 }
 export function shiftPermissionAreas(sheet, context, shift) {
   let changed = false;
@@ -71,6 +99,7 @@ export function shiftPermissionAreas(sheet, context, shift) {
         .join(" ");
       if (next !== range.ref) {
         changed = true;
+        grants.get(sheet)?.delete(range);
         range.ref = next;
       }
       return !!next;

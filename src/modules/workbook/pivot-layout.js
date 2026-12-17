@@ -195,3 +195,13 @@ export function reportMatrix(layout, headers, records, label, onGroups) {
   }
   return [uniqueNames(names), ...matrix];
 }
+
+export function tableDataRange(table) {
+  const r = table.range;
+  return {
+    top: r.top,
+    left: r.left,
+    right: r.right,
+    bottom: r.bottom - Number(table.showTotalsRow === true),
+  };
+}

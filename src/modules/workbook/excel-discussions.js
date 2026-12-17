@@ -1,3 +1,4 @@
+import { guid, discussionId } from "./discussion-id.js";
 import {
   add,
   child,
@@ -16,19 +17,6 @@ import { normalizeCommentReplies } from "../ui/annotations-and-cell-format.js";
 const ns = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 const types = "http://schemas.microsoft.com/office/2017/10/relationships/";
 const book = "xl/workbook.xml";
-const guid = () => {
-  const b = crypto.getRandomValues(new Uint8Array(16));
-  b[6] = 64 | (b[6] & 15);
-  b[8] = 128 | (b[8] & 63);
-  return (
-    "{" +
-    [...b]
-      .map((v, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + v.toString(16).padStart(2, "0"))
-      .join("")
-      .toUpperCase() +
-    "}"
-  );
-};
 const root = (tag) => xml("<" + tag + ' xmlns="' + ns + '"/>');
 async function linked(zip, path, kind) {
   const rels = await relationships(zip, path);
@@ -108,7 +96,8 @@ export async function writeDiscussions(zip, model, manifest) {
       const replies = normalizeCommentReplies(cell.comment),
         mapping = new Map();
       for (const reply of replies) {
-        const id = reply.id && !used.has(reply.id) ? reply.id : guid();
+        const existing = discussionId(reply.id);
+        const id = existing && !used.has(existing) ? existing : guid();
         used.add(id);
         mapping.set(reply, id);
         if (reply.id) mapping.set(reply.id, id);

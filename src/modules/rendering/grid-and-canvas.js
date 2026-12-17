@@ -49,6 +49,7 @@ import {
   normalizeCellEditInlineCss,
   normalizeCellEditRichTextForModel,
   renderAutoFillOptions,
+  hideRenderedShapeText,
   toggleCellEditCssForSelection,
 } from "../editing/autofill.js";
 import {
@@ -1566,13 +1567,23 @@ function renderSheet(scrollOverride = null, options = {}) {
   html.push(renderAnnotationEditor(sheet, visibleRange));
   html.push("</div>");
   const markup = html.join("");
+  const editing = state.shapeTextEditor;
+  const editedShape = editing && editing.sheetIndex === state.activeSheetIndex &&
+    sheet.images?.find(image => image.id === editing.imageId);
+  const editor = editedShape ? editing.element : null;
+  const restoreFocus = editor && document.activeElement === editor;
   let reconciled = false;
   if (options.viewportOnly) {
     const template = document.createElement("template");
     template.innerHTML = markup;
-    reconciled = reconcileViewportGrid($sheetHost[0]?.firstElementChild, template.content.firstElementChild);
+    reconciled = reconcileViewportGrid($sheetHost[0]?.firstElementChild, template.content.firstElementChild, editor);
   }
   if (!reconciled) $sheetHost.html(markup);
+  if (editor && state.shapeTextEditor === editing) {
+    if (!editor.isConnected) $sheetHost[0].querySelector(".sheet-grid")?.append(editor);
+    hideRenderedShapeText(editedShape);
+    if (restoreFocus && document.activeElement !== editor) editor.focus({ preventScroll: true });
+  }
   if (!state.imageTransform || state.imageTransform.mode !== "line-point") {
     removeLineConnectionPreviewOverlay();
   }

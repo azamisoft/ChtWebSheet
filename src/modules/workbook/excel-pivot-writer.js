@@ -3,7 +3,7 @@ import { dateStamp, compileNativeFields, cacheFieldXml } from "./excel-pivot-fie
 import { timelineFilters, writeTimelines } from "./excel-timelines.js";
 
 import { dataPresentation, repeatLabels } from "./pivot-presentation.js";
-import { rowWidth, periods } from "./pivot-analytics.js";
+import { rowWidth, periods, groupValue } from "./pivot-analytics.js";
 import { resolvePivotSheet, livePivotRange } from "./pivot-dependencies.js";
 import {
   add,
@@ -92,9 +92,7 @@ export function nativePivotPlan(model, sheet, table, resolve) {
   // Never publish an editable native report whose refresh would use a
   // different grain or denominator than the cells displayed in CWS.
   if (
-    layout.values.some(
-      (v) => v.show === "yoy" || (v.base != null && ![...layout.rows, ...layout.columns].includes(v.base)),
-    ) ||
+    layout.values.some((v) => v.base != null && ![...layout.rows, ...layout.columns].includes(v.base)) ||
     Object.values(layout.subtotals || {}).some((t) => t.op !== "auto" && !Object.hasOwn(opNames, t.op))
   )
     return null;
@@ -144,7 +142,11 @@ export function nativePivotPlan(model, sheet, table, resolve) {
       new Set(fields.map(itemKey)).size !== fields.length
     )
       return null;
-    projection = { rows: [fields, ...records.map((row) => row.slice())], previous: spec.snapshot };
+    projection = {
+      edges: spec.modelEdges,
+      rows: [fields, ...records.map((row) => row.slice())],
+      previous: spec.snapshot,
+    };
   }
   // Collapse equivalent ISO, displayed and serial dates into the same
   // shared-item id. Keep the source worksheet cells in their original type.
@@ -185,6 +187,29 @@ export function nativePivotPlan(model, sheet, table, resolve) {
       colItems = native.indexes(native.columnsAxis, cg);
     },
   );
+  // Excel percentDiff(previous) is only equivalent for consecutive year buckets.
+  // Validate the displayed series including filters, missing periods and sorting.
+  if (layout.values.some((v) => v.show === "yoy")) {
+    for (const v of layout.values) {
+      if (v.show !== "yoy") continue;
+      const base =
+        v.base ??
+        [...layout.rows, ...layout.columns].find((i) => periods.includes(layout.groups?.[i]?.kind)) ??
+        layout.rows.at(-1) ??
+        layout.columns.at(-1);
+      if (layout.groups?.[base]?.kind !== "year" || layout.groups[base].levels) return null;
+      const years = [...new Set(records.map((row) => groupValue(row[base], layout.groups[base])))].sort();
+      if (years.length < 2 || years.some((y, i) => !/^\d{4}$/.test(y) || (i && +y !== +years[i - 1] + 1)))
+        return null;
+      Object.assign(v, { show: "changePct", base });
+    }
+    if (
+      JSON.stringify(
+        reportMatrix(layout, fields, records, (key) => pivotLabels[key]?.[0] ?? key)?.slice(1),
+      ) !== JSON.stringify(matrix?.slice(1))
+    )
+      return null;
+  }
   // Excel may expand a column hierarchy to several header rows on
   // refresh, and may suppress repeating labels in tabular layout.
   const depth = table.pivotLayout ? 1 : (table.pivotHeaderDepth ?? 1);

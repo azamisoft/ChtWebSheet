@@ -1,6 +1,6 @@
 import { updateCellModel } from "../editing/pointers-and-formula-evaluation.js";
 import { child, xml, serialize } from "./excel-xml.js";
-import { initialLayout } from "./pivot-layout.js";
+import { initialLayout, tableDataRange } from "./pivot-layout.js";
 
 // Native parts keep the names used at import. Resolve them against the live
 // sheet at export without modifying the snapshot used by Undo.
@@ -11,15 +11,7 @@ export function resolvePivotSheet(model, spec) {
   if (spec.sheetId) return model.sheets.find((s) => s.pivotIdentity?.id === spec.sheetId);
   return model.sheets.find((s) => s.name === spec.sheet);
 }
-export function tableDataRange(table) {
-  const r = table.range;
-  return {
-    top: r.top,
-    left: r.left,
-    right: r.right,
-    bottom: r.bottom - Number(table.showTotalsRow === true),
-  };
-}
+export { tableDataRange };
 export function livePivotRange(source, spec) {
   if (!spec.sourceTable) return spec.range;
   const t = source?.tables?.find(

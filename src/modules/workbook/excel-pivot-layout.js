@@ -45,9 +45,12 @@ export function writePivotLayouts(root, sheet, plans, model) {
     const linked = table.pivotSource
       ? charts.flatMap(({ chart }, i) => (chart.pivotId === table.id ? [i] : []))
       : [];
-    if (linked.length || Object.keys(styles || {}).length)
+    const comparisons =
+      table.pivotLayout?.values?.flatMap((v, i) => (v.show === "yoy" ? [{ i, field: v.field }] : [])) || [];
+    if (linked.length || comparisons.length || Object.keys(styles || {}).length)
       controls.push({
         range: table.range,
+        comparisons,
         styles,
         linked,
         members: linked.length ? table.pivotMembers : undefined,
@@ -119,10 +122,19 @@ export function readPivotLayouts(root, sheet, model) {
     }
     if (payload.controls) {
       const charts = (sheet.images || []).filter((image) => image.chart);
-      for (const { range, styles, linked, members } of payload.controls) {
+      for (const { range, styles, linked, members, comparisons } of payload.controls) {
         const table = sheet.tables?.find((t) => t.range && same(t.range, range));
         if (!table) continue;
         const layout = table.pivotLayout || table.pivotSource?.layout;
+        for (const { i, field } of comparisons || []) {
+          const value = layout?.values?.[i];
+          if (
+            value?.field === field &&
+            value?.show === "changePct" &&
+            layout.groups?.[value.base]?.kind === "year"
+          )
+            value.show = "yoy";
+        }
         for (const [k, s] of Object.entries(styles || {})) {
           if (!validStyle(s)) continue;
           const field = Number(k);

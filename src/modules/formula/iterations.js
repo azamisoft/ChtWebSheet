@@ -1,37 +1,57 @@
 // HyperFormula marks cycles before evaluation. Reduce just the strongly
-// connected components to numeric inputs in this transient graph. Rebuild
+// connected components to scalar inputs in this transient graph. Rebuild
 // from the unchanged source cells on edit so a broken cycle is detached.
 const outcomes = new WeakMap();
 const id = (a) => a.sheet + ":" + a.row + ":" + a.col;
 export function iterationStatus(hf, address) {
   return outcomes.get(hf)?.get(id(address));
 }
-function components(nodes) {
-  let serial = 0;
-  const active = [],
-    groups = [];
-  function visit(n) {
-    n.low = n.index = ++serial;
-    n.active = true;
-    active.push(n);
-    for (const dep of n.deps) {
-      if (!dep.index) {
-        visit(dep);
-        n.low = Math.min(n.low, dep.low);
-      } else if (dep.active) n.low = Math.min(n.low, dep.index);
+// Postorder on the transposed graph puts each component's dependencies
+// ahead of its consumers. Neither pass consumes the JS call stack.
+export function cycleComponents(nodes) {
+  const reverse = new Map(),
+    order = [],
+    seen = new Set(),
+    result = [];
+  for (const n of nodes.values()) reverse.set(n, []);
+  for (const n of nodes.values()) for (const child of n.deps) reverse.get(child).push(n);
+  for (const start of nodes.values()) {
+    if (seen.has(start)) continue;
+    seen.add(start);
+    const stack = [{ node: start, i: 0 }];
+    while (stack.length) {
+      const frame = stack.at(-1),
+        links = reverse.get(frame.node);
+      if (frame.i === links.length) {
+        order.push(stack.pop().node);
+        continue;
+      }
+      const child = links[frame.i++];
+      if (!seen.has(child)) {
+        seen.add(child);
+        stack.push({ node: child, i: 0 });
+      }
     }
-    if (n.index !== n.low) return;
-    const group = [];
-    do {
-      const curr = active.pop();
-      curr.active = false;
-      group.push(curr);
-    } while (group.at(-1) !== n);
-    if (group.length > 1 || n.deps.has(n)) groups.push(group.reverse());
   }
-  for (const n of nodes.values()) if (!n.index) visit(n);
-  return groups;
+  seen.clear();
+  while (order.length) {
+    const start = order.pop();
+    if (seen.has(start)) continue;
+    const group = [],
+      stack = [start];
+    while (stack.length) {
+      const n = stack.pop();
+      if (seen.has(n)) continue;
+      seen.add(n);
+      group.push(n);
+      for (const child of n.deps) stack.push(child);
+    }
+    if (group.length > 1 || start.deps.has(start)) result.push(group);
+  }
+  return result;
 }
+const scalar = (value) => Number.isFinite(value) || typeof value === "string" || typeof value === "boolean";
+const literal = (value) => (typeof value === "string" ? "'" + value : value);
 export function iterateFormulas(hf, model) {
   const calc = model.calcProperties;
   if (!calc?.iterate) return;
@@ -48,7 +68,7 @@ export function iterateFormulas(hf, model) {
         at,
         formula: hf.getCellFormula(at),
         deps: new Set(),
-        value: Number.isFinite(c.cached) ? c.cached : 0,
+        value: scalar(c.cached) ? c.cached : 0,
       });
     }
   }
@@ -56,22 +76,27 @@ export function iterateFormulas(hf, model) {
     const stack = hf.getCellPrecedents(n.at);
     while (stack.length) {
       const ref = stack.pop();
-      if (ref.start) stack.push(...hf.getCellPrecedents(ref));
-      else if (nodes.has(id(ref))) n.deps.add(nodes.get(id(ref)));
+      if (ref.start) {
+        for (const dep of hf.getCellPrecedents(ref)) stack.push(dep);
+      } else if (nodes.has(id(ref))) n.deps.add(nodes.get(id(ref)));
     }
   }
-  for (const group of components(nodes)) {
+  for (const group of cycleComponents(nodes)) {
     const put = (n, v) => hf.setCellContents(n.at, [[v]]);
-    hf.batch(() => group.forEach((n) => put(n, n.value)));
+    hf.batch(() => group.forEach((n) => put(n, literal(n.value))));
     let ok = false;
     try {
       outer: for (let i = 0; i < (calc.iterateCount ?? 100); i++) {
         let delta = 0;
         for (const n of group) {
           const value = hf.calculateFormula(n.formula, n.at.sheet);
-          if (!Number.isFinite(value)) break outer;
-          delta = Math.max(delta, Math.abs(n.value - value));
-          if (n.value !== value) put(n, value);
+          if (!scalar(value)) break outer;
+          if (n.value !== value) {
+            const change =
+              Number.isFinite(value) && Number.isFinite(n.value) ? Math.abs(n.value - value) : Infinity;
+            delta = Math.max(delta, change);
+            put(n, literal(value));
+          }
           n.value = value;
         }
         if (delta <= (calc.iterateDelta ?? 0.001)) {

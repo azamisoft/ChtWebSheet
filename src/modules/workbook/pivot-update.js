@@ -30,6 +30,7 @@ import { arrayCell } from "../formula/excel-arrays.js";
 import {
   bounded,
   sourceKey,
+  itemKey,
   intersects,
   reportStamp,
   reportMatrix,
@@ -79,6 +80,15 @@ function prepare(sheet, table, index, layout, data, label, create = false) {
     throw Error(label("invalid"));
   if (!create && (!table.pivotStamp || reportStamp(sheet, old) !== table.pivotStamp))
     throw Error(label("changed"));
+  // Do not widen an entirely missing selection to all items on refresh.
+  for (const key of ["filters", "selections"]) {
+    for (const [field, chosen] of Object.entries(layout[key] || {})) {
+      const live = new Set(data.records.map((row) => itemKey(row[field])));
+      const kept = chosen.filter((item) => live.has(item));
+      if (kept.length && kept.length !== chosen.length)
+        layout = { ...layout, [key]: { ...layout[key], [field]: kept } };
+    }
+  }
   let chartMembers;
   const output = reportMatrix(layout, data.headers, data.records, label, (rows, columns, detail) => {
     if (!rows.length) return;
@@ -182,6 +192,8 @@ export function updateReport(target, next, link, label) {
   const data = readPivotSource(target.pivotSource);
   if (!data) throw Error(label("invalid"));
   const plans = [];
+  const key = (t) => JSON.stringify([t.pivotSource.sourceTable, t.pivotSource.modelEdges]);
+  const projections = new Map([[key(target), data]]);
   state.model.sheets.forEach((sheet, index) => {
     for (const table of sheet.tables || []) {
       if (
@@ -216,7 +228,15 @@ export function updateReport(target, next, link, label) {
           }
         }
       }
-      const plan = prepare(sheet, table, index, layout, data, label);
+      const id = key(table);
+      if (!projections.has(id)) projections.set(id, readPivotSource(table.pivotSource));
+      const projection = projections.get(id);
+      if (!projection) throw Error(label("invalid"));
+      // Connected reports can pin different joins. Never use another report's rows.
+      const field = link?.timeline ?? link?.field;
+      if (table !== target && field != null && projection.headers[field] !== data.headers[field])
+        throw Error(label("invalid"));
+      const plan = prepare(sheet, table, index, layout, projection, label);
       if (plans.some((p) => p.sheet === sheet && intersects(plan.range, p.range)))
         throw Error(label("occupied"));
       plans.push(plan);

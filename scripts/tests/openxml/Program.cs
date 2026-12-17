@@ -18,8 +18,8 @@ names = [.. names, "timeline", "dynamic", "floating","percent"];
 names = [.. names, "timeline-again", "members", "members-again", "grouped", "calendar", "subtotal-field"];
 names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","btn","check","spark","prop","table","visibility","getpivot","threed" }.Select(n => "office-" + n)];
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
-names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
-names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
+names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external","span"}.Select(n => "engine-" + n)];
+names = [.. names,"compact","dependent","rank","running","changePct","yoy","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
 names = [.. names, "design-connector", "design-paragraphs", "design-hierarchy", "design-advanced", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
@@ -115,6 +115,8 @@ foreach (var path in paths)
       "engine-external" => book.ExternalWorkbookParts.Count()==1 && book.ExternalWorkbookParts.Single().ExternalRelationships.Count()==1,
       "engine-references" => sheets.SelectMany(s => s.TableDefinitionParts).Count()==1,
       "engine-nested" or "engine-groups" => book.CellMetadataPart != null && Nodes(sheets[0],"f")>0,
+      "engine-span" => sheets.Count==4 && book.Workbook.CalculationProperties?.Iterate?.Value == true && Nodes(sheets[0],"f")>=4,
+      "yoy" => SharesCache(1) && pivots[0].PivotTableDefinition.OuterXml.Contains("percentDiff"),
       "engine-iterations" => book.Workbook.CalculationProperties?.Iterate?.Value == true,
       "engine-dates" => book.Workbook.WorkbookProperties?.Date1904?.Value == true,
       "office-table" => sheets[0].TableDefinitionParts.Count()==1,

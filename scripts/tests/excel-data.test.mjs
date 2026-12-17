@@ -148,7 +148,7 @@ test("VBA calls parameterized procedures with local variables, Set, With, and no
     {
       id: "m1",
       name: "Calculate",
-      code: 'Sub Dangerous()\nRange("B2") = 123\nEnd Sub\nSub Calculate()\n n = 2\n Call Bump(n)\n Set dest = Range("F2")\n With dest\n .Value = Multiply(n, 4)\n End With\nEnd Sub\nSub Bump(ByRef n As Long)\n n = n + 1\nEnd Sub\nFunction Multiply(ByVal x As Long, Optional ByVal y As Long = 2) As Long\n Multiply = x * y\nEnd Function',
+      code: 'Sub Dangerous()\nRange("B2") = 123\nEnd Sub\nSub Calculate()\n Application.Worksheets("sales").Range("B1:C2").Cells(2,2).Value2 = 21\n Application.EnableEvents = False\n n = 2\n Call Bump(n)\n Set dest = Range("F2")\n With dest\n .Value = Multiply(n, 4)\n End With\nEnd Sub\nPrivate Sub Worksheet_Change(ByVal Target As Range)\n Range("D2").Value = Target.Value2 + 1\nEnd Sub\nSub Bump(ByRef n As Long)\n n = n + 1\nEnd Sub\nFunction Multiply(ByVal x As Long, Optional ByVal y As Long = 2) As Long\n Multiply = x * y\nEnd Function',
     },
   ];
   await open("code.html", standalone(model));
@@ -156,11 +156,13 @@ test("VBA calls parameterized procedures with local variables, Set, With, and no
   await p.click('[data-ribbon-command="view-macros"]');
   await p.click('[data-data-dialog-action="macro-run"]');
   assert.equal(await grid("F2"), "12");
+  assert.equal(await grid("C2"), "21");
+  assert.equal(await grid("D2"), "22");
   assert.equal(await grid("B2"), "2");
   assert.deepEqual(errors, []);
 });
 test("binary downloads have native signatures and preserve original bytes until a cell changes", async (t) => {
-  const { open, save, grid, edit, errors } = await session(t);
+  const { open, save, grid, edit, errors, prompts } = await session(t);
   for (const format of ["xls", "xlsb"]) {
     await open("start.xlsx", await base().xlsx.writeBuffer());
     const bytes = await save(format);
@@ -169,8 +171,24 @@ test("binary downloads have native signatures and preserve original bytes until 
     await open("binary." + format, bytes);
     assert.equal(await grid("B2"), "2");
     assert.ok((await save(format)).equals(bytes));
+    const count = prompts.length;
     await edit("B2", "17");
     const updated = await save(format);
+    assert.equal(prompts.length, count, format + " rebuilt");
+    if (format === "xls") {
+      assert.equal(updated.length, bytes.length);
+      assert.ok(updated.filter((v, j) => v !== bytes[j]).length <= 8);
+    } else {
+      const a = await JSZip.loadAsync(bytes),
+        b = await JSZip.loadAsync(updated);
+      for (const name of Object.keys(a.files))
+        if (a.file(name) && !name.endsWith("/sheet1.bin"))
+          assert.deepEqual(
+            await a.file(name).async("nodebuffer"),
+            await b.file(name).async("nodebuffer"),
+            name,
+          );
+    }
     assert.equal(XLSX.read(updated, { type: "buffer" }).Sheets.Sales.B2.v, 17);
     await open("check." + format, updated);
     assert.equal(await grid("B2"), "17");
@@ -222,7 +240,8 @@ async function thread(p) {
   await p.waitForSelector("#cellCommentThreadPopup");
 }
 test("thread authors, identifiers, appended replies and resolution survive a second save", async (t) => {
-  const { open, p, save, errors } = await session(t);
+  const ui = await session(t);
+  const { open, p, save, errors } = ui;
   await open("review.xlsx", await base().xlsx.writeBuffer());
   const model = await modelOf(save);
   model.sheets[0].cells["2:1"].comment = {
@@ -237,12 +256,28 @@ test("thread authors, identifiers, appended replies and resolution survive a sec
   const path = "xl/threadedComments/threadedComment1.xml";
   const original = one(await part(first, path), "threadedComment").getAttribute("id");
   await open("discuss.xlsx", bytes);
-  await thread(p);
+  const other = await session(t, ui);
+  await other.open("copy.xlsx", bytes);
+  const sync = '[data-comment-thread-action="sync"]';
+  for (const page of [other.p, p]) {
+    await thread(page);
+    assert.equal(await page.getAttribute(sync, "aria-pressed"), "false");
+    await page.click(sync);
+    assert.equal(await page.getAttribute(sync, "aria-pressed"), "true");
+  }
+  await other.p.fill("#cellCommentThreadPopup textarea", "unsent");
   assert.deepEqual(await posts(p), ["Review?", "OK"]);
   await p.fill("#cellCommentThreadPopup textarea", "Thanks");
   await p.click('[data-comment-thread-action="reply"]');
   await thread(p);
   await p.click('[data-comment-thread-action="resolve"]');
+  await other.p.waitForSelector('[data-comment-thread-action="resolve"][aria-pressed="true"]');
+  assert.deepEqual(await posts(other.p), ["Review?", "OK", "Thanks"]);
+  assert.equal(await other.p.inputValue("#cellCommentThreadPopup textarea"), "unsent");
+  await other.p.click(sync);
+  const copy = await JSZip.loadAsync(await other.save());
+  const peerComments = all(await part(copy, path), "threadedComment");
+  assert.equal(peerComments.length, 3);
   const result = await save(),
     z = await emit("threads", result);
   const comments = all(await part(z, path), "threadedComment");
@@ -250,6 +285,10 @@ test("thread authors, identifiers, appended replies and resolution survive a sec
   assert.equal(comments[0].getAttribute("id"), original);
   assert.equal(comments[0].getAttribute("done"), "1");
   assert.equal(comments[2].getAttribute("parentId"), original);
+  assert.equal(comments[2].getAttribute("id"), peerComments[2].getAttribute("id"));
+  for (const post of comments)
+    assert.match(post.getAttribute("id"), /^\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$/);
+  assert.deepEqual(other.errors, []);
   assert.deepEqual(
     all(await part(z, "xl/persons/person.xml"), "person")
       .slice(0, 2)
@@ -515,7 +554,7 @@ test("unsupported VBA does not advance last success or write the result as plain
     {
       id: "local",
       name: "BadCommand",
-      code: 'Sub BadCommand()\nRange("B2") = UnsupportedFunction(42)\nEnd Sub',
+      code: 'Sub BadCommand()\nRange("B2") = 999\nRange("B3") = UnsupportedFunction(42)\nEnd Sub',
     },
   ];
   await open("fail.html", standalone(model));
@@ -595,8 +634,96 @@ test("macro-enabled templates keep the opaque project and its relationship acros
     const out = await JSZip.loadAsync(bytes);
     assert.deepEqual(await out.file("xl/vbaProject.bin").async("nodebuffer"), payload);
     const rels = await part(out, "xl/_rels/workbook.xml.rels");
-    assert.equal(all(rels, "Relationship").filter((r) => r.getAttribute("Type").endsWith("/vbaProject")).length, 1);
+    assert.equal(
+      all(rels, "Relationship").filter((r) => r.getAttribute("Type").endsWith("/vbaProject")).length,
+      1,
+    );
     await open("retained." + format, bytes);
   }
+  assert.deepEqual(errors, []);
+});
+
+test("M nested expansion and grouped DAX measures refresh after an Excel round trip", async (t) => {
+  const { p, open, save, edit, grid, errors } = await session(t);
+  const b = base();
+  b.getWorksheet(1).addTable({
+    name: "SalesData",
+    ref: "A1",
+    columns: [{ name: "Key" }, { name: "Qty" }],
+    rows: [
+      ["A", 2],
+      ["B", 3],
+    ],
+  });
+  await open("linked.xlsx", await b.xlsx.writeBuffer());
+  await go(p, "D1");
+  await query(
+    p,
+    'let T=Excel.CurrentWorkbook(){[Name="SalesData"]}[Content], J=Table.NestedJoin(T,{"Key"},T,{"Key"},"Items",JoinKind.LeftOuter) in Table.ExpandTableColumn(J,"Items",{"Qty"},{"Units"})',
+    "M",
+  );
+  assert.equal(await grid("F3"), "3");
+  await go(p, "D6");
+  await query(
+    p,
+    'DEFINE MEASURE SalesData[Units]=SUM(SalesData[Qty]) EVALUATE SUMMARIZECOLUMNS(SalesData[Key],"Projected",VAR total=[Units] RETURN total*2)',
+    "DAX",
+  );
+  assert.equal(await grid("E8"), "6");
+  await open("saved.xlsx", await save());
+  await edit("B3", "7");
+  for (const sel of [
+    '[data-ribbon-tab="data"]',
+    '[data-ribbon-command="data-refresh-menu"]',
+    '[data-data-menu-action="refresh-all"]',
+  ])
+    await p.click(sel);
+  await p.waitForFunction(
+    () => document.querySelector('.sheet-cell[data-address="E8"] .cell-content')?.textContent === "14",
+  );
+  assert.equal(await grid("F3"), "7");
+  assert.deepEqual(errors, []);
+});
+
+test("Workbook benchmark records heap and validates long dependencies plus shared images on three sequential saves", async (t) => {
+  const { open, save, p, errors } = await session(t);
+  const b = base(),
+    s = b.getWorksheet(1);
+  const rows = 1800,
+    count = 120;
+  s.getCell("C1").value = 1;
+  for (let i = 2; i <= rows; i++) s.getCell("C" + i).value = { formula: "C" + (i - 1) + "+1", result: i };
+  const id = b.addImage({
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXgAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+    extension: "png",
+  });
+  for (let j = 0; j < count; j++)
+    s.addImage(id, { tl: { col: 4, row: 10 * j }, br: { col: 5, row: 10 * j + 1 }, editAs: "twoCell" });
+  const cdp = await p.context().newCDPSession(p),
+    metrics = [];
+  const start = performance.now();
+  await open("load.xlsx", await b.xlsx.writeBuffer());
+  const loadMs = Math.round(performance.now() - start);
+  let bytes;
+  for (let i = 0; i < 3; i++) {
+    const now = performance.now();
+    bytes = await save();
+    const saveMs = Math.round(performance.now() - now);
+    await cdp.send("HeapProfiler.collectGarbage");
+    const heap = await cdp.send("Runtime.getHeapUsage");
+    metrics.push({ saveMs, bytes: bytes.length, heapMiB: Math.round(heap.usedSize / 1048576) });
+    const z = await JSZip.loadAsync(bytes);
+    assert.equal(z.file(/^xl\/media\/[^/]+\.png$/).length, 1);
+    assert.equal(all(await part(z, drawingPath), "pic").length, count);
+    const cell = (await part(z, sheetPath)).querySelector('c[r="C' + rows + '"]');
+    assert.equal(one(cell, "f").textContent, "C" + (rows - 1) + "+1");
+    assert.equal(+one(cell, "v").textContent, rows);
+  }
+  console.log("CWS-BENCH", JSON.stringify({ rows, count, loadMs, metrics }));
+  await open("reload.xlsx", bytes);
+  assert.equal((await modelOf(save)).sheets[0].images.length, count);
   assert.deepEqual(errors, []);
 });

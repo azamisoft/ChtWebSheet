@@ -149,6 +149,128 @@ function transform(op, args) {
   const select = (keys) => keys.map((k) => col(t, k));
   const keep = (rs) => dataset(cols, rs, t.name);
   switch (op) {
+    case "table.nestedjoin":
+    case "table.join": {
+      const right = tab(c),
+        li = select([b].flat()),
+        ri = [args[3]].flat().map((k) => col(right, k));
+      const nested = op === "table.nestedjoin";
+      const kind = args[nested ? 5 : 4] ?? (nested ? "leftouter" : "inner");
+      if (
+        !li.length ||
+        li.length !== ri.length ||
+        args.length > (nested ? 6 : 5) ||
+        !["leftouter", "inner", "leftanti", "leftsemi", "fullouter", "rightouter"].includes(kind)
+      )
+        reject(op);
+      if (new Set(li).size !== li.length || new Set(ri).size !== ri.length) reject(op);
+      const key = (r, idx) => JSON.stringify(idx.map((i) => r[i]));
+      const index = new Map(),
+        seen = new Set(),
+        output = [];
+      for (const r of right.rows) {
+        const k = key(r, ri);
+        if (!index.has(k)) index.set(k, []);
+        index.get(k).push(r);
+      }
+      const shared = new Map(
+        ri.flatMap((n, j) => (id(right.columns[n]) === id(cols[li[j]]) ? [[n, li[j]]] : [])),
+      );
+      const extra = right.columns.flatMap((_, i) => (shared.has(i) ? [] : [i]));
+      const emit = (left, hits) => {
+        if (nested) output.push([...left, dataset(right.columns, hits, right.name)]);
+        else if (!hits.length) output.push([...left, ...extra.map(() => null)]);
+        else
+          for (const hit of hits) {
+            const merged = left.slice();
+            for (const [src, dst] of shared) merged[dst] ??= hit[src];
+            output.push([...merged, ...extra.map((i) => hit[i])]);
+          }
+      };
+      for (const r of rows) {
+        const k = key(r, li),
+          hits = index.get(k) || [];
+        seen.add(k);
+        if (kind === "leftanti" || kind === "leftsemi") {
+          if (!!hits.length === (kind === "leftsemi")) nested ? emit(r, hits) : output.push(r);
+        } else if (hits.length || kind === "leftouter" || kind === "fullouter") emit(r, hits);
+      }
+      if (kind === "rightouter" || kind === "fullouter")
+        for (const [k, hits] of index)
+          if (!seen.has(k))
+            emit(
+              cols.map(() => null),
+              hits,
+            );
+      return dataset(
+        nested
+          ? [...cols, args[4]]
+          : kind.startsWith("lefta") || kind === "leftsemi"
+            ? cols
+            : [...cols, ...extra.map((i) => right.columns[i])],
+        output,
+      );
+    }
+    case "table.expandtablecolumn": {
+      const key = col(t, b),
+        fields = [c].flat(),
+        headers = args[3] || fields;
+      if (fields.length !== headers.length) reject(op);
+      const replace = (r, items) => [...r.slice(0, key), ...items, ...r.slice(key + 1)];
+      return dataset(
+        replace(cols, headers),
+        rows.flatMap((row) => {
+          const nested = tab(row[key]);
+          const indexes = fields.map((h) => col(nested, h));
+          return nested.rows.length
+            ? nested.rows.map((r) =>
+                replace(
+                  row,
+                  indexes.map((i) => r[i]),
+                ),
+              )
+            : [
+                replace(
+                  row,
+                  fields.map(() => null),
+                ),
+              ];
+        }),
+      );
+    }
+    case "table.addindexcolumn": {
+      const step = numeric(args[3] ?? 1),
+        start = numeric(c ?? 0);
+      return dataset(
+        [...cols, b],
+        rows.map((r, i) => [...r, start + i * step]),
+      );
+    }
+    case "table.filldown":
+    case "table.fillup": {
+      const next = rows.map((r) => r.slice());
+      const ordered = op === "table.fillup" ? next.slice().reverse() : next;
+      for (const i of select([b].flat())) {
+        let prior = null;
+        for (const r of ordered)
+          if (r[i] == null) r[i] = prior;
+          else prior = r[i];
+      }
+      return keep(next);
+    }
+    case "table.unpivot":
+    case "table.unpivotothercolumns": {
+      const keys = select([b].flat());
+      const idx = cols.map((_, i) => i);
+      const values = idx.filter((i) => keys.includes(i) === (op === "table.unpivot"));
+      const dims = idx.filter((i) => !values.includes(i));
+      return dataset(
+        [...dims.map((i) => cols[i]), c, args[3]],
+        rows.flatMap((r) =>
+          values.filter((i) => r[i] != null).map((i) => [...dims.map((j) => r[j]), cols[i], r[i]]),
+        ),
+      );
+    }
     case "table.selectrows":
       return keep(rows.filter((r) => b({ t, r })));
     case "table.firstn":
@@ -222,7 +344,62 @@ function transform(op, args) {
 }
 function invoke(op, args, ctx) {
   const arg = (i) => args[i]?.(ctx);
-  if (op === "if") return arg(0) ? arg(1) : arg(2);
+  if (op === "if") return arg(0) ? arg(1) : (arg(2) ?? null);
+  if (op === "coalesce") {
+    for (const fn of args) {
+      const result = fn(ctx);
+      if (result != null) return result;
+    }
+    return null;
+  }
+  if (op === "isblank") return arg(0) == null;
+  if (op === "selectedvalue" || op === "hasonevalue" || op === "values") {
+    const list = arg(0);
+    if (!Array.isArray(list)) reject(op);
+    const distinct = [...new Set(list)];
+    if (op === "values")
+      return dataset(
+        [args[0].column || "Value"],
+        distinct.map((v) => [v]),
+      );
+    return op === "hasonevalue"
+      ? distinct.length === 1
+      : distinct.length === 1
+        ? distinct[0]
+        : (arg(1) ?? null);
+  }
+  if (op === "summarizecolumns") {
+    const groups = [];
+    while (args[groups.length]?.column) groups.push(args[groups.length]);
+    if (
+      !groups.length ||
+      groups.some((g) => g.table !== groups[0].table) ||
+      (args.length - groups.length) % 2
+    )
+      reject(op);
+    const source = tab(ctx.lookup(groups[0].table, ctx)),
+      rows = new Map();
+    const offsets = groups.map((g) => col(source, g.column));
+    for (const r of source.rows) {
+      const key = offsets.map((i) => r[i]);
+      rows.set(JSON.stringify(key), key);
+    }
+    const names = [],
+      calcs = [];
+    for (let i = groups.length; i < args.length; i += 2) {
+      names.push(arg(i));
+      calcs.push(args[i + 1]);
+    }
+    const result = [];
+    for (const keys of rows.values()) {
+      const filters = groups.map((g, i) =>
+        Object.assign((scope) => g(scope) === keys[i], { fields: [id(JSON.stringify([g.table, g.column]))] }),
+      );
+      const vals = calcs.map((f) => f({ ...ctx, filters: [...ctx.filters, ...filters] }));
+      if (!vals.length || vals.some((v) => v != null)) result.push([...keys, ...vals]);
+    }
+    return dataset([...groups.map((g) => g.column), ...names], result);
+  }
   if (op === "divide") return numeric(arg(1)) === 0 ? (arg(2) ?? null) : numeric(arg(0)) / numeric(arg(1));
   if (op === "calculate") {
     // Replace inherited column filters, not peer arguments of this call.
@@ -354,6 +531,22 @@ function parse(text, dax) {
     return items;
   }
   function primary() {
+    if (dax && peek() === "var") {
+      const bindings = [];
+      while (accept("var")) {
+        const key = id(take());
+        expect("=");
+        bindings.push([key, expr()]);
+      }
+      expect("return");
+      const body = expr();
+      return (ctx) => {
+        const vars = new Map(ctx.vars),
+          scope = { ...ctx, vars };
+        for (const [k, f] of bindings) vars.set(k, f(scope));
+        return body(scope);
+      };
+    }
     if (accept("let")) {
       const steps = [];
       do {
@@ -413,6 +606,7 @@ function parse(text, dax) {
     }
     if (op === "true" || op === "false") return () => op === "true";
     if (op === "null") return () => null;
+    if (!dax && op.startsWith("joinkind.")) return () => op.slice(9);
     if (op === "type") {
       accept("nullable");
       const kind = take();
@@ -421,7 +615,11 @@ function parse(text, dax) {
     if (op.endsWith(".type")) return () => k;
     if (op === "order.descending" || op === "order.ascending")
       return () => (op === "order.descending" ? -1 : 1);
-    if (s.startsWith("[")) return ({ t, r }) => (r ? at(t, r, field(s)) : get(tab(t), field(s)));
+    if (s.startsWith("["))
+      return (ctx) => {
+        if (dax && measures.has(id(field(s)))) return measure(id(field(s)), ctx);
+        return ctx.r ? at(ctx.t, ctx.r, field(s)) : get(tab(ctx.t), field(s));
+      };
     if (accept("(")) {
       const args = list(")", dax && op === "calculate");
       if (dax && op === "keepfilters") {
@@ -439,13 +637,17 @@ function parse(text, dax) {
     }
     if (tokens[i]?.startsWith("[")) {
       const c = field(take());
-      return (ctx) => {
-        if (!dax) return get(tab(ctx.lookup(k, ctx)), c);
-        if (ctx.r) return at(ctx.t, ctx.r, id(ctx.t.name) === op ? c : k + "." + c);
-        return get(tab(ctx.lookup(k, ctx)), c);
-      };
+      return Object.assign(
+        (ctx) => {
+          if (!dax) return get(tab(ctx.lookup(k, ctx)), c);
+          if (measures.has(id(c))) return measure(id(c), ctx);
+          if (ctx.r) return at(ctx.t, ctx.r, id(ctx.t.name) === op ? c : k + "." + c);
+          return get(tab(ctx.lookup(k, ctx)), c);
+        },
+        { column: c, table: k },
+      );
     }
-    return (ctx) => ctx.lookup(k, ctx);
+    return (ctx) => (dax && ctx.vars?.has(op) ? ctx.vars.get(op) : ctx.lookup(k, ctx));
   }
   function expr(min = 1) {
     let left = primary();
@@ -457,7 +659,44 @@ function parse(text, dax) {
     }
     return left;
   }
-  if (dax) accept("evaluate");
+  const measures = new Map(),
+    running = new Set();
+  function measure(key, ctx) {
+    if (running.has(key)) reject("Cycle: " + key);
+    running.add(key);
+    try {
+      // Measures inherit row context as filters. Variables inside a measure
+      // are private to that invocation.
+      const filters = [...ctx.filters];
+      if (ctx.r && ctx.t?.name)
+        ctx.t.columns.forEach((name, i) => {
+          const v = ctx.r[i],
+            table = ctx.t.name;
+          filters.push(
+            Object.assign(
+              ({ t, r }) => at(t, r, id(t.name) === id(table) ? name : table + "." + name) === v,
+              { fields: [id(JSON.stringify([table, name]))] },
+            ),
+          );
+        });
+      return measures.get(key)({ ...ctx, t: null, r: null, filters, vars: new Map() });
+    } finally {
+      running.delete(key);
+    }
+  }
+  if (dax && accept("define")) {
+    do {
+      expect("measure");
+      const table = name(take()),
+        token = take();
+      if (!table || !token.startsWith("[")) reject(token);
+      expect("=");
+      const key = id(field(token));
+      if (measures.has(key)) reject(key);
+      measures.set(key, expr());
+    } while (peek() === "measure");
+    expect("evaluate");
+  } else if (dax) accept("evaluate");
   const result = expr();
   accept(";");
   if (i !== tokens.length) reject(tokens[i]);

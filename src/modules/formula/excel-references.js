@@ -4,6 +4,7 @@ const word = String.raw`[\p{L}\p{N}_.]+`;
 const sheet = "(?:'(?:[^']|'')+'|" + word + ")";
 const cell = "\\$?[A-Z]{1,3}\\$?[1-9]\\d*";
 const area = cell + "(?::" + cell + ")?";
+const spanArea = "(?:" + area + String.raw`|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?[1-9]\d*:\$?[1-9]\d*)`;
 const literal = /"(?:[^"]|"")*"/.source;
 const unquote = (name) => name.replace(/^'|'$/g, "").replaceAll("''", "'");
 const quote = (name) => "'" + name.replaceAll("'", "''") + "'";
@@ -13,7 +14,13 @@ const tokens = new RegExp(
   [
     literal,
     "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + area + ")",
-    "(?<![\\p{L}\\p{N}_.!])(" + sheet + ":" + sheet + "|'(?:[^']|'')+:(?:[^']|'')+')!(" + area + ")",
+    "(?<![\\p{L}\\p{N}_.!])(" +
+      sheet +
+      ":" +
+      sheet +
+      "|'(?:[^']|'')+:(?:[^']|'')+')!(" +
+      spanArea +
+      ")(?![\\p{L}\\p{N}_.])",
     "((?:" + sheet + "!)?" + cell + ")#",
     "'(?:[^']|'')*'|\\[[^\\]]*\\]",
   ].join("|"),

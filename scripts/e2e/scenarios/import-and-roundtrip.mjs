@@ -536,22 +536,35 @@ async function runImportAndRoundtrip(scenarioState) {
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const handle = page.locator(".sheet-selection-frame .sheet-fill-handle");
       await handle.waitFor({ state: "visible", timeout: 10000 });
-      const handleBox = await handle.boundingBox();
       const point = parseAutoFillAddress(targetAddress);
-      let targetBox = point
-        ? await page.evaluate(({ row, col }) => window.__webSheetDevCellClientRect?.(row, col), point)
-        : null;
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      if (!targetBox) {
-        const colBox = point ? await page.locator(`.column-header[data-col="${point.col}"]`).boundingBox() : null;
-        const rowBox = point ? await page.locator(`.row-header[data-row="${point.row}"]`).boundingBox() : null;
-        targetBox = colBox && rowBox ? { x: colBox.x, y: rowBox.y, width: colBox.width, height: rowBox.height } : null;
-      }
-      if (!targetBox) {
-        const targetCell = page.locator(`.sheet-cell[data-address="${targetAddress}"]`).first();
-        targetBox = (await targetCell.count()) ? await targetCell.boundingBox() : null;
-      }
-      if (!handleBox || !targetBox) throw new Error(`Auto-fill handle or ${targetAddress} was not visible.`);
+      // Bringing the destination into view can replace both the selection
+      // frame and the handle. Measure after scrolling and require the same
+      // visible handle and geometry on two successive animation frames.
+      if (point) await page.evaluate(({ row, col }) => window.__webSheetDevCellClientRect?.(row, col), point);
+      const boxes = await page.waitForFunction(async ({ point, targetAddress }) => {
+        const measure = () => {
+          const target = point && window.__webSheetDevCellClientRect?.(point.row, point.col, { scrollIntoView: false });
+          const node = document.querySelector(".sheet-selection-frame .sheet-fill-handle");
+          const rect = node?.getBoundingClientRect();
+          if (!rect?.width || !rect.height || getComputedStyle(node).visibility === "hidden") return;
+          let dest = target || document.querySelector('.sheet-cell[data-address="' + targetAddress + '"]')?.getBoundingClientRect();
+          if (!dest && point) {
+            const x = document.querySelector('.column-header[data-col="' + point.col + '"]')?.getBoundingClientRect();
+            const y = document.querySelector('.row-header[data-row="' + point.row + '"]')?.getBoundingClientRect();
+            if (x && y) dest = { x: x.x, y: y.y, width: x.width, height: y.height };
+          }
+          if (!dest?.width || !dest.height) return;
+          const box = ({ x, y, width, height }) => ({ x, y, width, height });
+          return { handleBox: box(rect), targetBox: box(dest) };
+        };
+        const before = measure();
+        if (!before) return false;
+        await new Promise(requestAnimationFrame);
+        const after = measure();
+        return JSON.stringify(before) === JSON.stringify(after) && after;
+      }, { point, targetAddress }, { timeout: 10000 });
+      const { handleBox, targetBox } = await boxes.jsonValue();
+      await boxes.dispose();
       const mouseButton = options.button || "left";
       if (options.control) await page.keyboard.down("Control");
       try {
