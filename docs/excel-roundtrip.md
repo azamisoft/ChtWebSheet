@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 74 exported fixtures in read-only mode. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 78 exported fixtures in read-only mode. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -195,6 +195,17 @@ CWS shows the text of SmartArt nodes and preserves their native parts. Use Excel
 ## Data tools, automation and additional formats
 
 Run `node --test scripts/tests/excel-data.test.mjs` against a fresh application build for the focused checks. The suite uses local workbooks and intercepts outbound requests. Its SDK fixtures are included in the command above.
+
+### Write integrity and export checks
+
+Run `node --test scripts/tests/excel-write-integrity.test.mjs` after building the app. The suite generates its own workbooks. It reproduces the eleven original diagnostics and adds tests for allowed writes, unsupported sheet metadata, comparisons and output boundaries.
+
+- CSV refresh must leave the original cells and query range intact on conflict. A protected destination must permit the entire write, including new cells and cells cleared by a shrink. A refresh cannot confirm an overwrite on behalf of the user. Undo must retain unlocked blank cells so the next refresh still works.
+- Shrinking a filtered table must keep one result table with its original identity, clear stale values and leave the source untouched. Check both the displayed cells and table references after export. Repeat with an empty result, then expand the result, refresh again and verify the total after reopening.
+- An explicit macro invocation that encounters a locked cell must roll back earlier cell changes and leave the last successful run time unchanged.
+- Excel structure protection, password attributes, sheet code names, default phonetic settings with their font and ignored error ranges must survive export. Selected unsupported elements such as cell watches trigger a compatibility warning if missing in the saved package. The check covers known elements and does not guarantee arbitrary XML extensions.
+- Keep separately anchored relative validation formulas independent. Insert a row and a column to check that the anchor, mixed references and ignored error ranges follow the edit. Check a blocked spill and nested subtotals before and after writing, including the exported formula caches.
+- M integer conversions use ties to even. Values outside the safe integer range are rejected. DAX loose equality treats a blank as the corresponding zero, empty string or false. Strict equality keeps blanks distinct.
 
 ### M and DAX in the query editor
 

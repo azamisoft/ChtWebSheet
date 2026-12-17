@@ -82,6 +82,8 @@ export function renameDependencies(model, source, name) {
 // A duplicate must never take ownership of the original sheet's native
 // relationships, even when inserted before the original in tab order.
 export function detachCopiedSheet(copy, source) {
+  // Excel requires a unique VBA code name. Never bind a copy to the original module.
+  if (copy.excelMetadata) delete copy.excelMetadata.codeName;
   delete copy.pivotIdentity;
   delete copy.excelSlicerAnchors;
   for (const table of copy.tables || []) {

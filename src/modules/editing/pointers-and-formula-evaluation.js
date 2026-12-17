@@ -1,3 +1,4 @@
+import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2674,6 +2675,7 @@ function rejectInvalidCellInput(row, col) {
 
 
 function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
+  if (sheet?.protection?.enabled) assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
   beforeArrayEdit(sheet,row,col,content);

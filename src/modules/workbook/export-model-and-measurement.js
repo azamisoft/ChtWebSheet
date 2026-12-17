@@ -1,3 +1,5 @@
+import { columnNumber } from "../ui/help-and-utilities.js";
+import { shiftFormulaReferences } from "../editing/autofill.js";
 import { rebuildNative } from "./excel-pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
@@ -1113,8 +1115,14 @@ async function patchExcelWorksheetDataValidations(zip, model) {
 
 function excelWorksheetDataValidationsXml(sheet,extended=false) {
   const groups = excelWorksheetDataValidationGroups(sheet).filter(g=>!!g.descriptor.extended===extended);
-  const items = groups.map(({ descriptor, cells, ranges }) => {
+  const items = groups.map(({ descriptor, cells, ranges, anchor }) => {
     const sqref = [excelSqrefFromCells(cells), ...ranges.map(rangeToLabel)].filter(Boolean).join(" ");
+    // Excel evaluates relative references from the first point in sqref.
+    const first = anchor && /^([A-Z]+)(\d+)/.exec(sqref);
+    if (first) {
+      const dr = Number(first[2]) - anchor.row, dc = columnNumber(first[1]) - anchor.col;
+      if (dr || dc) descriptor = { ...descriptor, formulas: descriptor.formulas.map(f => shiftFormulaReferences(f, dr, dc)) };
+    }
     if(extended){
       const attrs=Object.entries(descriptor.attrs).filter(([,v])=>v!=null&&v!=="").map(([k,v])=>k+'="'+escapeAttr(v)+'"').join(" ");
       const formulas=descriptor.formulas.map((f,i)=>`<x14:formula${i+1}><xm:f>${escapeXml(f)}</xm:f></x14:formula${i+1}>`).join("");
@@ -1133,8 +1141,9 @@ function excelWorksheetDataValidationGroups(sheet) {
   function groupFor(validation) {
     const descriptor = excelDataValidationXmlDescriptor(validation);
     if (!descriptor) return null;
-    const key = JSON.stringify(descriptor);
-    if (!groups.has(key)) groups.set(key, { descriptor, cells: [], ranges: [] });
+    const anchor = descriptor.formulas.length ? validation.anchor : null;
+    const key = JSON.stringify([descriptor, anchor]);
+    if (!groups.has(key)) groups.set(key, { descriptor, anchor, cells: [], ranges: [] });
     return groups.get(key);
   }
   for (const cell of Object.values(sheet?.cells || {})) {

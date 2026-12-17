@@ -1,3 +1,4 @@
+import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {rowWidth} from "../workbook/pivot-analytics.js";
 import {bindPivotSource} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1453,6 +1454,7 @@ function closeDataDialogOnEscape(event) {
 
 
 function insertPivotSummaryFromSelection() {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const range = singleInsertDataRange("ピボットテーブル");
   if (!range) return;
   if (insertPivotSummaryToSheetGroup(range)) return;
@@ -1493,6 +1495,7 @@ function insertPivotSummaryFromSelection() {
 
 
 function insertPivotSummaryToSheetGroup(range) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const sheetIndexes = activeSheetGroupEditIndexes();
   if (sheetIndexes.length <= 1 || !range || !state.model) return false;
   const insertIndex = state.model.sheets.length;
@@ -1825,6 +1828,7 @@ function insertChartToSheetGroup(chartType, range, options = {}) {
 
 
 function insertChartSheetFromSelection(type = recommendedChartTypeForSelection(), options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const range = singleInsertDataRange("グラフ");
   if (!range || !state.model) return;
   const sourceSheet = activeSheet();

@@ -1,3 +1,8 @@
+import { ensureEditableRangeForProtection } from "../ui/sheet-protection-and-translation.js";
+import { workbookStructureLocked } from "../workbook/write-policy.js";
+import { setTableRange, ensureTableColumnMetadata } from "../workbook/tables-and-validation.js";
+import { assertWritable } from "../workbook/write-policy.js";
+import { planQueryOutput, clearQueryTail } from "./query-output.js";
 // Feature module; shared bindings are imported explicitly.
 import { bindPivotSource } from "../workbook/pivot-dependencies.js";
 import {
@@ -87,6 +92,8 @@ import {
 } from "../editing/selection-and-cell-text.js";
 import {
   captureSheetForHistory,
+  restoreSheetFromHistory,
+  retainRangeLocks,
   captureSheetsForHistory,
   cloneCellModel,
   cloneJsonLikeValue,
@@ -431,18 +438,6 @@ function loadWebRowsIntoSelection(rows, options = {}) {
     return false;
   }
   const sheetBefore = captureSheetForHistory(sheet);
-  writeRowsToSheet(sheet, rows, targetRange.top, targetRange.left, { typeDetection: "first200" });
-  applyExcelTableStyle(sheet, targetRange);
-  sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-  sheet.tables.push({
-    id: uniqueWorksheetObjectId("table"),
-    name: nextTableName(sheet),
-    range: { ...targetRange },
-    showHeaderRow: true,
-    showFilterButton: true,
-    style: "TableStyleMedium2",
-  });
-  sheet.queries = Array.isArray(sheet.queries) ? sheet.queries : [];
   const query = {
     id: uniqueWorksheetObjectId("query"),
     name: sourceType === "web" ? nextWebQueryName(sheet) : nextWorkbookQueryName(options.sourceItemName || options.sourceName || "Query"),
@@ -463,6 +458,9 @@ function loadWebRowsIntoSelection(rows, options = {}) {
     loadedAt: new Date().toISOString(),
     refreshWithAll: true,
   };
+  const input = { type: "values", rows, height: rows.length, width, typeDetection: "first200" };
+  if (!loadQueryOutput(sheet, input, targetRange, query, options.skipOverwriteCheck, sheetBefore)) return false;
+  sheet.queries ||= [];
   sheet.queries.push(query);
   rememberRecentDataSourceFromQuery(query);
   closeDataDialog();
@@ -504,24 +502,6 @@ function querySourceIconName(query) {
   if (query?.sourceType === "workbook") return "file-spreadsheet";
   if (query?.sourceType === "folder") return "folder-open";
   return "table-2";
-}
-
-
-
-function writeRowsToSheet(sheet, rows, startRow, startCol, options = {}) {
-  const width = Math.max(...rows.map((row) => row.length), 1);
-  const targetRange = normalizeRange(
-    { sheetIndex: state.activeSheetIndex, row: startRow, col: startCol },
-    { sheetIndex: state.activeSheetIndex, row: startRow + rows.length - 1, col: startCol + width - 1 },
-  );
-  ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-  const sheetId = getSheetId(sheet.name);
-  rows.forEach((rowValues, rowIndex) => {
-    for (let colIndex = 0; colIndex < width; colIndex += 1) {
-      writeCellContent(sheet, sheetId, startRow + rowIndex, startCol + colIndex, coerceDelimitedImportValue(rowValues[colIndex] ?? "", options.typeDetection || "first200"));
-    }
-  });
-  return targetRange;
 }
 
 
@@ -2541,20 +2521,19 @@ function loadWorkbookQueryToRange(ref, options = {}) {
   const sheetsBefore = captureSheetsForHistory(sheetIndexes);
   const dataModelBefore = cloneWorkbookDataModel();
   const beforeSelection = state.selectionRange || null;
-  let targetQuery = ref.query;
+  const targetQuery = ref.query;
+  if (!loadQueryOutput(targetSheet, rows, targetRange, targetQuery, options.overwriteConfirmed)) return false;
   if (targetSheetIndex !== ref.sheetIndex) {
     ref.sheet.queries = (ref.sheet.queries || []).filter((query) => query.id !== ref.query.id);
     targetSheet.queries = Array.isArray(targetSheet.queries) ? targetSheet.queries : [];
     targetSheet.queries.push(targetQuery);
   }
-  ensureSheetSize(targetSheet, targetRange.bottom, targetRange.right);
-  writeWorkbookQueryRows(targetSheet, rows, targetRange.top, targetRange.left);
+
   targetQuery.range = { ...targetRange };
   targetQuery.loadMode = "table";
   targetQuery.addToDataModel = Boolean(options.addToDataModel);
   targetQuery.loadedAt = new Date().toISOString();
   targetQuery.lastRefreshed = targetQuery.lastRefreshed || targetQuery.loadedAt;
-  registerQueryTableLoad(targetSheet, targetRange, targetQuery);
   if (targetQuery.addToDataModel) registerQueryInDataModel(targetSheetIndex, targetQuery);
   internCellsInRange(targetSheet, targetRange);
   state.activeSheetIndex = targetSheetIndex;
@@ -2586,6 +2565,7 @@ function loadWorkbookQueryToRange(ref, options = {}) {
 
 
 function loadWorkbookQueryToNewSheet(ref, options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const rows = workbookQueryRowsForImport(ref);
   if (!rows.height || !rows.width) {
     showMessageBox("読み込むデータがありません。", { title: "Cht WebSheet" });
@@ -2768,6 +2748,7 @@ function workbookQueryValueRows(values, typeDetection = "first200", options = {}
 
 
 function writeWorkbookQueryRows(sheet, rows, startRow, startCol) {
+  assertWritable(sheet, { top: startRow, left: startCol, bottom: startRow + rows.height - 1, right: startCol + rows.width - 1 });
   const sheetId = getSheetId(sheet.name);
   for (let rowIndex = 0; rowIndex < rows.height; rowIndex += 1) {
     for (let colIndex = 0; colIndex < rows.width; colIndex += 1) {
@@ -2814,26 +2795,66 @@ function coerceQueryImportValue(value, typeDetection = "first200", columnType = 
 
 
 
-function registerQueryTableLoad(sheet, range, query) {
-  applyExcelTableStyle(sheet, range);
-  sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-  const table = sheet.tables.find((item) => item.range && rangesEqual(item.range, range));
-  if (table) {
-    table.showHeaderRow = query.hasHeader !== false;
-    table.showFilterButton = true;
-  } else {
-    sheet.tables.push({
-      id: uniqueWorksheetObjectId("table"),
-      name: nextTableName(sheet),
-      range: { ...range },
-      showHeaderRow: query.hasHeader !== false,
-      showFilterButton: true,
-      style: "TableStyleMedium2",
-    });
+// All source kinds share this transaction. Explicit user confirmation may
+// allow replacing ordinary cells, never permissions, merges or other outputs.
+function loadQueryOutput(sheet, rows, target, query, overwrite, before) {
+  try {
+    replaceQueryOutput(sheet, rows, target, query, overwrite, before);
+    return true;
+  } catch (error) {
+    showMessageBox(error.message, { title: "Cht WebSheet", tone: "warning" });
+    return false;
   }
 }
 
+function replaceQueryOutput(sheet, rows, target, query, overwrite = false, snapshot) {
+  const plan = planQueryOutput(sheet, target, sheet.queries?.includes(query) ? query : null);
+  if (!overwrite && rangeHasUserData(sheet, target, plan.old)) {
+    throw Error("クエリの更新先に既存のデータがあります。");
+  }
+  const before = snapshot || captureSheetForHistory(sheet);
+  const queries = sheet.queries;
+  try {
+    ensureSheetSize(sheet, target.bottom, target.right);
+    const restoreLocks = rows.type === "cells" && retainRangeLocks(sheet, target);
+    writeWorkbookQueryRows(sheet, rows, target.top, target.left);
+    if (restoreLocks) restoreLocks();
+    const sheetId = getSheetId(sheet.name);
+    clearQueryTail(plan, (row, col) => writeCellContent(sheet, sheetId, row, col, ""));
+    if (query) registerQueryTableLoad(sheet, target, query, plan.owner);
+    if (query) query.range = { ...target };
+  } catch (error) {
+    restoreSheetFromHistory(sheet, before);
+    sheet.queries = queries; // the status reporter owns these live references
+    state.hf = buildFormulaEngine(state.model);
+    throw error;
+  }
+}
 
+function registerQueryTableLoad(sheet, range, query, owner = undefined) {
+  assertWritable(sheet, range);
+  sheet.tables ||= [];
+  const table = owner === undefined ? sheet.tables.find(t => t.range && rangesEqual(t.range, range)) : owner;
+  applyExcelTableStyle(sheet, range);
+  const result = table || { id: uniqueWorksheetObjectId("table"), name: nextTableName(sheet), style: "TableStyleMedium2" };
+  setTableRange(result, range);
+  result.showHeaderRow = query?.hasHeader !== false;
+  result.showFilterButton = true;
+  if (!table) sheet.tables.push(result);
+  if (query?.id) {
+    result.queryId = query.id;
+    query.outputTableId = result.id;
+  }
+  if (result.showHeaderRow && result.columns) {
+    // Keep IDs, formulas and filter metadata on retained columns, using
+    // refreshed header text instead of a stale ordinal name.
+    result.columns.forEach((column, i) => {
+      if (range.left + i <= range.right) column.name = String(sheet.cells[cellKey(range.top, range.left + i)]?.raw || column.name);
+    });
+  }
+  ensureTableColumnMetadata(sheet, result);
+  return result;
+}
 
 function ensureWorkbookDataModel() {
   if (!state.model) return null;
@@ -3215,6 +3236,7 @@ function queryRowsToTemporarySheet(ref) {
 
 
 function createPivotReportSheetFromSummary(ref, summary, options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const activeSheetBefore = state.activeSheetIndex;
   const sourceSnapshotsBefore = options.addToDataModel ? captureSheetsForHistory([ref.sheetIndex]) : [];
   const dataModelBefore = cloneWorkbookDataModel();
@@ -3278,6 +3300,7 @@ function writePivotReportToExistingSheet(ref, summary, options = {}) {
   }
   const sheetBefore = captureSheetForHistory(sheet);
   const dataModelBefore = cloneWorkbookDataModel();
+  if (!ensureEditableRangeForProtection(sheet, targetRange, "ピボットテーブルを作成")) return false;
   writePivotSummaryAt(sheet, summary, options.targetRow, options.targetCol, options.targetSheetIndex);
   if (options.chart) {
     appendPivotChartToSheet(sheet, summary, targetRange, {
@@ -3575,6 +3598,8 @@ export {
   refreshSingleQuery,
   registerQueryInDataModel,
   registerQueryTableLoad,
+  replaceQueryOutput,
+  loadQueryOutput,
   removeDataModelTable,
   removeRelationshipsForDataModelTable,
   restoreWorkbookDataModel,
@@ -3601,7 +3626,6 @@ export {
   workbookQueryRowsToSourceValues,
   workbookQueryValueRows,
   writePivotReportToExistingSheet,
-  writeRowsToSheet,
   writeWorkbookQueryRows,
   xmlElementText,
   xmlElementToRowObject,

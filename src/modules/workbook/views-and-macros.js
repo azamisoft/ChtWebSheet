@@ -1,3 +1,5 @@
+import { assertWritable, WriteDenied } from "./write-policy.js";
+import { restoreSheetsFromHistory, retainRangeLocks } from "../editing/structure-and-history.js";
 import {procedureModule, callProcedure} from "./vba-procedures.js";
 import {setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2124,6 +2126,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   const macroStateBefore = captureWorkbookMacroState();
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges();
+  const activeBefore = state.activeSheetIndex, selectedBefore = { ...state.selected };
   const context = {
     activeSheetIndex: state.activeSheetIndex,
     messages: [],
@@ -2139,6 +2142,18 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     context.depth = context.calls = 0;
     executeVbaMacroStatementsSequence(statements, context);
   } catch (error) {
+    if (error instanceof WriteDenied) {
+      restoreSheetsFromHistory(sheetsBefore);
+      state.activeSheetIndex = activeBefore;
+      state.selected = selectedBefore;
+      state.selectionRange = selectionBefore;
+      state.selectionRanges = selectionBeforeRanges;
+      state.hf = buildFormulaEngine(state.model);
+      context.writeCount = 0;
+      context.touchedSheetIndexes.clear();
+      context.messages.length = 0;
+      context.denied = true;
+    }
     context.unsupported.push(error.message);
   }
   const storedMacro = state.model.macros?.[macroIndex];
@@ -2150,7 +2165,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   }
   const selectionAfter = activeSelectionRange();
   const selectionAfterRanges = activeSelectionRanges();
-  if (touched || storedMacro) {
+  if (!context.denied && (touched || storedMacro)) {
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -2174,7 +2189,9 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     : "";
   const statusLabel = options.statusLabel || macro.name || "マクロ";
   setStatus(context.unsupported.length ? statusLabel + unsupportedText : `${statusLabel} を実行しました。${context.writeCount ? `${context.writeCount} 個のセルを更新しました。` : ""}`.trim());
-  if (options.showMessages !== false && context.messages.length) {
+  if (options.showMessages !== false && context.denied) {
+    showMessageBox(`保護された範囲への操作を中止し、変更を元に戻しました。${unsupportedText}`, { title: "Cht WebSheet", tone: "warning" });
+  } else if (options.showMessages !== false && context.messages.length) {
     showMessageBox(`${context.messages.join("\n")}${unsupportedText}`, { title: "Cht WebSheet" });
   } else if (options.showMessages !== false && context.unsupported.length) {
     showMessageBox(`対応しているステートメントを実行しました。${unsupportedText}`, { title: "Cht WebSheet" });
@@ -2968,6 +2985,9 @@ function executeVbaMethodStatement(statement, context) {
   if (!target) return false;
   const method = String(match[2] || "").toLowerCase();
   const args = String(match[3] || "").trim();
+  const sheet = state.model?.sheets?.[target.sheetIndex];
+  if (["merge", "unmerge", "cut"].includes(method)) assertWritable(sheet, target.range);
+  if (["merge", "unmerge"].includes(method)) assertWritable(sheet, target.range, "allowFormatCells");
   if (method === "copy" || method === "cut") {
     executeVbaCopyCutStatement(target, method, args, context);
   } else if (method === "pastespecial") {
@@ -2996,7 +3016,11 @@ function applyVbaRangePropertyAssignment(target, value, context) {
     writeVbaFormulaR1C1ToRange(target, value, context);
     return true;
   }
+  const permission = property === "columnwidth" || (property === "hidden" && target.range.fullColumn)
+    ? "allowFormatColumns" : ["rowheight", "hidden"].includes(property) ? "allowFormatRows" : "allowFormatCells";
+  assertWritable(state.model?.sheets?.[target.sheetIndex], target.range, permission);
   if (property === "mergecells") {
+    assertWritable(state.model?.sheets?.[target.sheetIndex], target.range);
     if (vbaTruthy(value)) {
       mergeVbaRangeTarget(target, false, context);
     } else {
@@ -3361,6 +3385,9 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
     bottom: destinationTarget.range.top + clipboard.rowCount - 1,
     right: destinationTarget.range.left + clipboard.colCount - 1,
   };
+  assertWritable(destinationSheet, targetRange);
+  if (options.cut) assertWritable(state.model.sheets[sourceTarget.sheetIndex], sourceTarget.range);
+  const restoreLocks = retainRangeLocks(destinationSheet, targetRange);
   ensureSheetSize(destinationSheet, targetRange.bottom, targetRange.right);
   removeIntersectingMerges(destinationSheet, targetRange);
   clearCellsInRange(destinationSheet, targetRange);
@@ -3380,6 +3407,7 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
       },
     );
   });
+  restoreLocks();
   clipboard.merges.forEach((merge) => {
     destinationSheet.merges.push({
       top: targetRange.top + merge.top - 1,
@@ -3393,7 +3421,9 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
   if (options.cut === true) {
     const sourceSheet = state.model?.sheets?.[sourceTarget.sheetIndex];
     if (sourceSheet) {
+      const restoreSourceLocks = retainRangeLocks(sourceSheet, sourceTarget.range);
       clearCellsInRange(sourceSheet, sourceTarget.range);
+      restoreSourceLocks();
       removeIntersectingMerges(sourceSheet, sourceTarget.range);
       context.touchedSheetIndexes.add(sourceTarget.sheetIndex);
     }
@@ -3443,12 +3473,15 @@ function unmergeVbaRangeTarget(target, context) {
 function applyVbaRangeStructureMethod(target, method, args, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
-  ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const option = vbaStructureOption(method, args, target.range);
   if (!option) {
     context.unsupported.push(`${method} ${args}`.trim());
     return;
   }
+  const axis = option === "entire-row" ? "Rows" : option === "entire-column" ? "Columns" : "";
+  assertWritable(sheet, target.range, (method === "insert" ? "allowInsert" : "allowDelete") + axis);
+  if (method === "delete") assertWritable(sheet, target.range);
+  ensureSheetSize(sheet, target.range.bottom, target.range.right);
   if (method === "insert") {
     applyInsertOperation(sheet, target.range, option);
   } else {

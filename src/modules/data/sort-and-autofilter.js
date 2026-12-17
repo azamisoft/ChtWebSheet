@@ -18,7 +18,7 @@ import {
   workbookQueries,
   workbookQueryKey,
   workbookQueryRowsForImport,
-  writeWorkbookQueryRows,
+  replaceQueryOutput,
 } from "./connections-and-queries.js";
 import {
   advancedFilterMatchingRows,
@@ -99,9 +99,7 @@ import {
   showMessageBox,
 } from "../ui/help-and-utilities.js";
 import {
-  applyExcelTableStyle,
   commitDataOperation,
-  ensureSheetSize,
   parseCellKey,
   selectedDataRange,
 } from "../ui/ribbon-and-links.js";
@@ -565,7 +563,7 @@ async function refreshWorkbookData() {
   reapplyAutoFilterForSheetRefs(targets, { includeSort: true });
   state.hf = buildFormulaEngine(state.model);
   const sheetsAfter = captureSheetsForHistory(targetSheetIndexes);
-  if (sheetsBefore.length) {
+  if (sheetsBefore.length && failures.length < targets.length) {
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -666,7 +664,7 @@ function queryRefreshTargetStillCurrent(target, loadVersion) {
 function reapplyAutoFilterForSheetRefs(refs, options = {}) {
   const unique = new Map();
   (refs || []).forEach((ref) => {
-    if (!ref?.sheet) return;
+    if (!ref?.sheet || (ref.query && ref.query.lastRefreshStatus !== "success")) return;
     const sheetIndex = Number.isFinite(Number(ref.sheetIndex))
       ? Number(ref.sheetIndex)
       : state.model?.sheets?.indexOf(ref.sheet);
@@ -986,85 +984,22 @@ function queryRefreshDurationMs(query, endedAt = Date.now()) {
 
 function refreshWorkbookQuery(sheet, query) {
   if (!sheet || !query) return;
-  if ((query.sourceType === "tableRange" || (query.sourceType === "blankQuery" && query.transformSteps?.length)) && query.range) {
-    if (query.transformSteps?.length) {
-      const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, query });
-      if (rows.height && rows.width) {
-        const targetRange = {
-          ...query.range,
-          bottom: query.range.top + rows.height - 1,
-          right: query.range.left + rows.width - 1,
-        };
-        if (!ensureEditableRangeForProtection(sheet,targetRange,"クエリを更新") || rangeHasUserData(sheet,targetRange,query.range))
-          throw Error("クエリの更新先に保護されたセルまたは既存のデータがあります。");
-        ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-        writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-        query.range = targetRange;
-        registerQueryTableLoad(sheet, targetRange, query);
-      }
-    } else {
-      ensureSheetSize(sheet, query.range.bottom, query.range.right);
-      applyExcelTableStyle(sheet, query.range);
-      sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-      const table = sheet.tables.find((item) => item.range && rangesEqual(item.range, query.range));
-      if (table) {
-        table.showHeaderRow = query.hasHeader !== false;
-        table.showFilterButton = true;
-      }
+  const type = query.sourceType;
+  if (query.range && query.loadMode !== "connectionOnly") {
+    if (type === "tableRange" && !query.transformSteps?.length) {
+      // The original table is also the source. No rows need replacing.
+      registerQueryTableLoad(sheet, query.range, query);
+    } else if (["tableRange", "textCsv", "web", "json", "xml", "odata", "workbook", "folder",
+        "queryReference", "queryAppend", "queryMerge"].includes(type) ||
+        (type === "blankQuery" && query.transformSteps?.length)) {
+      const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model.sheets.indexOf(sheet), query });
+      if (!rows.height || !rows.width || rows.type === "cells") throw Error("クエリのデータソースまたは列を取得できませんでした。");
+      const target = { ...query.range, bottom: query.range.top + rows.height - 1, right: query.range.left + rows.width - 1 };
+      replaceQueryOutput(sheet, rows, target, query);
     }
   }
-	  if (query.sourceType === "textCsv" && query.range && query.sourceText != null) {
-	    const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, query });
-	    if (!rows.height || !rows.width) {
-	      markWorkbookQuerySucceeded(query);
-	      return;
-	    }
-    const targetRange = {
-      ...query.range,
-      bottom: query.range.top + rows.height - 1,
-      right: query.range.left + rows.width - 1,
-    };
-    ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-    writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-    query.range = targetRange;
-    registerQueryTableLoad(sheet, targetRange, query);
-  }
-	  if (["web", "json", "xml"].includes(query.sourceType) && query.range && query.sourceText != null) {
-	    const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, query });
-	    if (!rows.height || !rows.width) {
-	      markWorkbookQuerySucceeded(query);
-	      return;
-	    }
-    const targetRange = {
-      ...query.range,
-      bottom: query.range.top + rows.height - 1,
-      right: query.range.left + rows.width - 1,
-    };
-    ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-    writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-    query.range = targetRange;
-    registerQueryTableLoad(sheet, targetRange, query);
-  }
-	  if (["odata", "workbook", "folder", "queryReference", "queryAppend", "queryMerge"].includes(query.sourceType) && query.range) {
-	    const rows = workbookQueryRowsForImport({ sheet, sheetIndex: state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, query });
-	    if (!rows.height || !rows.width) {
-	      markWorkbookQuerySucceeded(query);
-	      return;
-	    }
-    const targetRange = {
-      ...query.range,
-      bottom: query.range.top + rows.height - 1,
-      right: query.range.left + rows.width - 1,
-    };
-    ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-    writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-    query.range = targetRange;
-    registerQueryTableLoad(sheet, targetRange, query);
-  }
-	  markWorkbookQuerySucceeded(query);
-	}
-
-
+  markWorkbookQuerySucceeded(query);
+}
 
 function sortSelectionByActiveColumn(direction) {
   const context = selectedDataRange("並べ替え");

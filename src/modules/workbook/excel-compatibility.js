@@ -1,3 +1,4 @@
+import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
 import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { readModelManifest, writeModelManifest } from "./pivot-model.js";
@@ -111,10 +112,14 @@ export async function captureExcelParts(buffer, model, theme) {
   const bookXml = await zip.file("xl/workbook.xml").async("text");
   const paths = workbookSheetPaths(bookXml, await zip.file("xl/_rels/workbook.xml.rels").async("text"));
   const styleXml = await zip.file("xl/styles.xml")?.async("text");
-  const dxfs = styleXml ? children(child(xml(styleXml), "dxfs"), "dxf") : [];
+  const styles = styleXml ? xml(styleXml) : null;
+  const dxfs = children(child(styles, "dxfs"), "dxf");
+  const fonts = children(child(styles, "fonts"), "font");
   const sheets = new Map(model.sheets.map((s) => [s.name, s]));
   const pivotOwners = [];
-  const names = descendants(xml(bookXml), "definedName").filter(
+  const bookRoot = xml(bookXml);
+  model.excelMetadata = readBookMetadata(bookRoot);
+  const names = descendants(bookRoot, "definedName").filter(
     (node) =>
       node.hasAttribute("localSheetId") &&
       ["_xlnm.Print_Area", "_xlnm.Print_Titles"].includes(node.getAttribute("name")),
@@ -131,6 +136,7 @@ export async function captureExcelParts(buffer, model, theme) {
       pivotOwners.push({path, name, root});
       readHiddenRows(root,sheet);
       readPermissions(sheet,root);
+      sheet.excelMetadata = readSheetMetadata(root, fonts);
       sheet.excelPrint = printSource(sheet, root);
       const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
       if (local.length) {
@@ -321,7 +327,8 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await writeQueries(zip,model,types,report);
   await writeDiscussions(zip,model,types);
   const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
-  if (orderFontProperties(styles) || styleIds.size || changedStyles) zip.file("xl/styles.xml", serialize(styles));
+  const changedFonts = await restoreMetadata(zip, model, report, styles);
+  if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
 }
 
@@ -371,7 +378,12 @@ export function excelReport() {
   };
   function check(model, type) {
     if (["xls","xlsb"].includes(type.value)) record("legacy");
-    if (["xls","xlsb"].includes(type.value)) for(const path of model.excelOriginal?.inventory||[]) record("loss",path);
+    if (["xls","xlsb"].includes(type.value)) {
+      for (const path of model.excelOriginal?.inventory || []) record("loss",path);
+      for (const item of [model, ...model.sheets]) {
+        for (const name of Object.keys(item.excelMetadata || {})) record("loss", (item.name || "workbook") + " / " + name);
+      }
+    }
     if (model.ooxmlPackage?.hasVbaProject && !["xlsm","xltm"].includes(type.value)) record("macro");
     for (const key of model.excelWarnings || []) record(key);
     for (const sheet of model.sheets) {

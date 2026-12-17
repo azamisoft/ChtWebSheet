@@ -559,6 +559,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     ensureSheetSize(sheet, targetRows, targetCols);
     if (appliesDimensions) applyClipboardDimensionsToRange(sheet, clipboard, range);
     removeIntersectingMerges(sheet, targetRange);
+    const restoreLocks = retainRangeLocks(sheet, targetRange);
     clearCellsInRange(sheet, targetRange);
     const entriesByOffset = new Map(entries.map((sourceCell) => [cellKey(sourceCell.row, sourceCell.col), sourceCell]));
     for (let rowOffset = 1; rowOffset <= pasteSize.targetRowCount; rowOffset += 1) {
@@ -571,6 +572,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
         changed += 1;
       }
     }
+    restoreLocks();
     if (!pasteSize.repeating) clipboard.merges?.forEach((merge) => {
       sheet.merges.push({
         top: range.top + merge.top - 1,
@@ -749,6 +751,23 @@ function writeClonedClipboardCellContent(sheet, row, col, clipboard, sourceCell,
 }
 
 
+
+// Copying content on a protected sheet must not copy permissions, including
+// on cells that are currently editable via a password grant.
+function retainRangeLocks(sheet, range) {
+  if (!sheet.protection?.enabled) return () => {};
+  const previous = new Map();
+  forEachCellInRange(range, (row, col) => {
+    const key = cellKey(row, col);
+    const protection = sheet.cells?.[key]?.protection;
+    if (protection) previous.set(key, protection);
+  });
+  return () => forEachCellInRange(range, (row, col) => {
+    const key = cellKey(row, col);
+    if (previous.has(key)) ensureCellModel(sheet, row, col).protection = previous.get(key);
+    else if (sheet.cells?.[key]) delete sheet.cells[key].protection;
+  });
+}
 
 function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
   const key = cellKey(row, col);
@@ -2071,6 +2090,8 @@ function captureSheetForHistory(sheet) {
     sortState: cloneJsonLikeValue(sheet.sortState),
     headerFooter: cloneJsonLikeValue(sheet.headerFooter),
     protection: cloneJsonLikeValue(sheet.protection),
+    excelMetadata: cloneJsonLikeValue(sheet.excelMetadata),
+    excelEditRanges: cloneJsonLikeValue(sheet.excelEditRanges),
     cells: Object.fromEntries(Object.entries(sheet.cells || {}).map(([key, cell]) => [key, cloneCellModel(cell)])),
     deferredDataValidations: cloneJsonLikeValue(sheet.deferredDataValidations || []),
     styleRanges: cloneJsonLikeValue(sheet.styleRanges || []),
@@ -2134,6 +2155,10 @@ function restoreSheetFromHistory(sheet, snapshot) {
   sheet.sortState = cloneJsonLikeValue(snapshot.sortState);
   sheet.headerFooter = normalizedHeaderFooterSettings(snapshot.headerFooter, sheet.pageLayout);
   sheet.protection = cloneJsonLikeValue(snapshot.protection);
+  sheet.excelMetadata = cloneJsonLikeValue(snapshot.excelMetadata);
+  if (JSON.stringify(sheet.excelEditRanges) !== JSON.stringify(snapshot.excelEditRanges)) {
+    sheet.excelEditRanges = cloneJsonLikeValue(snapshot.excelEditRanges);
+  }
   sheet.deferredDataValidations = cloneJsonLikeValue(snapshot.deferredDataValidations || []);
   sheet.styleRanges = cloneJsonLikeValue(snapshot.styleRanges || []);
   normalizeSheetStyleRanges(sheet);
@@ -2189,6 +2214,7 @@ function cloneCellModel(cell) {
     row: cell.row,
     col: cell.col,
     raw: cloneCellScalarValue(cell.raw),
+    ...(cell.protection && { protection: { ...cell.protection } }),
     formula: cell.formula ?? null,
     cached: cloneCellScalarValue(cell.cached),
     display: cell.display ?? "",
@@ -3637,6 +3663,7 @@ export {
   removeSheetStyleRangesAtCell,
   reorderSheetsByName,
   restoreSheetFromHistory,
+  retainRangeLocks,
   restoreSheetsFromHistory,
   sanitizeSheetDefaultCellCss,
   sheetDefaultCellCssKeyLooksDecorative,

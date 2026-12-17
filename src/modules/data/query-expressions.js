@@ -28,7 +28,21 @@ function numeric(v) {
   if (v === null || v === "") return 0;
   return Number.isFinite(+v) ? +v : reject(v);
 }
-function binary(op, l, r) {
+// DAX loose comparisons coerce BLANK to the neutral value of the other
+// operand. M null and DAX strict equality do not have that coercion.
+function daxDefault(other) {
+  return typeof other === "string" ? "" : typeof other === "boolean" ? false : 0;
+}
+function binary(op, l, r, dax) {
+  if (dax && ["=", "==", "<>", "<", ">", "<=", ">="].includes(op)) {
+    let right = r() ?? null;
+    l ??= null;
+    if (op !== "==") {
+      l ??= daxDefault(right);
+      right ??= daxDefault(l);
+    }
+    r = () => right;
+  }
   switch (op) {
     case "and":
     case "&&":
@@ -90,11 +104,18 @@ function aggregate(op, items) {
   const total = values.reduce((a, b) => a + numeric(b), 0);
   return op === "average" ? total / values.length : total;
 }
+function roundEven(n) {
+  const low = Math.floor(n);
+  return n - low === 0.5 ? low + Math.abs(low % 2) : Math.round(n);
+}
 function convert(v, kind) {
   if (v == null) return null;
   switch (id(kind)) {
-    case "int64.type":
-      return Math.round(numeric(v));
+    case "int64.type": {
+      const n = roundEven(numeric(v));
+      // Refuse lossy integers in the JS number model.
+      return Number.isSafeInteger(n) ? n : reject(v);
+    }
     case "number":
     case "currency.type":
     case "number.type":
@@ -257,7 +278,15 @@ function invoke(op, args, ctx) {
     case "number.from":
     case "value":
       return numeric(a);
-    case "number.round":
+    case "int64.from":
+      return args.length === 1 ? convert(a, "int64.type") : reject(op);
+    case "number.round": {
+      if (a == null) return null;
+      const places = numeric(arg(1) ?? 0);
+      if (!Number.isInteger(places) || args.length > 2) return reject(op);
+      const factor = 10 ** places;
+      return numeric(roundEven(numeric(a) * factor) / factor);
+    }
     case "round":
       return +numeric(a).toFixed(arg(1) ?? 0);
     case "abs":
@@ -345,6 +374,10 @@ function parse(text, dax) {
       op = id(k);
     if (s.startsWith('"')) return () => s.slice(1, -1).replaceAll('""', '"');
     if (Number.isFinite(+s)) return () => +s;
+    if (dax && ["blank", "true", "false"].includes(op) && accept("(")) {
+      expect(")");
+      return () => op === "blank" ? null : op === "true";
+    }
     if (op === "true" || op === "false") return () => op === "true";
     if (op === "null") return () => null;
     if (op === "type") {
@@ -383,7 +416,7 @@ function parse(text, dax) {
       const op = id(take()),
         l = left,
         r = expr(operators.get(op) + 1);
-      left = (ctx) => binary(op, l(ctx), () => r(ctx));
+      left = (ctx) => binary(op, l(ctx), () => r(ctx), dax);
     }
     return left;
   }

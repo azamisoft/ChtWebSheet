@@ -1,3 +1,4 @@
+import { assertWritable } from "./write-policy.js";
 import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
 import { fitCell } from "../rendering/office-text.js";
 import { printMargins } from "./excel-print.js";
@@ -785,6 +786,9 @@ function vbaRangeAddress(range) {
 function clearVbaRangeTarget(target, method, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  const operation = method.toLowerCase();
+  if (operation !== "clearformats") assertWritable(sheet, target.range);
+  if (operation !== "clearcontents") assertWritable(sheet, target.range, "allowFormatCells");
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   let changed = 0;
   forEachCellInRange(target.range, (row, col) => {
@@ -794,6 +798,7 @@ function clearVbaRangeTarget(target, method, context) {
     if (action === "clear") {
       if (cell) {
         delete sheet.cells[key];
+        if (sheet.protection?.enabled && cell.protection) ensureCellModel(sheet, row, col).protection = cell.protection;
         changed += 1;
       }
       return;
@@ -939,6 +944,7 @@ function vbaConstantValue(text) {
 function writeVbaValueToRange(target, value, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  assertWritable(sheet, target.range);
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const sheetId = getSheetId(sheet.name);
   const arrayValues = value?.__webSheetVbaArray ? value.values || [] : null;
@@ -959,6 +965,7 @@ function writeVbaValueToRange(target, value, context) {
 function writeVbaFormulaR1C1ToRange(target, value, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  assertWritable(sheet, target.range);
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const sheetId = getSheetId(sheet.name);
   const text = String(value ?? "");

@@ -1,3 +1,4 @@
+import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
 import { iterateFormulas } from "../formula/iterations.js";
 import { expandReferences, compileFunctions, renameFormulaSheet } from "../formula/excel-references.js";
@@ -2694,6 +2695,7 @@ function setActiveSheet(index) {
 
 
 function addBlankSheet() {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model) return;
   const name = uniqueSheetName(state.model.sheets.map((sheet) => sheet.name));
   const insertIndex = state.model.sheets.length;
@@ -2732,6 +2734,7 @@ function addBlankSheet() {
 
 
 function insertBlankSheetAt(sheetIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model) return;
   const insertAt = Math.max(0, Math.min(sheetIndex, state.model.sheets.length));
   const name = uniqueSheetName(state.model.sheets.map((sheet) => sheet.name));
@@ -2751,6 +2754,7 @@ function insertBlankSheetAt(sheetIndex) {
 
 
 function insertSpecialSheetAt(sheetIndex, templateType) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model) return;
   const meta = SPECIAL_SHEET_INSERT_META[templateType];
   if (!meta) return;
@@ -2859,6 +2863,7 @@ function handleSheetInsertTemplateDoubleClick(event) {
 
 
 function deleteSheetAt(sheetIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model?.sheets[sheetIndex]) return;
   if (state.model.sheets.length <= 1 || visibleSheetIndexes().length <= 1) {
     setStatus("少なくとも 1 つの表示ワークシートを残す必要があります。");
@@ -2892,6 +2897,7 @@ function sheetGroupActionIndexes(sheetIndex, { allowAllVisible = true } = {}) {
 
 
 function deleteSheetsAt(sheetIndexes) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model?.sheets?.length) return;
   const targets = [...new Set((sheetIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index]))]
     .sort((left, right) => left - right);
@@ -2952,6 +2958,7 @@ function confirmDeleteSheetAt(sheetIndex) {
 
 
 function renameSheetAt(sheetIndex, requestedName) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const sheet = state.model?.sheets[sheetIndex];
   if (!sheet) return;
   const validation = validateSheetName(requestedName, sheetIndex);
@@ -3006,6 +3013,7 @@ function renameSheetAt(sheetIndex, requestedName) {
 
 
 function duplicateSheetAt(sheetIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const source = state.model?.sheets[sheetIndex];
   if (!source) return;
   const activeSheetBefore = state.activeSheetIndex;
@@ -3027,6 +3035,7 @@ function duplicateSheetAt(sheetIndex) {
 
 
 function hideSheetAt(sheetIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const sheet = state.model?.sheets[sheetIndex];
   if (!sheet) return;
   if (visibleSheetIndexes().length <= 1) {
@@ -3057,6 +3066,7 @@ function hideSheetAt(sheetIndex) {
 
 
 function hideSheetsAt(sheetIndexes) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model?.sheets?.length) return;
   const targets = [...new Set((sheetIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index] && isSheetVisible(state.model.sheets[index])))]
     .sort((left, right) => left - right);
@@ -3159,6 +3169,7 @@ function handleSheetUnhideListConfirm(event) {
 
 
 function unhideSheetAt(targetIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   if (!state.model?.sheets?.[targetIndex]) return;
   const sheet = state.model.sheets[targetIndex];
   const sheetBefore = captureSheetForHistory(sheet);
@@ -3262,6 +3273,7 @@ function handleSheetMoveCopyListConfirm(event) {
 
 
 function copySheetToPosition(sourceIndex, beforeIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const source = state.model?.sheets?.[sourceIndex];
   if (!source) return;
   const activeSheetBefore = state.activeSheetIndex;
@@ -3284,6 +3296,7 @@ function copySheetToPosition(sourceIndex, beforeIndex) {
 
 
 function copySheetsToPosition(sourceIndexes, beforeIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const indexes = [...new Set((sourceIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index]))]
     .sort((left, right) => left - right);
   if (!indexes.length) return;
@@ -3319,6 +3332,7 @@ function copySheetsToPosition(sourceIndexes, beforeIndex) {
 
 
 function moveSheetToBeforeIndex(sourceIndex, beforeIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const source = state.model?.sheets?.[sourceIndex];
   if (!source) return;
   const sheetCount = state.model.sheets.length;
@@ -3344,6 +3358,7 @@ function moveSheetToBeforeIndex(sourceIndex, beforeIndex) {
 
 
 function moveSheetsToBeforeIndex(sourceIndexes, beforeIndex) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const indexes = [...new Set((sourceIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index]))]
     .sort((left, right) => left - right);
   if (!indexes.length) return;

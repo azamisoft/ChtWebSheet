@@ -38,12 +38,12 @@ import {
   refreshQueriesConnectionsPane,
   refreshSingleQuery,
   registerQueryInDataModel,
-  registerQueryTableLoad,
   selectQueryRange,
   workbookQueries,
   workbookQueryRef,
   workbookQueryValueRows,
-  writeWorkbookQueryRows,
+  loadQueryOutput,
+  registerQueryTableLoad,
   xmlElementToRowObject,
   xmlRowsFromElements,
 } from "./connections-and-queries.js";
@@ -104,7 +104,6 @@ import {
   dataRibbonRangeHasData,
   dataRibbonSelectionContext,
   outlineRangeHasLevel,
-  rangesEqual,
   scrollRangeIntoView,
   updateFormulaBarForSelection,
 } from "../editing/selection-and-cell-text.js";
@@ -136,11 +135,9 @@ import {
   enhanceCommandMenuAccessKeys,
 } from "../ui/printing-and-home-tools.js";
 import {
-  applyExcelTableStyle,
   closeFileSideMenu,
   commitDataOperation,
   ensureSheetSize,
-  nextTableName,
   openInternalHyperlink,
   selectedDataRange,
 } from "../ui/ribbon-and-links.js";
@@ -961,7 +958,9 @@ function loadQueryTransformEditorToSelection(options = {}) {
     { sheetIndex: targetSheetIndex, row: targetPoint.row + rows.height - 1, col: targetPoint.col + rows.width - 1 },
   );
   if (!ensureEditableRangeForProtection(sheet,targetRange,"クエリを読み込み")) return false;
-  if (!options.skipOverwriteCheck && rangeHasUserData(sheet, targetRange)) {
+  const existingRef = editingWorkbookQueryRef(descriptor);
+  const existing = existingRef?.sheet === sheet ? existingRef.query : null;
+  if (!options.skipOverwriteCheck && rangeHasUserData(sheet, targetRange, existing?.range)) {
     const snapshot = cloneJsonLikeValue(descriptor);
     showDataOverwriteConfirmation(() => {
       state.dataDialog = snapshot;
@@ -970,11 +969,9 @@ function loadQueryTransformEditorToSelection(options = {}) {
     return false;
   }
   const sheetBefore = captureSheetForHistory(sheet);
-  state.activeSheetIndex = targetSheetIndex;
-  ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-  writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-  const existingRef = editingWorkbookQueryRef(descriptor);
   const query = existingRef?.query || createQueryFromTransformDescriptor(descriptor, { range: targetRange, name: queryTransformName(descriptor), loadMode: "table" });
+  if (!loadQueryOutput(sheet, rows, targetRange, query, options.skipOverwriteCheck, sheetBefore)) return false;
+  state.activeSheetIndex = targetSheetIndex;
   if (existingRef?.query) {
     applyQueryTransformDescriptorToQuery(query, descriptor, { range: targetRange, name: queryTransformName(descriptor), loadMode: "table" });
   } else {
@@ -982,7 +979,6 @@ function loadQueryTransformEditorToSelection(options = {}) {
     sheet.queries.push(query);
   }
   rememberRecentDataSourceFromQuery(query);
-  registerQueryTableLoad(sheet, targetRange, query);
   internCellsInRange(sheet, targetRange);
   closeDataDialog();
   commitDataOperation(sheet, sheetBefore, targetRange, `${query.name || "Query"} 読み込み`, `${rangeToLabel(targetRange)} にクエリを読み込みました。`, targetRange);
@@ -1156,34 +1152,21 @@ function applyGetDataFromTableRangeDialog(dialog) {
     return;
   }
   const hasHeader = Boolean(dialog.querySelector("[data-data-field='hasHeader']")?.checked);
+  if (!ensureEditableRangeForProtection(sheet, range, "クエリを読み込み")) return false;
   closeDataDialog();
   const sheetBefore = captureSheetForHistory(sheet);
   ensureSheetSize(sheet, range.bottom, range.right);
-  applyExcelTableStyle(sheet, range);
-  sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-  const existingTable = sheet.tables.find((table) => table.range && rangesEqual(table.range, range));
-  if (existingTable) {
-    existingTable.showHeaderRow = hasHeader;
-    existingTable.showFilterButton = true;
-  } else {
-    sheet.tables.push({
-      id: uniqueWorksheetObjectId("table"),
-      name: nextTableName(sheet),
-      range: { ...range },
-      showHeaderRow: hasHeader,
-      showFilterButton: true,
-      style: "TableStyleMedium2",
-    });
-  }
-  sheet.queries = Array.isArray(sheet.queries) ? sheet.queries : [];
-  sheet.queries.push({
+  const query = {
     id: uniqueWorksheetObjectId("query"),
     name: nextQueryName(sheet),
     sourceType: "tableRange",
     range: { ...range },
     hasHeader,
     loadedAt: new Date().toISOString(),
-  });
+  };
+  registerQueryTableLoad(sheet, range, query);
+  sheet.queries ||= [];
+  sheet.queries.push(query);
   commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} クエリ`, `${rangeToLabel(range)} をクエリとして読み込みました。`, range);
 }
 

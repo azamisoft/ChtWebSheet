@@ -11,6 +11,7 @@ import {
 import {
   loadWebRowsIntoSelection,
   nextQueryName,
+  loadQueryOutput,
   openWebNavigatorDialog,
   queryAppendSourceRows,
   queryMergeSourceRows,
@@ -81,7 +82,6 @@ import {
   writeCellContent,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
-  rangesEqual,
   rawActiveSelectionRanges,
   scrollRangeIntoView,
   updateFormulaBarForSelection,
@@ -105,10 +105,7 @@ import {
   openFindDialog,
 } from "../ui/printing-and-home-tools.js";
 import {
-  applyExcelTableStyle,
   commitDataOperation,
-  ensureSheetSize,
-  nextTableName,
   parseCellKey,
 } from "../ui/ribbon-and-links.js";
 import {
@@ -1055,31 +1052,8 @@ function importDelimitedTextIntoSelection(text, sourceName = "CSV", control = {}
     return false;
   }
   const sheetBefore = captureSheetForHistory(sheet);
-  ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-  const sheetId = getSheetId(sheet.name);
-  rows.forEach((rowValues, rowIndex) => {
-    for (let colIndex = 0; colIndex < width; colIndex += 1) {
-      writeCellContent(sheet, sheetId, point.row + rowIndex, point.col + colIndex, coerceDelimitedImportValue(rowValues[colIndex] ?? "", control.typeDetection));
-    }
-  });
+  const input = { type: "values", rows, height: rows.length, width, typeDetection: control.typeDetection };
   if (control.registerQuery) {
-    applyExcelTableStyle(sheet, targetRange);
-    sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-    const existingTable = sheet.tables.find((table) => table.range && rangesEqual(table.range, targetRange));
-    if (existingTable) {
-      existingTable.showHeaderRow = control.hasHeader !== false;
-      existingTable.showFilterButton = true;
-    } else {
-      sheet.tables.push({
-        id: uniqueWorksheetObjectId("table"),
-        name: nextTableName(sheet),
-        range: { ...targetRange },
-        showHeaderRow: control.hasHeader !== false,
-        showFilterButton: true,
-        style: "TableStyleMedium2",
-      });
-    }
-    sheet.queries = Array.isArray(sheet.queries) ? sheet.queries : [];
     const query = {
       id: uniqueWorksheetObjectId("query"),
       name: nextQueryName(sheet),
@@ -1094,9 +1068,11 @@ function importDelimitedTextIntoSelection(text, sourceName = "CSV", control = {}
       loadedAt: new Date().toISOString(),
       refreshWithAll: true,
     };
+    if (!loadQueryOutput(sheet, input, targetRange, query, control.skipOverwriteCheck, sheetBefore)) return false;
+    sheet.queries ||= [];
     sheet.queries.push(query);
     rememberRecentDataSourceFromQuery(query);
-  }
+  } else if (!loadQueryOutput(sheet, input, targetRange, null, control.skipOverwriteCheck, sheetBefore)) return false;
   commitDataOperation(sheet, sheetBefore, targetRange, `${sourceName} インポート`, `${rangeToLabel(targetRange)} にデータをインポートしました。`, targetRange);
   control.onSuccess?.(targetRange);
   return true;

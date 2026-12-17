@@ -1,3 +1,4 @@
+import { shiftIgnoredErrors } from "../workbook/excel-metadata.js";
 import {shiftPivotSources} from "../workbook/pivot-dependencies.js";
 import {shiftPermissionAreas} from "../workbook/excel-permissions.js";
 import { shiftConditionReferences } from "../workbook/excel-conditions.js";
@@ -2087,6 +2088,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   if (!model || !targetSheet) return false;
   let changed = shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
   (model.sheets || []).forEach((sheet, sheetIndex) => {
+    if (sheetIndex === context.targetSheetIndex && shiftIgnoredErrors(sheet, context, shiftA1ReferenceForStructureChange)) changed = true;
     if(sheetIndex===context.targetSheetIndex && shiftPermissionAreas(sheet,context,shiftA1ReferenceForStructureChange)) changed=true;
     if (shiftConditionReferences(sheet,context,sheetIndex,shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
     for (const detail of sheet.deferredDataValidations || []) {
@@ -2452,6 +2454,13 @@ function shiftValidationReferencesForStructureChange(validation, context, ownerS
   if (!validation) return validation;
   let changed = false;
   let nextValidation = validation;
+  if (validation.anchor && context.targetSheetIndex === ownerSheetIndex) {
+    const anchor = shiftA1PointForStructureChange(validation.anchor, context);
+    if (anchor && (anchor.row !== validation.anchor.row || anchor.col !== validation.anchor.col)) {
+      nextValidation = { ...validation, anchor };
+      changed = true;
+    }
+  }
   if (typeof validation.formula === "string" && validation.formula) {
     const shiftedFormula = shiftReferenceFormulaTextForStructureChange(validation.formula, context, ownerSheetIndex);
     if (shiftedFormula !== validation.formula) {

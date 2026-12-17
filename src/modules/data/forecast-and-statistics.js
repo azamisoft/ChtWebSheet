@@ -1,3 +1,4 @@
+import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {setOutlineHidden} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1954,6 +1955,7 @@ function workbookHasForecastSheet() {
 
 
 function createForecastSheetFromSelection(options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const context = options.range ? { sheet: activeSheet(), range: options.range } : selectedDataRange("予測シート");
   if (!context) return;
   const { sheet, range } = context;

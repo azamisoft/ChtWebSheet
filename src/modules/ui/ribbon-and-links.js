@@ -1441,6 +1441,7 @@ function minimumSheetExtent(sheet) {
 
 function isPersistentCell(cell) {
   if (!cell) return false;
+  if (cell.protection?.locked === false || cell.protection?.hidden) return true;
   return Boolean(
     cell.raw != null ||
       cell.formula ||

@@ -1,3 +1,4 @@
+import { lockedCell, writableRange } from "../workbook/write-policy.js";
 import { addQuickCondition } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1623,7 +1624,7 @@ function protectSheetWithOptions(sheetIndex, options) {
 
 
 
-import {rangePermitted, changeRangeGrant, checkLock} from "../workbook/excel-permissions.js";
+import {changeRangeGrant, checkLock} from "../workbook/excel-permissions.js";
 function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
@@ -1714,24 +1715,20 @@ function unprotectSheet(sheetIndex = state.activeSheetIndex) {
 
 function sheetProtectionAllows(sheet, permission) {
   if (!isSheetProtected(sheet)) return true;
-  return Boolean(sheet.protection?.[permission]);
+  return writableRange(sheet, null, permission);
 }
 
 
 
 function cellLockedForProtection(sheet, row, col) {
-  return sheet?.cells?.[cellKey(row, col)]?.protection?.locked !== false && !rangePermitted(sheet,row,col);
+  return lockedCell(sheet, row, col);
 }
 
 
 
 function rangeHasLockedCellsForProtection(sheet, range) {
   if (!isSheetProtected(sheet) || !range) return false;
-  let found = false;
-  forEachCellInRange(range, (row, col) => {
-    if (!found && cellLockedForProtection(sheet, row, col)) found = true;
-  });
-  return found;
+  return !writableRange(sheet, range);
 }
 
 
