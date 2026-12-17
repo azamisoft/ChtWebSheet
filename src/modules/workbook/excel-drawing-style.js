@@ -1,3 +1,4 @@
+import { escapeXml } from "./excel-xml.js";
 import { shapeShadowRenderModel, normalizeShapeGlow } from "../drawing/shape-rendering.js";
 const clamp = (n) => Math.min(1, Math.max(0, n));
 const emu = (n) => Math.round(Math.max(0, Number(n) || 0) * 9525);
@@ -101,10 +102,30 @@ export function paragraph(p, align) {
   return (
     '<a:pPr algn="' +
     (/^(l|r|ctr|just|justLow|dist|thaiDist)$/.test(p?.align) ? p.align : align) +
-    '">' +
+    '"' +
+    [
+      ["left", "marL"],
+      ["right", "marR"],
+      ["indent", "indent"],
+      ["level", "lvl"],
+    ]
+      .map(([key, name]) =>
+        p?.[key] ? " " + name + '="' + Math.round(Number(p[key]) * (key === "level" ? 1 : 9525)) + '"' : "",
+      )
+      .join("") +
+    ">" +
     gap("lnSpc", p?.line) +
     gap("spcBef", p?.before) +
     gap("spcAft", p?.after) +
+    (p?.bullet
+      ? '<a:buChar char="' + escapeXml(p.bullet) + '"/>'
+      : p?.numbering
+        ? '<a:buAutoNum type="' +
+          escapeXml(p.numbering) +
+          '"' +
+          (p.startAt ? ' startAt="' + Number(p.startAt) + '"' : "") +
+          "/>"
+        : "") +
     "</a:pPr>"
   );
 }

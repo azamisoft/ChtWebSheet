@@ -1,7 +1,9 @@
+import { sliceStyledLine } from "../rendering/text-wrap.js";
 import { paint, surface, effects, dashXml, paragraph, textOptions } from "./excel-drawing-style.js";
-import { extendedXml } from "../drawing/advanced-charts.js";
-import { drawingAssets, writeAssets, diagramText } from "./excel-drawing-assets.js";
-import { snapshot, patchAnchor, patchPicture } from "./excel-drawing-edits.js";
+import { extendedXml, extendedTypes } from "../drawing/advanced-charts.js";
+import { readDiagram } from "./excel-smart-art.js";
+import { drawingAssets, writeAssets } from "./excel-drawing-assets.js";
+import { snapshot, patchAnchor, patchPicture, staleMarkers } from "./excel-drawing-edits.js";
 import { connectChart } from "./excel-pivot-charts.js";
 import {
   add,
@@ -31,6 +33,21 @@ import {
 
 import { isPivotAnchor } from "./excel-pivots.js";
 
+function chartDesign(chart) {
+  if (!chart) return null;
+  return signature({
+    ...chart,
+    labels: chart.labelsRef ? null : chart.labels,
+    title: chart.titleRef ? null : chart.title,
+    series: chart.series?.map((s) => ({
+      ...s,
+      name: s.nameRef ? null : s.name,
+      values: s.valuesRef ? null : s.values,
+      xValues: s.xValuesRef ? null : s.xValues,
+      yValues: s.yValuesRef ? null : s.yValues,
+    })),
+  });
+}
 function drawingKey(image) {
   // The SVG preview and the live data caches are derived, never use either as
   // evidence that a user changed the original drawing or the chart design.
@@ -98,6 +115,30 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
       sheet.images = sheet.images.filter((i) => i.excelAnchor !== index);
       continue;
     }
+    if (["false", "0"].includes(child(anchor, "clientData")?.getAttribute("fPrintsWithSheet")))
+      for (const item of items) item.printWithSheet = false;
+    // Even fixed objects can be encoded with cell markers. Decouple the
+    // displayed origin from later row/column edits, retaining the XML in full.
+    if (anchor.localName === "twoCellAnchor" && !child(anchor, "grpSp")) {
+      for (const item of items) {
+        if (item.editAs === "twoCell") continue;
+        const box = imageBoxToPixels(sheet, item);
+        if (!box) continue;
+        item.ext = { width: box.width, height: box.height };
+        item.br = null;
+        if (item.editAs === "absolute") {
+          const scale = sheet.displayScale || 1;
+          item.tl = {
+            col: 0,
+            row: 0,
+            nativeCol: 0,
+            nativeRow: 0,
+            nativeColOff: emu((box.left - coordinateToPixels(sheet, "col", 0)) / scale),
+            nativeRowOff: emu((box.top - coordinateToPixels(sheet, "row", 0)) / scale),
+          };
+        }
+      }
+    }
     if (child(anchor, "pic") && items.length === 1) {
       const [picture] = items;
       const attrs = relationshipAttributes(anchor);
@@ -128,11 +169,19 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
     if (attrs.length && !chartXml) {
       try {
         assets = await drawingAssets(zip, file, parts, attrs);
-        const smart = diagramText(assets);
-        const item = items.find((i) => i.shape?.graphicFrameKind === "SmartArt");
-        if (item && smart) {
-          item.shape.text = smart;
-          item.smartArt = { text: smart };
+        for (const item of items.filter((i) => i.shape?.graphicFrameKind === "SmartArt")) {
+          const nv = descendants(anchor, "cNvPr").find(
+            (n) => n.getAttribute("id") === String(item.excelObjectId),
+          );
+          const refs = descendants(nv?.parentNode.parentNode, "relIds")[0];
+          const smart = readDiagram(
+            assets,
+            refs?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "dm"),
+          );
+          if (smart) {
+            item.shape.text = smart.text;
+            item.smartArt = smart;
+          }
         }
       } catch {
         warnings.push("drawing");
@@ -151,7 +200,7 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
         id: image.id,
         key: drawingKey(image),
         nv: image.excelObjectId,
-        base: snapshot(image, sheet),
+        base: { ...snapshot(image, sheet), chartDesign: chartDesign(image.chart) },
         bindings: chartBindings(image.chart),
         ...(group
           ? {
@@ -193,12 +242,24 @@ function textBody(shape) {
   const anchor = { top: "t", bottom: "b", middle: "ctr" }[shape.textVAlign] || "ctr";
   const margin = shape.textMargin || {};
   const family = esc((shape.textFontFamily || "").split(",")[0].replace(/['"]/g, "").trim());
+  let start = 0;
+  const styled = shape.textRuns?.map((r) => r.text).join("") === text;
   const paragraphs = String(text)
     .split(/\r?\n/)
     .map((line, i) => {
-      const size = Math.round((Number(shape.textFontSize) || 11) * 100);
-      const font = family ? `<a:latin typeface="${family}"/><a:ea typeface="${family}"/>` : "";
-      return `<a:p>${paragraph(shape.textLayout?.paragraphs?.[i], align)}<a:r><a:rPr sz="${size}" b="${+!!shape.textBold}" i="${+!!shape.textItalic}" u="${shape.textUnderline ? "sng" : "none"}">${paint(shape.textColor || "#000000")}${font}</a:rPr><a:t>${esc(line)}</a:t></a:r></a:p>`;
+      const pieces = styled ? sliceStyledLine(shape.textRuns, start, start + line.length) : [];
+      start += line.length + 1;
+      const runs = (pieces.length ? pieces : [{ text: line }])
+        .map((run) => {
+          const size = Math.round((Number(run.fontSize ?? shape.textFontSize) || 11) * 100);
+          const face = run.fontFamily
+            ? esc(run.fontFamily.split(",")[0].replace(/['"]/g, "").trim())
+            : family;
+          const font = face ? `<a:latin typeface="${face}"/><a:ea typeface="${face}"/>` : "";
+          return `<a:r><a:rPr sz="${size}" b="${+!!(run.bold ?? shape.textBold)}" i="${+!!(run.italic ?? shape.textItalic)}" u="${(run.underline ?? shape.textUnderline) ? "sng" : "none"}">${paint(run.color || shape.textColor || "#000000")}${font}</a:rPr><a:t>${esc(run.text)}</a:t></a:r>`;
+        })
+        .join("");
+      return "<a:p>" + paragraph(shape.textLayout?.paragraphs?.[i], align) + runs + "</a:p>";
     })
     .join("");
   return `<xdr:txBody><a:bodyPr anchor="${anchor}" lIns="${emu(margin.left)}" tIns="${emu(margin.top)}" rIns="${emu(margin.right)}" bIns="${emu(margin.bottom)}"${textOptions(shape.textLayout)}<a:lstStyle/>${paragraphs}</xdr:txBody>`;
@@ -328,17 +389,18 @@ function newAnchor(sheet, image, ids, rid) {
   const flipH = p ? p.x1 > p.x2 : !!s.flipH,
     flipV = p ? p.y1 > p.y2 : !!s.flipV;
   const transform = `<a:xfrm flipH="${+flipH}" flipV="${+flipV}" rot="${Math.round(60000 * (Number(image.rotation ?? s.rotation) || 0))}"><a:off x="${x}" y="${y}"/><a:ext ${ext}/></a:xfrm>`;
-  const chartElement = ["waterfall", "treemap"].includes(image.chart?.type)
+  const chartElement = extendedTypes.includes(image.chart?.type)
     ? `<a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="${rid}"/></a:graphicData>`
     : `<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="${rid}"/></a:graphicData>`;
   const body = rid
     ? `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>${props}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="${x}" y="${y}"/><a:ext ${ext}/></xdr:xfrm><a:graphic>${chartElement}</a:graphic></xdr:graphicFrame>`
     : shapeXml(image, props, ids, transform);
-  const start = marker(sheet, image.tl || {}, "from");
-  const tag = image.br && !image.ext ? "twoCellAnchor" : "oneCellAnchor";
+  const fixed = image.editAs === "absolute";
+  const start = fixed ? '<xdr:pos x="' + x + '" y="' + y + '"/>' : marker(sheet, image.tl || {}, "from");
+  const tag = fixed ? "absoluteAnchor" : image.br && !image.ext ? "twoCellAnchor" : "oneCellAnchor";
   const end = tag === "twoCellAnchor" ? marker(sheet, image.br, "to") : `<xdr:ext ${ext}/>`;
   return xml(
-    `<xdr:${tag} xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${start}${end}${body}<xdr:clientData/></xdr:${tag}>`,
+    `<xdr:${tag} xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${start}${end}${body}<xdr:clientData${image.printWithSheet === false ? ' fPrintsWithSheet="0"' : ""}/></xdr:${tag}>`,
   );
 }
 
@@ -424,7 +486,11 @@ export async function writeDrawings(
         return (
           item.base &&
           (item.base.groupId || "") === (image.groupId || "") &&
-          (!image.chart || image.chart.combo || image.chart.extended || saved.assets) &&
+          (!image.chart ||
+            image.chart.combo ||
+            image.chart.extended ||
+            saved.assets ||
+            (saved.chartXml && item.base.style && item.base.chartDesign === chartDesign(image.chart))) &&
           (!image.shape ||
             !isLineShapeType(image.shape.type) ||
             !item.base.style ||
@@ -479,7 +545,7 @@ export async function writeDrawings(
             "id",
             descendants(picNode, "cNvPr")[0].getAttribute("id"),
           );
-          if (image.excelPicture.key !== drawingKey(image))
+          if (image.excelPicture.key !== drawingKey(image) || staleMarkers(sheet, original, image))
             patchPicture(original, image, sheet, image.excelPicture.base);
           picNode.remove();
           append(image, original);
@@ -495,11 +561,11 @@ export async function writeDrawings(
     let rid = "";
     if (!saved?.assets && (saved?.chartXml || image.chart?.series?.length)) {
       const chartName = "chart" + (index + 1) + "_" + ids.get(image.id) + ".xml";
-      const extended = ["waterfall", "treemap"].includes(image.chart?.type);
+      const extended = extendedTypes.includes(image.chart?.type);
       if (
         !saved &&
         !extended &&
-        !["bar", "column", "line", "pie", "scatter", "combo"].includes(image.chart.type)
+        !["bar", "column", "line", "area", "pie", "scatter", "combo"].includes(image.chart.type)
       )
         warn("chartExtras", image.name);
       const rebuilt =
@@ -530,11 +596,17 @@ export async function writeDrawings(
     }
     if (anchor) {
       appended.add(saved);
-      if (saved.members.some((m) => m.key !== drawingKey(byId.get(m.id))))
+      if (
+        saved.members.some(
+          (m) => m.key !== drawingKey(byId.get(m.id)) || staleMarkers(sheet, anchor, byId.get(m.id)),
+        )
+      )
         patchAnchor(anchor, saved, byId, sheet, (i) => newAnchor(sheet, i, ids, ""));
       if (saved.assets) {
-        const smart = saved.members.map((m) => byId.get(m.id)).find((i) => i.smartArt);
-        const edited = smart && smart.shape.text !== smart.smartArt.text ? smart.shape.text : null;
+        const edited = saved.members
+          .map((m) => byId.get(m.id))
+          .filter((i) => i.smartArt && i.shape.text !== i.smartArt.text)
+          .map((i) => ({ text: i.shape.text, path: i.smartArt.path }));
         await writeAssets(
           zip,
           types,

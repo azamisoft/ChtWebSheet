@@ -627,7 +627,7 @@ function renderImageLayer(sheet, visibleRange) {
       if (!isActiveImage(image.id) && !pixelBoxesIntersect(visualBounds, visibleBounds)) return "";
       const style = imageBoxStyle(image, box, sheet);
       const selected = isActiveImage(image.id) ? " is-selected" : "";
-      const imageHtml = imageObjectHtml(image, style, selected, "", sheet.displayScale);
+      const imageHtml = imageObjectHtml(image, style, selected, "", sheet.displayScale, box);
       if (!image.hyperlink) return imageHtml+(image.chart?.pivotId?chartFields(sheet,image,style):"");
       const linkClass = `sheet-image-link${isLineShapeObject(image) ? " is-line-shape" : ""}${selected}`;
       return `<a class="${linkClass}" data-image-id="${escapeAttr(image.id)}" href="${escapeAttr(image.hyperlink)}" target="_blank" rel="noopener noreferrer" style="${escapeAttr(style)}">${imageHtml}</a>`;
@@ -674,15 +674,16 @@ function inkStrokeSvg(stroke, selected = false) {
 
 
 
-function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDisplayScale = 1) {
+function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDisplayScale = 1, box = image.ext) {
   const crop = normalizePictureCrop(image?.crop);
   const isLineShape = isLineShapeObject(image);
   const imageClass = `sheet-image${image.shape ? " sheet-shape" : ""}${isLineShape ? " is-line-shape" : ""}${crop ? " sheet-picture-crop" : ""}${selected}`;
   const alt = escapeAttr(image.name || "worksheet image");
   const attrs = extraAttrs ? ` ${extraAttrs}` : "";
+  if (image.smartArt) return '<div class="'+imageClass+'" data-image-id="'+escapeAttr(image.id)+'"'+attrs+' style="'+escapeAttr(style)+'" role="img" aria-label="'+alt+'">'+shapeTextLayerHtml(image,textDisplayScale,box)+'</div>';
   const src = worksheetImageRenderSource(image);
   if (image?.shape && !isLineShape && !crop) {
-    return `<div class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} style="${escapeAttr(style)}" role="img" aria-label="${alt}"><img class="sheet-shape-render" src="${escapeAttr(src)}" alt="" draggable="false" loading="lazy" decoding="async" />${shapeTextLayerHtml(image, textDisplayScale)}</div>`;
+    return `<div class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} style="${escapeAttr(style)}" role="img" aria-label="${alt}"><img class="sheet-shape-render" src="${escapeAttr(src)}" alt="" draggable="false" loading="lazy" decoding="async" />${shapeTextLayerHtml(image, textDisplayScale, box)}</div>`;
   }
   if (!crop) {
     return `<img class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} src="${escapeAttr(src)}" alt="${alt}" style="${escapeAttr(style)}" draggable="false" loading="lazy" decoding="async" />`;
@@ -693,16 +694,18 @@ function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDispl
 
 
 import {textFit,paragraphHtml,verticalText} from "../rendering/office-text.js";
-function shapeTextLayerHtml(image, textDisplayScale = 1) {
+import {smartMarkup} from "../drawing/smart-art.js";
+function shapeTextLayerHtml(image, textDisplayScale = 1, box = image.ext) {
   const shape = image?.shape;
   if (!shape || isLineShapeObject(image)) return "";
+  if (image.smartArt) return smartMarkup(image,box);
   const text = shapeTextPlainValue(shape);
   const runs = normalizeShapeTextRuns(shape.textRuns);
   if (!text && !runs.length) return "";
   const layout=shape.textLayout;
   const content = paragraphHtml(runs.length ? shapeTextRunsLayerHtml(runs) : shapeTextPlainLayerHtml(text),layout);
   const writing=verticalText(layout)?(layout.vertical==="vert270"?"writing-mode:vertical-lr;transform:rotate(180deg);":"writing-mode:vertical-rl;"):"";
-  const factor=image.ext?textFit(shape,image.ext.width,image.ext.height).scale:1;
+  const factor=box?textFit(shape,box.width,box.height).scale:1;
   const auto=factor<1?"zoom:"+factor+";":"";
   const block=writing+(writing?"height:100%;min-height:0;":"width:100%;min-width:0;")+auto+(layout?.wrap===false?"white-space:pre;":"");
   return `<div class="sheet-shape-text-layer" style="${escapeAttr(shapeTextLayerStyle(shape) + ";" + shapeTextLayerScaleStyle(textDisplayScale))}"><div class="sheet-shape-text-block" style="${block}flex:none">${content}</div></div>`;

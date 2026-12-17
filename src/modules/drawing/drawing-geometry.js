@@ -65,7 +65,10 @@ export function groupLeaves(group, anchor, from) {
         flipV = flipV !== a.vFlip;
       }
       const geometry = {
-        editAs: "oneCell",
+        editAs:
+          anchor.localName === "absoluteAnchor" || anchor.getAttribute("editAs") === "absolute"
+            ? "absolute"
+            : "oneCell",
         tl: {
           ...from,
           nativeColOff: Math.round(from.nativeColOff + x - width / 2),
@@ -77,6 +80,7 @@ export function groupLeaves(group, anchor, from) {
       out.push({
         leaf,
         geometry,
+        frames: chain,
         groupTransform: { rotation, flipH, flipV },
         path: chain.map((a) => a.id).reverse(),
       });
@@ -99,6 +103,13 @@ export function textLayout(node) {
       if (child(el, "spcPct")) return { em: num(child(el, "spcPct"), "val") / 100000 };
     }
     return {
+      left: num(pp, "marL") / 9525,
+      right: num(pp, "marR") / 9525,
+      indent: num(pp, "indent") / 9525,
+      level: num(pp, "lvl"),
+      bullet: child(pp, "buChar")?.getAttribute("char"),
+      numbering: child(pp, "buAutoNum")?.getAttribute("type"),
+      startAt: num(child(pp, "buAutoNum"), "startAt") || undefined,
       before: spacing("spcBef"),
       after: spacing("spcAft"),
       line: spacing("lnSpc"),

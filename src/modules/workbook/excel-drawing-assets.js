@@ -1,9 +1,9 @@
+import { editDiagram } from "./excel-smart-art.js";
 import {
   add,
   child,
   children,
   contentType,
-  descendants,
   relativePart,
   relationships,
   relsPath,
@@ -65,44 +65,6 @@ export async function drawingAssets(zip, file, parts, attrs) {
   return { links, files: [...files.values()] };
 }
 
-function textNodes(doc) {
-  return descendants(doc, "pt")
-    .filter((n) => !n.hasAttribute("type") || ["node", "asst"].includes(n.getAttribute("type")))
-    .map((n) => descendants(child(n, "t"), "t"))
-    .filter((list) => list.length);
-}
-export function diagramText(assets) {
-  const data = assets?.files.find((f) => /^xl\/diagrams\/data\d*\.xml$/i.test(f.path));
-  return (
-    data &&
-    textNodes(xml(data.source))
-      .map((list) => list.map((n) => n.textContent).join(""))
-      .join("\n")
-  );
-}
-function editDiagram(files, text) {
-  const replacements = new Map();
-  for (const part of files.filter((p) => /^xl\/diagrams\/data\d*\.xml$/i.test(p.path))) {
-    const root = xml(part.source),
-      nodes = textNodes(root),
-      lines = text.split(/\r?\n/);
-    if (lines.length !== nodes.length) throw Error("SmartArt node count changed");
-    nodes.forEach((list, i) => {
-      const prior = list.map((n) => n.textContent).join("");
-      if (lines[i] === prior) return;
-      replacements.set(prior, lines[i]);
-      list.forEach((n, j) => (n.textContent = j ? "" : lines[i]));
-    });
-    part.source = serialize(root);
-  }
-  for (const part of files.filter((p) => /^xl\/diagrams\/drawing\d*\.xml$/i.test(p.path))) {
-    const root = xml(part.source);
-    for (const n of descendants(root, "t"))
-      if (!n.children.length && replacements.has(n.textContent))
-        n.textContent = replacements.get(n.textContent);
-    part.source = serialize(root);
-  }
-}
 function relative(owner, path) {
   const here = owner.split("/").slice(0, -1),
     there = path.split("/");
@@ -114,7 +76,7 @@ function relative(owner, path) {
 }
 export async function writeAssets(zip, types, owner, rels, attrs, assets, edited, refresh) {
   const files = assets.files.map((f) => ({ ...f }));
-  if (edited != null) editDiagram(files, edited);
+  for (const change of edited || []) editDiagram(files, change);
   const paths = new Map(),
     used = new Set();
   for (const { path } of files) {

@@ -2891,6 +2891,10 @@ function runQuickAnalysisAction(action) {
       break;
     case "chart-combo":
     case "chart-waterfall":
+    case "chart-area":
+    case "chart-sunburst":
+    case "chart-funnel":
+    case "chart-boxWhisker":
     case "chart-treemap":
       insertChartFromSelection(action.slice(6));
       break;

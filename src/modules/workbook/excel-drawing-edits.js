@@ -1,6 +1,6 @@
 import { child, children, descendants, signature } from "./excel-xml.js";
 import { coordinateToPixels, imageBoxToPixels } from "../editing/selection-and-cell-text.js";
-import { turn } from "../drawing/drawing-geometry.js";
+import { groupLeaves, turn } from "../drawing/drawing-geometry.js";
 import { nativeAnchorFromSheetPixel } from "../editing/pointers-and-formula-evaluation.js";
 
 const a = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -83,6 +83,32 @@ function placement(sheet, anchor, xf, box) {
     }
   }
 }
+// A fixed two-cell anchor still needs new XML markers if the grid under
+// the object moved. An untouched grid must not rewrite the original XML.
+export function staleMarkers(sheet, anchor, image) {
+  if (anchor.localName !== "twoCellAnchor" || child(anchor, "grpSp") || image.editAs === "twoCell")
+    return false;
+  const box = imageBoxToPixels(sheet, image);
+  if (!box) return false;
+  for (const name of ["from", "to"]) {
+    const marker = child(anchor, name);
+    if (!marker) continue;
+    const pixel = (axis) =>
+      coordinateToPixels(
+        sheet,
+        axis,
+        0,
+        +child(marker, axis + "Off")?.textContent,
+        +child(marker, axis)?.textContent,
+      );
+    if (
+      Math.abs(pixel("col") - box.left - (name === "from" ? 0 : box.width)) > 1 ||
+      Math.abs(pixel("row") - box.top - (name === "from" ? 0 : box.height)) > 1
+    )
+      return true;
+  }
+  return false;
+}
 function pictureProperties(pic, image) {
   const fill = child(pic, "blipFill"),
     blip = child(fill, "blip"),
@@ -108,7 +134,7 @@ function pictureProperties(pic, image) {
 }
 export function patchPicture(anchor, image, sheet, old) {
   const xf = pictureProperties(child(anchor, "pic"), image);
-  if (old?.geometry !== geometry(image)) {
+  if (old?.geometry !== geometry(image) || staleMarkers(sheet, anchor, image)) {
     const box = imageBoxToPixels(sheet, image);
     if (box && xf) placement(sheet, anchor, xf, box);
   }
@@ -141,10 +167,63 @@ function replace(parent, source, tags) {
     );
   }
 }
+// The group stays native only if a single transform describes every member.
+// A local resize, including one on the first leaf, must not move siblings.
+function coherentGroup(members, byId, sheet) {
+  const [first] = members,
+    a = first.base?.box;
+  if (!a) return false;
+  const image = byId.get(first.id),
+    b = imageBoxToPixels(sheet, image);
+  if (!b) return false;
+  const sx = b.width / a.width,
+    sy = b.height / a.height,
+    angle = rot(image) - first.base.angle;
+  return members.slice(1).every((m) => {
+    const item = byId.get(m.id),
+      old = m.base?.box,
+      box = imageBoxToPixels(sheet, item);
+    if (!old || !box) return false;
+    const diff = turn((m.relative.x - first.relative.x) * sx, (m.relative.y - first.relative.y) * sy, angle);
+    return (
+      Math.abs((rot(item) - m.base.angle - angle) % 360) < 0.001 &&
+      Math.abs(box.width - old.width * sx) < 0.01 &&
+      Math.abs(box.height - old.height * sy) < 0.01 &&
+      Math.abs(box.left + box.width / 2 - b.left - b.width / 2 - diff.x) < 0.01 &&
+      Math.abs(box.top + box.height / 2 - b.top - b.height / 2 - diff.y) < 0.01
+    );
+  });
+}
+
+function patchLeaf(xf, leaf, member, box, delta) {
+  if (!leaf || !box || !xf) throw Error("Missing member geometry");
+  const old = member.base.box;
+  let x = emu(member.relative.x + box.left - old.left + (box.width - old.width) / 2);
+  let y = emu(member.relative.y + box.top - old.top + (box.height - old.height) / 2);
+  let width = emu(box.width),
+    height = emu(box.height);
+  // Invert precisely the same frames as groupLeaves, from parent to child.
+  for (const f of [...leaf.frames].reverse()) {
+    const center = turn(x - f.x - f.w / 2, y - f.y - f.h / 2, -f.deg);
+    x = f.ox + (f.w / 2 + (f.hFlip ? -center.x : center.x)) / f.sx;
+    y = f.oy + (f.h / 2 + (f.vFlip ? -center.y : center.y)) / f.sy;
+    width /= f.sx;
+    height /= f.sy;
+    if (f.hFlip !== f.vFlip) delta = -delta;
+  }
+  set(child(xf, "off"), { x: Math.round(x - width / 2), y: Math.round(y - height / 2) });
+  set(child(xf, "ext"), { cx: Math.round(width), cy: Math.round(height) });
+  if (delta) set(xf, { rot: Math.round(Number(xf.getAttribute("rot")) + delta * 60000) });
+}
+
 // Retain nested transforms and unknown effects. A move of a group changes
 // the outer coordinate system once, never the child offsets a second time.
 export function patchAnchor(anchor, saved, byId, sheet, make) {
   const group = child(anchor, "grpSp");
+  const frames =
+    group &&
+    new Map(groupLeaves(group, anchor, { nativeColOff: 0, nativeRowOff: 0 }).map((g) => [g.leaf, g]));
+  const local = group && !coherentGroup(saved.members, byId, sheet) ? frames : null;
   for (const [index, member] of saved.members.entries()) {
     const image = byId.get(member.id),
       base = member.base;
@@ -156,7 +235,9 @@ export function patchAnchor(anchor, saved, byId, sheet, make) {
     const pr = child(obj, "spPr"),
       xf = child(pr, "xfrm") || child(obj, "xfrm");
     const delta = rot(image) - base.angle;
-    if (group && index === 0 && (base.geometry !== geometry(image) || delta)) {
+    if (local && (base.geometry !== geometry(image) || delta)) {
+      patchLeaf(xf, local.get(obj), member, imageBoxToPixels(sheet, image), delta);
+    } else if (!local && group && index === 0 && (base.geometry !== geometry(image) || delta)) {
       const gx = child(child(group, "grpSpPr"), "xfrm"),
         ext = child(gx, "ext");
       const b = imageBoxToPixels(sheet, image),
@@ -176,15 +257,24 @@ export function patchAnchor(anchor, saved, byId, sheet, make) {
       placement(sheet, anchor, gx, next);
       set(gx, { rot: Math.round(Number(gx.getAttribute("rot")) + delta * 60000) });
     }
-    if (!group && xf) {
-      if (base.geometry !== geometry(image)) placement(sheet, anchor, xf, imageBoxToPixels(sheet, image));
+    if (!group) {
+      if (base.geometry !== geometry(image) || staleMarkers(sheet, anchor, image)) {
+        const box = imageBoxToPixels(sheet, image);
+        if (box) placement(sheet, anchor, xf, box);
+      }
       if (delta) set(xf, { rot: Math.round(rot(image) * 60000) });
     }
     if (obj.localName === "pic") {
       const previous = base.effects;
       if (previous && previous !== signature([image.crop, image.opacity, image.flipH, image.flipV])) {
         const oldAngle = xf?.getAttribute("rot");
-        const next = pictureProperties(obj, image);
+        const parent = frames?.get(obj)?.groupTransform;
+        const next = pictureProperties(
+          obj,
+          parent
+            ? { ...image, flipH: !!image.flipH !== parent.flipH, flipV: !!image.flipV !== parent.flipV }
+            : image,
+        );
         if (group && next) set(next, { rot: oldAngle || 0 });
       }
       continue;
@@ -210,14 +300,40 @@ export function patchAnchor(anchor, saved, byId, sheet, make) {
         "textUnderline",
         "textFontFamily",
       )
-    )
+    ) {
+      const oldBody = child(obj, "txBody"),
+        newBody = child(fresh, "txBody");
+      if (oldBody && newBody) {
+        // Preserve unsupported body and paragraph attributes on text-only edits.
+        for (const tag of ["bodyPr", "lstStyle"]) {
+          if (tag === "bodyPr" && changed("textMargin", "textLayout", "textVAlign")) continue;
+          const original = child(oldBody, tag);
+          if (original) child(newBody, tag)?.replaceWith(original.cloneNode(true));
+        }
+        if (!changed("textAlign", "textLayout")) {
+          const previous = children(oldBody, "p");
+          for (const [i, para] of children(newBody, "p").entries()) {
+            const pp = child(previous[i], "pPr");
+            if (pp) child(para, "pPr")?.replaceWith(pp.cloneNode(true));
+          }
+        }
+      }
       replace(obj, fresh, ["txBody"]);
+    }
     if (changed("fillColor", "fillGradient"))
       replace(pr, style, ["noFill", "gradFill", "solidFill", "pattFill"]);
     if (changed("lineDash", "customDash", "outlineWidth", "outlineColor", "lineEndArrow", "lineStartArrow"))
       replace(pr, style, ["ln"]);
     if (changed("shadow", "glow", "softEdges")) replace(pr, style, ["effectLst", "effectDag"]);
     if (changed("customPath", "points", "adjust", "route")) replace(pr, style, ["prstGeom", "custGeom"]);
+    if (group && xf && changed("flipH", "flipV")) {
+      const parent = frames.get(obj)?.groupTransform;
+      if (parent)
+        set(xf, {
+          flipH: +(!!image.shape.flipH !== parent.flipH),
+          flipV: +(!!image.shape.flipV !== parent.flipV),
+        });
+    }
     if (!group && changed("points", "flipH", "flipV")) replace(pr, style, ["xfrm"]);
   }
   return anchor;

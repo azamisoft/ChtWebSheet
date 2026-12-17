@@ -1,5 +1,9 @@
 import { child, children, descendants, escapeXml as esc, xml, serialize } from "./excel-xml.js";
-import { chartNumericValuesForReference, chartTextValuesForReference } from "../editing/autofill.js";
+import {
+  chartLevelsForReference,
+  chartNumericValuesForReference,
+  chartTextValuesForReference,
+} from "../editing/autofill.js";
 
 function points(values, numeric) {
   return (
@@ -56,30 +60,32 @@ export function refreshChartPart(sourceXml, sheetIndex, bindings, chart) {
     for (const dim of descendants(root, kind + "Dim")) {
       const formula = child(dim, "f")?.textContent,
         levels = children(dim, "lvl");
-      if (!formula || levels.length !== 1) continue;
-      const values = (kind === "num" ? chartNumericValuesForReference : chartTextValuesForReference)(
-        formula,
-        sheetIndex,
-      );
-      if (!values?.length) continue;
-      const level = levels[0],
-        pts = children(level, "pt");
-      const old = new Map(pts.map((p) => [+p.getAttribute("idx"), p.textContent]));
-      if (
-        +level.getAttribute("ptCount") === values.length &&
-        values.every((v, i) => String(v ?? "") === String(old.get(i) ?? ""))
-      )
-        continue;
-      changed = true;
-      level.setAttribute("ptCount", String(values.length));
-      pts.forEach((p) => p.remove());
-      values.forEach((v, i) => {
-        if (v == null) return;
-        const p = level.ownerDocument.createElementNS(level.namespaceURI, "cx:pt");
-        p.setAttribute("idx", String(i));
-        p.textContent = String(v);
-        level.insertBefore(p, child(level, "extLst") || null);
-      });
+      if (!formula || !levels.length || (kind === "num" && levels.length !== 1)) continue;
+      const rows =
+        kind === "num"
+          ? [chartNumericValuesForReference(formula, sheetIndex)]
+          : chartLevelsForReference(formula, sheetIndex, levels.length);
+      for (const [index, level] of levels.entries()) {
+        const values = rows?.[index];
+        if (!values?.length) continue;
+        const pts = children(level, "pt");
+        const old = new Map(pts.map((p) => [+p.getAttribute("idx"), p.textContent]));
+        if (
+          +level.getAttribute("ptCount") === values.length &&
+          values.every((v, i) => String(v ?? "") === String(old.get(i) ?? ""))
+        )
+          continue;
+        changed = true;
+        level.setAttribute("ptCount", String(values.length));
+        pts.forEach((p) => p.remove());
+        values.forEach((v, i) => {
+          if (v == null) return;
+          const p = level.ownerDocument.createElementNS(level.namespaceURI, "cx:pt");
+          p.setAttribute("idx", String(i));
+          p.textContent = String(v);
+          level.insertBefore(p, child(level, "extLst") || null);
+        });
+      }
     }
     for (const ref of descendants(root, kind + "Ref")) {
       const formula = child(ref, "f")?.textContent;
@@ -126,10 +132,16 @@ function combinationChart(chart) {
   chart.series.forEach((s, i) => {
     const type = s.plotType || (i ? "line" : "column"),
       secondary = s.secondary ?? i > 0;
-    const part = xml(nativeChart({ ...chart, type, series: [s] }));
+    const config = {
+      ...chart,
+      type,
+      grouping: s.grouping || chart.grouping,
+      axes: { ...chart.axes, value: secondary ? chart.axes?.secondary : chart.axes?.value },
+    };
+    const part = xml(nativeChart({ ...config, series: [s] }));
     const plot = descendants(part, "plotArea")[0];
     const node = children(plot).find((n) => n.localName.endsWith("Chart"));
-    const key = type + secondary;
+    const key = type + secondary + config.grouping;
     if (!result) {
       result = part;
       area = plot;
@@ -149,7 +161,7 @@ function combinationChart(chart) {
       children(node, "axId").forEach((id) => id.setAttribute("val", String(+id.getAttribute("val") + 2)));
     if (axes.has(secondary)) return;
     // Generate the axes independently of the series node moved into the plot.
-    const pair = descendants(xml(nativeChart({ ...chart, type, series: [] })), "plotArea")[0];
+    const pair = descendants(xml(nativeChart({ ...config, series: [] })), "plotArea")[0];
     const list = children(pair).filter((n) => /Ax$/.test(n.localName));
     if (secondary)
       list.forEach((axis, j) => {
@@ -173,19 +185,29 @@ export function nativeChart(chart) {
   const type = chart.type || "column";
   const pie = type === "pie",
     scatter = type === "scatter",
+    area = type === "area",
     line = type === "line";
   const horizontal = type === "bar";
-  const plot = pie ? "pieChart" : scatter ? "scatterChart" : line ? "lineChart" : "barChart";
+  const plot = pie
+    ? "pieChart"
+    : scatter
+      ? "scatterChart"
+      : line
+        ? "lineChart"
+        : area
+          ? "areaChart"
+          : "barChart";
   const grouping = ["stacked", "percentStacked"].includes(chart.grouping)
     ? chart.grouping
-    : line
+    : line || area
       ? "standard"
       : "clustered";
   const config = pie
     ? '<c:varyColors val="1"/>'
     : scatter
       ? '<c:scatterStyle val="lineMarker"/>'
-      : (line ? "" : `<c:barDir val="${horizontal ? "bar" : "col"}"/>`) + `<c:grouping val="${grouping}"/>`;
+      : (line || area ? "" : `<c:barDir val="${horizontal ? "bar" : "col"}"/>`) +
+        `<c:grouping val="${grouping}"/>`;
   const series = chart.series
     .map((s, i) => {
       const name = s.nameRef
@@ -213,8 +235,16 @@ export function nativeChart(chart) {
       return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx>${name}</c:tx>${style}${data}</c:ser>`;
     })
     .join("");
+  function scaling(axis = {}) {
+    const limits = ["logBase", "orientation", "max", "min"].map((key) => {
+      if (key === "orientation")
+        return '<c:orientation val="' + (axis.reversed ? "maxMin" : "minMax") + '"/>';
+      return Number.isFinite(axis[key]) ? "<c:" + key + ' val="' + axis[key] + '"/>' : "";
+    });
+    return "<c:scaling>" + limits.join("") + "</c:scaling>";
+  }
   const axis = (kind, id, other, pos) =>
-    `<c:${kind}><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/><c:tickLblPos val="nextTo"/><c:crossAx val="${other}"/><c:crosses val="autoZero"/></c:${kind}>`;
+    `<c:${kind}><c:axId val="${id}"/>${scaling(id === 2 ? chart.axes?.value : chart.axes?.category)}<c:delete val="0"/><c:axPos val="${pos}"/><c:tickLblPos val="nextTo"/><c:crossAx val="${other}"/><c:crosses val="autoZero"/></c:${kind}>`;
   const axes = pie
     ? ""
     : axis(scatter ? "valAx" : "catAx", 1, 2, horizontal ? "l" : "b") +
@@ -223,5 +253,5 @@ export function nativeChart(chart) {
     ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${esc(chart.title)}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
     : "";
   const legend = chart.legend?.visible === false ? "" : '<c:legend><c:legendPos val="r"/></c:legend>';
-  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>${title}<c:plotArea><c:layout/><c:${plot}>${config}${series}${pie ? "" : '<c:axId val="1"/><c:axId val="2"/>'}</c:${plot}>${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/></c:chart></c:chartSpace>`;
+  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>${title}<c:plotArea><c:layout/><c:${plot}>${config}${series}${pie ? "" : '<c:axId val="1"/><c:axId val="2"/>'}</c:${plot}>${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/>${["gap", "span", "zero"].includes(chart.blankMode) ? '<c:dispBlanksAs val="' + chart.blankMode + '"/>' : ""}</c:chart></c:chartSpace>`;
 }

@@ -2352,8 +2352,8 @@ function pageBreakPreviewPageNumber(pageRow, pageCol, totalRows, totalCols, layo
 function pageBreakPreviewPlan(sheet, layout = normalizedPageLayoutSettings(sheet?.pageLayout, sheet), rangeOverride = null) {
   const range = normalizePrintRange(sheet, rangeOverride) || printRangeForSheet(sheet, layout) || normalizePrintRange(sheet, { top: 1, left: 1, bottom: 1, right: 1 });
   const page = pageBreakPreviewPrintablePageSize(sheet, layout, range);
-  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, layout.pageBreaks?.rows || []);
-  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, layout.pageBreaks?.cols || []);
+  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, layout.pageBreaks?.rows || [], layout.printTitles?.rows);
+  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, layout.pageBreaks?.cols || [], layout.printTitles?.cols);
   return { range, page, rows, cols };
 }
 
@@ -2367,6 +2367,7 @@ function pageBreakPreviewPrintablePageSize(sheet, layout, range) {
   const available={width:page.width*base,height:page.height*base};
   function limit(axis,begin,end,pageSize,target,heading){
     if(!target)return base;
+    const repeat = titleSizeBefore(sheet, axis, layout.printTitles?.[axis+"s"]);
     const sizes=[];
     for(let i=begin;i<=end;i++)sizes.push(Math.max(0,sheetAxisItemSize(sheet,axis,i-1)));
     // A split cannot cut through a row or column. Search for the largest
@@ -2374,10 +2375,10 @@ function pageBreakPreviewPrintablePageSize(sheet, layout, range) {
     let lo=.1,hi=base;
     for(let i=0;i<20;i++){
       const scale=i===0?hi:(lo+hi)/2,capacity=pageSize/scale-heading;
-      let used=0,n=1;
-      for(const size of sizes){
-        if(size>capacity+.01){n=target+1;break;}
-        if(used+size>capacity+.01){used=0;n++;}
+      let used=repeat(begin),n=1;
+      for(const [index,size] of sizes.entries()){
+        if(used+size>capacity+.01){used=repeat(begin+index);n++;}
+        if(used+size>capacity+.01){n=target+1;break;}
         used+=size;
       }
       if(n<=target){lo=scale;if(i===0)break;}else hi=scale;
@@ -2391,7 +2392,22 @@ function pageBreakPreviewPrintablePageSize(sheet, layout, range) {
 
 
 
-function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBreaks = []) {
+// Reserve only titles preceding the segment. Never charge the same row
+// twice on the first page, or allocate space for hidden title cells.
+function titleSizeBefore(sheet, axis, title) {
+  if (!title) return () => 0;
+  const start = axis === "row" ? title.top : title.left;
+  const end = axis === "row" ? title.bottom : title.right;
+  const sums = [0];
+  return index => {
+    const count = Math.max(0, Math.min(index, end + 1) - start);
+    while (sums.length <= count) sums.push(sums.at(-1) + Math.max(0, sheetAxisItemSize(sheet, axis, start+sums.length-2)));
+    return sums[count] || 0;
+  };
+}
+
+function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBreaks = [], title = null) {
+  const repeat = titleSizeBefore(sheet, axis, title);
   const start = Math.max(1, Math.round(Number(startIndex) || 1));
   const end = Math.max(start, Math.round(Number(endIndex) || start));
   const page = Math.max(1, Number(pageSize) || 1);
@@ -2406,16 +2422,16 @@ function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBr
   if (manual.length) {
     let first=start;
     for(const index of manual){
-      appendAutomaticPageBreaks(sheet,axis,first,index-1,page,breaks);
+      appendAutomaticPageBreaks(sheet,axis,first,index-1,page,breaks,repeat);
       breaks.push({index,manual:true});
       first=index;
     }
     const lastManual = manual[manual.length - 1];
     if (lastManual <= end) {
-      appendAutomaticPageBreaks(sheet, axis, lastManual, end, page, breaks);
+      appendAutomaticPageBreaks(sheet, axis, lastManual, end, page, breaks, repeat);
     }
   } else {
-    appendAutomaticPageBreaks(sheet, axis, start, end, page, breaks);
+    appendAutomaticPageBreaks(sheet, axis, start, end, page, breaks, repeat);
   }
 
   const deduped = [];
@@ -2443,14 +2459,14 @@ function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBr
 
 
 
-function appendAutomaticPageBreaks(sheet, axis, start, end, pageSize, breaks) {
+function appendAutomaticPageBreaks(sheet, axis, start, end, pageSize, breaks, repeat = () => 0) {
   let segmentStart = start;
   let used = 0;
   for (let index = start; index <= end; index += 1) {
     const size = Math.max(0, sheetAxisItemSize(sheet, axis, index - 1));
     // The page rectangle is computed from two pixel coordinates rounded to 0.01px.
     // Its unrounded row/column sum can exceed a one-page fit by that amount.
-    if (used > 0 && used + size > pageSize + 0.01 && index > segmentStart) {
+    if (used > 0 && size > 0 && repeat(segmentStart) + used + size > pageSize + 0.01 && index > segmentStart) {
       breaks.push({ index, manual: false });
       segmentStart = index;
       used = 0;

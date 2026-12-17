@@ -20,7 +20,7 @@ names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","bt
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external"}.Select(n => "engine-" + n)];
 names = [.. names,"compact","dependent","rank","running","changePct","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
-names = [.. names, "design-connector", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
+names = [.. names, "design-connector", "design-paragraphs", "design-hierarchy", "design-advanced", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
 var integrity = new[] {
@@ -88,8 +88,10 @@ foreach (var path in paths)
       "data-steps" => book.CustomXmlParts.Any(p=>Nodes(p,"queries")==1) && sheets.Any(s=>s.TableDefinitionParts.Count()>=1),
       "data-query" => book.CustomXmlParts.Any(p=>p.CustomXmlPropertiesPart != null) && book.ConnectionsPart != null && sheets.Any(s=>s.TableDefinitionParts.Any(t=>t.QueryTableParts.Any())),
       "design-connector" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"stCxn")==1 && Nodes(d,"endCxn")==1 && Nodes(d,"lnTo")>=3),
-      "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
+      "design-hierarchy" or "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
       "design-plots" or "design-edited" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"grpSp")==1 && d.ChartParts.Any(c=>Nodes(c,"valAx")==2) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==2),
+      "design-paragraphs" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"buChar")==1 && Nodes(d,"buAutoNum")==1 && Nodes(d,"twoCellAnchor")==1),
+      "design-advanced" => sheets.Any(s=>s.DrawingsPart is {} d && d.ChartParts.Any(c=>Nodes(c,"areaChart")==1) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==3),
       "design-picture" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"pic")==1 && Nodes(d,"srcRect")==1 && d.ImageParts.Any()),
       "design-layout" => sheets.Any(s => Nodes(s,"headerFooter")==1 && Nodes(s,"rowBreaks")==1),
       "design-format" => sheets.Any(s => Nodes(s,"conditionalFormattings")==1 && Nodes(s,"negativeFillColor")==1),

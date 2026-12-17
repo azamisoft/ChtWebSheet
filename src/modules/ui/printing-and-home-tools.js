@@ -231,7 +231,27 @@ import {
 } from "../workbook/views-and-macros.js";
 
 
-function printSheetObjectsHtml(sheet, range, layout, renderScale = 1) {
+function printSheetObjectsHtml(sheet, range, layout, renderScale = 1, titles = {}) {
+  if (titles.rows || titles.cols) {
+    // Each rectangle has its own sheet origin. Clip crossing objects at
+    // the boundary so they cannot bleed through a repeated header.
+    const head = printHeadingOffsets(sheet, layout);
+    const pieces = [];
+    for (const rows of titles.rows ? [titles.rows, null] : [null]) {
+      for (const cols of titles.cols ? [titles.cols, null] : [null]) {
+        const area = {...range, ...rows, ...cols};
+        const {width,height} = printRangePixelBounds(sheet, area);
+        const x = head.left + (cols ? 0 : titles.width);
+        const y = head.top + (rows ? 0 : titles.height);
+        const contents = printSheetObjectsHtml(sheet, area, {...layout, printHeadings:false, printOffset:{left:x,top:y}}, renderScale);
+        if (!contents) continue;
+        const rect = [[x,y],[x+width,y],[x+width,y+height],[x,y+height]]
+          .map(pair=>pair.map(n=>roundCssNumber(n*renderScale)+"px").join(" ")).join(",");
+        pieces.push('<div style="position:absolute;inset:0;clip-path:polygon('+rect+')">'+contents+'</div>');
+      }
+    }
+    return pieces.join("");
+  }
   if (sheet?.showObjects === false) return "";
   const origin = printRangePixelBounds(sheet, range);
   const scaleValue = printRenderScale(renderScale);
@@ -256,6 +276,7 @@ function printRangePixelBounds(sheet, range) {
 
 
 function printHeadingOffsets(sheet, layout) {
+  if (layout.printOffset) return layout.printOffset;
   return {
     left: layout.printHeadings ? rowHeaderWidthForSheet(sheet) : 0,
     top: layout.printHeadings ? COLUMN_HEADER_HEIGHT : 0,
@@ -277,11 +298,15 @@ function printSheetImagesHtml(sheet, range, layout, origin = printRangePixelBoun
 
 
 function printImageHtml(sheet, image, origin, offsets, renderScale = 1) {
-  if (image?.hidden) return "";
+  if (image?.hidden || image?.printWithSheet === false) return "";
   const box = imageBoxToPixels(sheet, image);
   if (!box) return "";
   const visualBounds = imageVisualBoundsToPixels(image, box);
   if (!pixelBoxesIntersect(visualBounds, origin)) return "";
+  // Touching a page boundary has zero printable area.
+  if (visualBounds.left >= origin.right - .001 || visualBounds.top >= origin.bottom - .001 ||
+      visualBounds.left + visualBounds.width <= origin.left + .001 ||
+      visualBounds.top + visualBounds.height <= origin.top + .001) return "";
   const scaleValue = printRenderScale(renderScale);
   const relativeBox = {
     left: (box.left - origin.left + offsets.left) * scaleValue,
@@ -290,7 +315,7 @@ function printImageHtml(sheet, image, origin, offsets, renderScale = 1) {
     height: box.height * scaleValue,
   };
   const style = `${imageBoxBaseStyle(image, relativeBox)}${objectVisualStyle(image)};position:absolute`;
-  return imageObjectHtml(image, style, "", printObjectPositionAttrs(relativeBox), Number(sheet.displayScale || 1) * scaleValue);
+  return imageObjectHtml(image, style, "", printObjectPositionAttrs(relativeBox), Number(sheet.displayScale || 1) * scaleValue, box);
 }
 
 

@@ -1325,8 +1325,9 @@ function drawingShapeGeometryFromAnchor(anchorNode, shapeNode = null) {
   const from = isAbsolute ? anchorPointFromAbsoluteDrawingNode(firstXmlChild(anchorNode, "pos")) : anchorPointFromDrawingNode(firstXmlChild(anchorNode, "from"));
   if (!from) return null;
   const to = anchorPointFromDrawingNode(firstXmlChild(anchorNode, "to"));
-  const dynamicPicture = to && xmlLocalName(shapeNode) === "pic" && (anchorNode.getAttribute("editAs") || "twoCell") === "twoCell";
-  const extNode = firstXmlChild(anchorNode, "ext") || (dynamicPicture ? null : firstXmlChild(firstXmlChild(firstXmlChild(shapeNode, "spPr"), "xfrm"), "ext"));
+  const resizeWithCells = to && (anchorNode.getAttribute("editAs") || "twoCell") === "twoCell";
+  const localExt=firstXmlChild(firstXmlChild(firstXmlChild(shapeNode,"spPr"),"xfrm") || firstXmlChild(shapeNode,"xfrm"),"ext");
+  const extNode = firstXmlChild(anchorNode, "ext") || (resizeWithCells ? null : localExt);
   const ext = extNode
     ? {
         width: Math.max(1, emuToPixels(xmlNumber(extNode, "cx"))),
@@ -1337,6 +1338,9 @@ function drawingShapeGeometryFromAnchor(anchorNode, shapeNode = null) {
     editAs: isAbsolute ? "absolute" : (anchorNode.getAttribute("editAs") || (to ? "twoCell" : "oneCell")),
     tl: from,
     br: ext ? null : to,
+    // The native transform still gives the SVG a useful source size.
+    // It never takes precedence over the two cell markers for layout.
+    sourceSize: localExt && {width:emuToPixels(xmlNumber(localExt,"cx")),height:emuToPixels(xmlNumber(localExt,"cy"))},
     ext,
   };
 }
@@ -1417,9 +1421,9 @@ function drawingShapeToModelWithGeometry(shapeNode, index, geometry, themeColors
 
 
 function drawingShapeDescriptorStyle(type, geometry, style = {}) {
-  const width = Math.max(1, Math.round(Number(geometry.ext?.width) || 1));
-  const height = Math.max(1, Math.round(Number(geometry.ext?.height) || 1));
-  if (!isLineShapeType(type)) return { ...style, width, height };
+  const width = Math.max(1, Math.round(Number(geometry.ext?.width || geometry.sourceSize?.width) || 1));
+  const height = Math.max(1, Math.round(Number(geometry.ext?.height || geometry.sourceSize?.height) || 1));
+  if (!isLineShapeType(type) || geometry.br) return { ...style, width, height };
   const points = normalizeShapeLinePoints(style.points);
   const endpoints = {
     start: { x: points.x1 * width, y: points.y1 * height },
@@ -1459,8 +1463,8 @@ function drawingGraphicFrameToModelWithGeometry(graphicFrameNode, index, geometr
   const style = drawingShapeStyleWithGroup(drawingGraphicFrameStyle(graphicFrameNode), options.groupTransform);
   const chartResource = drawingGraphicFrameChartResource(graphicFrameNode, resources);
   if (chartResource?.chart?.series?.length) {
-    const width = Math.max(1, Math.round(Number(geometry.ext?.width) || 520));
-    const height = Math.max(1, Math.round(Number(geometry.ext?.height) || 320));
+    const width = Math.max(1, Math.round(Number(geometry.ext?.width || geometry.sourceSize?.width) || 520));
+    const height = Math.max(1, Math.round(Number(geometry.ext?.height || geometry.sourceSize?.height) || 320));
     const chart = {
       ...chartResource.chart,
       type: chartResource.chart.type || "column",
@@ -1589,7 +1593,8 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
         const plotType = drawingChartType(node.parentElement);
         const item = drawingChartSeries(node, index, plotType, themeColors);
         if (!item || !combo) return item;
-        return { ...item, plotType, secondary: xmlChildren(node.parentElement, "axId").some(id => rightAxes.has(id.getAttribute("val"))) };
+        return { ...item, plotType, grouping: drawingChartGrouping(node.parentElement),
+          dataLabels: item.dataLabels || drawingChartDataLabels(node.parentElement,themeColors), secondary: xmlChildren(node.parentElement, "axId").some(id => rightAxes.has(id.getAttribute("val"))) };
       })
       .filter((item) => item && item.values.some((value) => Number.isFinite(value)));
     if (!series.length) return null;
@@ -1598,6 +1603,7 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
     const titleRef = drawingChartTitleReference(chartRoot);
     return {
       type, ...(combo ? { combo } : {}),
+      blankMode:firstXmlChild(chartRoot,"dispBlanksAs")?.getAttribute("val") || "gap",
       title: drawingChartTitle(chartRoot),
       ...(titleRef ? { titleRef } : {}),
       titleStyle: drawingChartTitleStyle(chartRoot, themeColors),
@@ -1631,8 +1637,9 @@ function drawingChartType(chartNode) {
     return direction === "bar" ? "bar" : "column";
   }
   switch (xmlLocalName(chartNode)) {
-    case "lineChart":
     case "areaChart":
+      return "area";
+    case "lineChart":
       return "line";
     case "pieChart":
       return "pie";
@@ -1733,8 +1740,12 @@ function drawingChartLegend(chartRoot) {
 function drawingChartAxes(chartRoot, themeColors = DEFAULT_THEME_COLORS) {
   const plotArea = firstXmlChild(chartRoot, "plotArea");
   const categoryAxis = drawingChartAxisStyle(firstXmlChild(plotArea, "catAx"), themeColors);
-  const valueAxis = drawingChartAxisStyle(firstXmlChild(plotArea, "valAx"), themeColors);
+  const values=xmlChildren(plotArea,"valAx");
+  const side=n=>firstXmlChild(n,"axPos")?.getAttribute("val");
+  const valueAxis = drawingChartAxisStyle(values.find(n=>side(n)==="l") || values[0], themeColors);
   const axes = {};
+  const right=values.find(n=>side(n)==="r");
+  if (right) axes.secondary=drawingChartAxisStyle(right,themeColors);
   if (Object.keys(categoryAxis).length) axes.category = categoryAxis;
   if (Object.keys(valueAxis).length) axes.value = valueAxis;
   return axes;
@@ -1752,7 +1763,14 @@ function drawingChartAxisStyle(axisNode, themeColors = DEFAULT_THEME_COLORS) {
   const titleNode = firstXmlChild(axisNode, "title");
   const title = drawingChartText(titleNode);
   const titleStyle = drawingChartTextStyle(titleNode, themeColors);
+  const scale=firstXmlChild(axisNode,"scaling"), bounds={};
+  for(const key of ["min","max","logBase"]){
+    const value=firstXmlChild(scale,key)?.getAttribute("val");
+    if (value!=null && Number.isFinite(+value)) bounds[key]=+value;
+  }
+  if(firstXmlChild(scale,"orientation")?.getAttribute("val")==="maxMin")bounds.reversed=true;
   return {
+    ...bounds,
     ...(title ? { title } : {}),
     ...(Object.keys(titleStyle).length ? { titleStyle } : {}),
     ...(Object.keys(line).length ? { line } : {}),
@@ -1940,15 +1958,22 @@ function drawingChartTextStyle(node, themeColors = DEFAULT_THEME_COLORS) {
 
 function drawingChartCacheValues(node, numeric = false) {
   if (!node) return [];
-  const points = xmlElements(node, "pt")
+  const source=firstXmlChild(xmlElements(node,"multiLvlStrCache")[0],"lvl")||node;
+  const points = xmlElements(source, "pt")
     .map((point) => ({
       index: Number(point.getAttribute("idx")),
       value: firstXmlChildText(point, "v"),
     }))
     .sort((left, right) => (Number.isFinite(left.index) ? left.index : 0) - (Number.isFinite(right.index) ? right.index : 0));
-  const values = points.length ? points.map((point) => point.value) : xmlChildren(node, "v").map((valueNode) => valueNode.textContent || "");
-  if (!numeric) return values.filter((value) => value !== "");
+  // Sparse caches use the point index, not the position of a <pt> tag.
+  // Compressing gaps shifts every later value to the wrong category.
+  const count = Number(xmlElements(node,"ptCount")[0]?.getAttribute("val"));
+  const values = points.length ? Array.from({length:Number.isInteger(count) && count<=1048576 ? Math.max(0,count) : 0},()=>null)
+    : xmlChildren(node, "v").map((valueNode) => valueNode.textContent || "");
+  for(const p of points)if(Number.isInteger(p.index)&&p.index>=0&&p.index<1048576)values[p.index]=p.value;
+  if (!numeric) return values.map(value=>value??"");
   return values.map((value) => {
+    if(value==null||!String(value).trim())return null;
     const number = Number(String(value ?? "").replace(/[,¥$€£%]/g, ""));
     return Number.isFinite(number) ? number : null;
   });

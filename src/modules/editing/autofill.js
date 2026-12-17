@@ -2248,7 +2248,12 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
     chart.title = title;
     changed = true;
   }
-  const labels = chartTextValuesForReference(chart.labelsRef, ownerSheetIndex);
+  const depth=chart.series[0]?.levels?.length||1;
+  const levels=chartLevelsForReference(chart.labelsRef,ownerSheetIndex,depth);
+  if(depth>1&&levels)for(const series of chart.series){
+    if(JSON.stringify(series.levels)!==JSON.stringify(levels)){series.levels=levels;changed=true;}
+  }
+  const labels = levels?.[0];
   if (labels && !chartArraysEqual(chart.labels, labels)) {
     chart.labels = labels;
     changed = true;
@@ -2276,6 +2281,17 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
 
 
 
+
+export function chartLevelsForReference(reference, ownerSheetIndex,count){
+  const values=chartTextValuesForReference(reference,ownerSheetIndex);
+  if(!values)return null;
+  if(count===1)return [values];
+  const {range}=chartReferenceRange(reference,ownerSheetIndex);
+  const width=range.right-range.left+1;
+  if(width===count)return Array.from({length:count},(_,i)=>Array.from({length:values.length/count},(_,j)=>values[j*count+count-i-1]));
+  if(range.bottom-range.top+1===count)return Array.from({length:count},(_,i)=>values.slice((count-i-1)*width,(count-i)*width));
+  return null;
+}
 
 function chartTextValuesForReference(reference, ownerSheetIndex) {
   const parsed = chartReferenceRange(reference, ownerSheetIndex);
@@ -2327,6 +2343,7 @@ function chartCellNumericValue(sheet, sheetId, row, col) {
   if (value == null) value = cell?.cached ?? cell?.raw ?? getDisplayForCell(sheet, sheetId, row, col);
   if (value instanceof Date && !Number.isNaN(value.getTime())) return dateToExcelSerial(value);
   if (typeof value === "object" && value?.value != null) value = value.value;
+  if(value==null||value==="")return null;
   const number = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,¥$€£%]/g, ""));
   return Number.isFinite(number) ? number : null;
 }
@@ -3063,6 +3080,7 @@ function startShapeTextEdit(event) {
 
 
 
+import {outline, outlineText} from "../drawing/smart-art.js";
 function openShapeTextEditor(imageId = state.selectedImage?.id, options = {}) {
   const image = selectedImageObjectById(imageId);
   if (!image?.shape || isLineShapeObject(image)) {
@@ -3090,6 +3108,12 @@ function openShapeTextEditor(imageId = state.selectedImage?.id, options = {}) {
     editor.addEventListener(type, stopShapeTextEditorPointerEvent);
   });
   applyShapeTextEditorStyle(editor, image, box);
+  if (image.smartArt) {
+    editor.dataset.outline = "true";
+    editor.title = ({zh:"Enter 新建节点，Tab 缩进，Shift+Tab 减少缩进", ja:"Enter で追加、Tab で下げる、Shift+Tab で上げる"})[document.documentElement.lang.slice(0,2)] || "Enter adds a node, Tab indents, Shift+Tab outdents";
+    editor.style.cssText += ";text-align:left;tab-size:2;white-space:pre;overflow:auto;color:#172033;background:white";
+    setStatus(editor.title);
+  }
   grid.append(editor);
   hideRenderedShapeText(image);
   state.shapeTextEditor = {
@@ -3176,6 +3200,24 @@ function handleShapeTextEditorKeydown(event) {
   event.stopPropagation();
   event.stopImmediatePropagation?.();
   if (isElementImeCompositionEvent(event)) return;
+  const input=event.target;
+  if(input.dataset.outline && ["Tab","Enter"].includes(event.key)){
+    event.preventDefault();
+    const pos=input.selectionStart;
+    const start=input.value.slice(0,pos).lastIndexOf("\n")+1;
+    const tabs=input.value.slice(start).match(/^\t*/)[0];
+    if(event.key==="Enter") input.setRangeText("\n"+tabs,pos,input.selectionEnd,"end");
+    else if(event.shiftKey && tabs)input.setRangeText("",start,start+1,"preserve");
+    else if(!event.shiftKey && start){
+      const before=input.value.slice(0,start-1).split("\n").at(-1);
+      if(before.match(/^\t*/)[0].length>=tabs.length){
+        const end=input.selectionEnd;
+        input.setRangeText("\t",start,start);
+        input.setSelectionRange(pos+1,end+1);
+      }
+    }
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     cancelShapeTextEditor();
@@ -3220,7 +3262,8 @@ function cancelShapeTextEditor(options = {}) {
 function commitShapeTextEditor() {
   const editor = state.shapeTextEditor;
   if (!editor) return false;
-  const text = editableShapeText(editor.element);
+  const raw = editableShapeText(editor.element);
+  const text = editor.element.dataset.outline ? outlineText(outline(raw)) : raw;
   state.shapeTextEditor = null;
   editor.element?.remove();
   if (editor.sheetIndex !== state.activeSheetIndex) return false;

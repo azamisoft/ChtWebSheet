@@ -85,24 +85,36 @@ export function conditionalIcon(rule, index, count) {
       : ratio > 0.66
         ? "#29934d"
         : "#edaa13";
-  const glyph = /Arrows/.test(set)
-    ? ["↓", "↘", "→", "↗", "↑"][Math.round(4 * ratio)]
-    : /Flags/.test(set)
-      ? "⚑"
-      : /Symbols/.test(set)
-        ? ["✕", "!", "✓"][i]
-        : /Rating|Bars/.test(set)
-          ? ["▁", "▂", "▄", "▆", "█"][Math.round(4 * ratio)]
-          : /Quarters|Pie/.test(set)
-            ? ["○", "◔", "◑", "◕", "●"][i]
-            : /Stars/.test(set)
-              ? ["☆", "⯪", "★"][i]
-              : /Triangles/.test(set)
-                ? ["▼", "▬", "▲"][i]
-                : /Boxes/.test(set)
-                  ? ["□", "◱", "◧", "◩", "■"][i]
-                  : null;
-  return { color, shape: "same", glyph };
+  const glyph = /TrafficLights/.test(set)
+    ? "●"
+    : /Signs/.test(set)
+      ? ["◆", "▲", "●"][i]
+      : /RedToBlack/.test(set)
+        ? "●"
+        : /Arrows/.test(set)
+          ? ["↓", "↘", "→", "↗", "↑"][Math.round(4 * ratio)]
+          : /Flags/.test(set)
+            ? "⚑"
+            : /Symbols/.test(set)
+              ? ["✕", "!", "✓"][i]
+              : /Rating|Bars/.test(set)
+                ? ["▁", "▂", "▄", "▆", "█"][Math.round(4 * ratio)]
+                : /Quarters|Pie/.test(set)
+                  ? ["○", "◔", "◑", "◕", "●"][i]
+                  : /Stars/.test(set)
+                    ? ["☆", "⯪", "★"][i]
+                    : /Triangles/.test(set)
+                      ? ["▼", "▬", "▲"][i]
+                      : /Boxes/.test(set)
+                        ? ["□", "◱", "◧", "◩", "■"][i]
+                        : null;
+  const tint =
+    set === "4RedToBlack"
+      ? ["#151515", "#676767", "#b65a57", "#cc3737"][i]
+      : set === "4TrafficLights"
+        ? ["#151515", "#cc3737", "#edaa13", "#29934d"][i]
+        : color;
+  return { color: tint || color, shape: "same", glyph };
 }
 
 // Print uses the same normalized measurements and palette as the canvas.

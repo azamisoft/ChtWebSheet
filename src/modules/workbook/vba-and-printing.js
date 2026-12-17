@@ -3086,7 +3086,7 @@ function sheetUsedRangeForPrint(sheet) {
   if (used) ranges.push(used);
   if (sheet?.autoFilter?.range) ranges.push(sheet.autoFilter.range);
   (sheet?.images || []).forEach((image) => {
-    if (image?.hidden) return;
+    if (image?.hidden || image?.printWithSheet === false) return;
     const range = imageRangeForPrint(sheet, image);
     if (range) ranges.push(range);
   });
@@ -3157,8 +3157,18 @@ function printWorkbookPageHtml(page, index = 0) {
 
 function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
   return withDisplayCalculationCache(sheet, () => {
-    const printRows = printRowIndexes(sheet, range);
-    const printCols = printColumnIndexes(sheet, range);
+    const {rows, cols} = layout.printTitles || {};
+    const printRows = [], printCols = [];
+    for (let i=rows?.top; i<range.top && i<=rows.bottom; i++) if (!sheet.rows?.[i-1]?.hidden) printRows.push(i);
+    for (let i=cols?.left; i<range.left && i<=cols.right; i++) if (!sheet.columns?.[i-1]?.hidden) printCols.push(i);
+    const titles = {
+      rows: printRows.length ? {top:printRows[0], bottom:printRows.at(-1)} : null,
+      cols: printCols.length ? {left:printCols[0], right:printCols.at(-1)} : null,
+      height:printRows.reduce((n,r)=>n+printRowHeight(sheet,r),0),
+      width:printCols.reduce((n,c)=>n+printColumnWidth(sheet,c),0),
+    };
+    for (const row of printRowIndexes(sheet, range)) printRows.push(row);
+    for (const col of printColumnIndexes(sheet, range)) printCols.push(col);
     const rawWidth = printCols.reduce((total, col) => total + printColumnWidth(sheet, col), layout.printHeadings ? rowHeaderWidthForSheet(sheet) : 0);
     const rawHeight = printRows.reduce((total, row) => total + printRowHeight(sheet, row), layout.printHeadings ? COLUMN_HEADER_HEIGHT : 0);
     const scale = options.scale ?? printSheetEffectiveScale(sheet, range, layout);
@@ -3176,8 +3186,8 @@ function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
     return `
       <section class="${classes}" data-print-sheet="${escapeAttr(sheet.name || "Sheet")}" style="--print-scale:${roundCssNumber(transformScale)};--print-render-scale:${roundCssNumber(renderScale)};--print-effective-scale:${roundCssNumber(scale)};--print-sheet-width:${roundCssNumber(scaledWidth)}px;--print-sheet-height:${roundCssNumber(scaledHeight)}px;width:${roundCssNumber(scaledWidth)}px;min-height:${roundCssNumber(scaledHeight)}px">
         <div class="workbook-print-sheet-grid" data-print-range-top="${range.top}" data-print-range-left="${range.left}" data-print-range-bottom="${range.bottom}" data-print-range-right="${range.right}" style="width:${roundCssNumber(width)}px;height:${roundCssNumber(height)}px">
-          ${printSheetTableHtml(sheet, range, layout, printRows, printCols, renderScale)}
-          ${printSheetObjectsHtml(sheet, range, layout, renderScale)}
+          ${printSheetTableHtml(sheet, {...range, top:titles.rows?.top ?? range.top, left:titles.cols?.left ?? range.left}, layout, printRows, printCols, renderScale)}
+          ${printSheetObjectsHtml(sheet, range, layout, renderScale, titles)}
         </div>
       </section>`;
   });

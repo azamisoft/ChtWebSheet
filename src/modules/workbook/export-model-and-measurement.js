@@ -2651,7 +2651,7 @@ function measureCwsAgentCellTextLayout(sheet,maps,sheetId,measure,report,focus=n
 
 
 async function renderedShapeTextEvidence(image,width,height,textLayout = null) {
-  const html=shapeTextLayerHtml(image,1);
+  const html=shapeTextLayerHtml(image,1,{width,height});
   if(!html) return null;
   // Measure the same HTML layout used on screen and by SVG export, including
   // point-to-pixel conversion, rich text, padding and clipping.

@@ -2396,7 +2396,13 @@ function setImagePixelBox(sheet, image, box, options = {}) {
     nativeColOff: anchor.offsetEmu,
     nativeRowOff: rowAnchor.offsetEmu,
   };
-  if (image.editAs==="twoCell" && image.br && !image.shape) {
+  if (image.editAs==="absolute") {
+    image.tl={col:0,row:0,nativeCol:0,nativeRow:0,
+      nativeColOff:Math.round((left-rowHeaderWidthForSheet(sheet))*9525/(sheet.displayScale||1)),
+      nativeRowOff:Math.round((top-COLUMN_HEADER_HEIGHT)*9525/(sheet.displayScale||1))};
+    image.ext={width,height};
+    image.br=null;
+  }else if (image.editAs==="twoCell" && image.br) {
     image.br={col:endCol.index,row:endRow.index,nativeCol:endCol.index,nativeRow:endRow.index,nativeColOff:endCol.offsetEmu,nativeRowOff:endRow.offsetEmu};
     image.ext=null;
   }else{

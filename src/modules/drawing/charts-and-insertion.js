@@ -1913,7 +1913,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
 
 
 
-import { advancedPlot } from "./advanced-charts.js";
+import { advancedPlot, extendedTypes } from "./advanced-charts.js";
 function chartDescriptor(chart, type, range, options = {}) {
   if (type === "combo") chart = { ...chart, combo: true, series: chart.series.map((s, i) => ({
     ...s, plotType: s.plotType || (i ? "line" : "column"), secondary: s.secondary ?? i > 0,
@@ -1969,7 +1969,10 @@ function chartDataFromRange(sheet, range, type) {
   for (let col = valueCols.start; col <= valueCols.end; col += 1) {
     const values = [];
     for (let row = labelRows.start; row <= labelRows.end; row += 1) {
-      values.push(cellNumericValue(sheet, sheetId, row, col));
+      // Classic column templates can start with empty cells. Keep this
+      // path separate from sparse line/area data and ChartEx hierarchies.
+      const gaps=extendedTypes.includes(type)||["line","area","combo","scatter"].includes(type);
+      values.push(cellNumericValue(sheet, sheetId, row, col, gaps));
     }
     if (!values.some((value) => Number.isFinite(value))) continue;
     const name = hasHeaderRow ? String(getDisplayForCell(sheet, sheetId, range.top, col) || columnName(col)) : columnName(col);
@@ -1980,6 +1983,16 @@ function chartDataFromRange(sheet, range, type) {
       valuesRef: absoluteRangeReference(sheet, { top: labelRows.start, left: col, bottom: labelRows.end, right: col }),
     });
   }
+  if(["treemap","sunburst"].includes(type) && hasLabelCol && cols>2 && series.length===1){
+    const levels=[];
+    for(let col=range.right-1;col>=range.left;col--){
+      const level=[];
+      for(let row=labelRows.start;row<=labelRows.end;row++)level.push(String(getDisplayForCell(sheet,sheetId,row,col)??""));
+      levels.push(level);
+    }
+    series[0].levels=levels;
+    return {labels:levels[0],labelsRef:absoluteRangeReference(sheet,{top:labelRows.start,left:range.left,bottom:labelRows.end,right:range.right-1}),series};
+  }
   const chart = { labels, ...(labelsRef ? { labelsRef } : {}), series };
   if (type === "pie" && series.length > 1) return { ...chart, series: [series[0]] };
   return chart;
@@ -1987,9 +2000,10 @@ function chartDataFromRange(sheet, range, type) {
 
 
 
-function cellNumericValue(sheet, sheetId, row, col) {
+function cellNumericValue(sheet, sheetId, row, col, keepBlanks = false) {
   const raw = sheet.cells[cellKey(row, col)]?.raw;
   const value = raw != null ? raw : getDisplayForCell(sheet, sheetId, row, col);
+  if (keepBlanks && (value==null||value==="")) return null;
   const number = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,¥$€£%]/g, ""));
   return Number.isFinite(number) ? number : null;
 }
@@ -2024,7 +2038,7 @@ function chartSvg(chart, type, options = {}) {
   const title = String(titleText || "").trim()
     ? `<text data-chart-title="chart" x="${width / 2}" y="25" text-anchor="middle" ${chartTextSvgAttrs(chart?.titleStyle, { fontSize: 16, fontWeight: "600", fill: "#1f2937" })}>${escapeXml(titleText)}</text>`
     : "";
-  const content = ["waterfall", "treemap", "combo"].includes(type)
+  const content = extendedTypes.includes(type) || type==="combo" || type==="area"
     ? advancedPlot(chart, type, plot)
     : type === "line"
     ? lineChartSvg(chart, plot)
@@ -2260,15 +2274,16 @@ function lineChartSvg(chart, plot) {
   const span = max === min ? 1 : max - min;
   const xFor = (index) => plot.left + (chart.labels.length <= 1 ? 0 : (index / (chart.labels.length - 1)) * (plot.right - plot.left));
   const yFor = (value) => plot.bottom - (((Number(value) || 0) - min) / span) * (plot.bottom - plot.top);
+  const number = value => value==null && chart.blankMode!=="zero" ? NaN : Number(value);
   const lines = chart.series.map((series, seriesIndex) => {
     const color = chartSeriesColor(series, seriesIndex);
     const segments = [];
     let current = [];
     series.values.forEach((value, index) => {
-      const numeric = Number(value);
+      const numeric = number(value);
       if (Number.isFinite(numeric)) {
         current.push({ index, value: numeric });
-      } else if (current.length) {
+      } else if (current.length && chart.blankMode!=="span") {
         segments.push(current);
         current = [];
       }
@@ -2282,13 +2297,13 @@ function lineChartSvg(chart, plot) {
       .join("");
     const markers = series.values
       .map((value, index) => {
-        const numeric = Number(value);
+        const numeric = number(value);
         return Number.isFinite(numeric) ? chartMarkerSvg(series, seriesIndex, index, xFor(index), yFor(numeric), color) : "";
       })
       .join("");
     const labels = series.values
       .map((value, index) => {
-        const numeric = Number(value);
+        const numeric = number(value);
         if (!Number.isFinite(numeric)) return "";
         const label = chartDataLabelText(chart, series, value, index);
         return label
@@ -2646,19 +2661,23 @@ function chartMaxStackValue(chart) {
 
 function chartMaxValue(chart) {
   const values = chart.series.flatMap((series) => series.values).filter(Number.isFinite);
-  return Math.max(...values, 1);
+  return chart.axes?.value?.max ?? values.reduce((a,b)=>Math.max(a,b),1);
 }
 
 
 
 function chartMinValue(chart) {
   const values = chart.series.flatMap((series) => series.values).filter(Number.isFinite);
-  return Math.min(...values, 0);
+  return chart.axes?.value?.min ?? values.reduce((a,b)=>Math.min(a,b),0);
 }
 
 
 
 function chartTypeLabel(type) {
+  if (type === "area") return "面";
+  if (type === "funnel") return "じょうご";
+  if (type === "sunburst") return "サンバースト";
+  if (type === "boxWhisker") return "箱ひげ図";
   if (type === "combo") return "組み合わせ";
   if (type === "waterfall") return "ウォーターフォール";
   if (type === "treemap") return "ツリーマップ";

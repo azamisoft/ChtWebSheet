@@ -273,6 +273,7 @@ test("manual breaks coexist with automatic pagination and styled print headers a
     scale: 90,
     fitToPage: false,
     printArea: "A1:C125",
+    printTitlesRow: "1:1",
   });
   sheet.headerFooter.oddHeader = "&C&B&14&K0055AB請求一覧";
   sheet.headerFooter.oddFooter = "&R&P / &N";
@@ -310,6 +311,7 @@ test("manual breaks coexist with automatic pagination and styled print headers a
       top: Number(el.querySelector("[data-print-range-top]").dataset.printRangeTop),
       bottom: Number(el.querySelector("[data-print-range-bottom]").dataset.printRangeBottom),
       scale: el.querySelector("[data-print-sheet]").style.getPropertyValue("--print-effective-scale"),
+      title: el.querySelector("tr[data-print-row]")?.textContent,
       footer: el.querySelector('[data-print-margin="Footer"]').textContent.trim(),
     })),
   );
@@ -318,6 +320,7 @@ test("manual breaks coexist with automatic pagination and styled print headers a
   assert.equal(pages.at(-1).bottom, 125);
   pages.forEach((n, i) => {
     assert.equal(n.top, i ? pages[i - 1].bottom + 1 : 1);
+    assert.match(n.title, /場所/);
     assert.equal(n.scale, previewScale);
     assert.equal(n.footer, i + 1 + " / " + pages.length);
   });
@@ -471,7 +474,8 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
       'flipH="1"',
       30,
       100,
-      '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Nested"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="20" y="10"/><a:ext cx="80" cy="40"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>',
+      '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="6" name="Sibling"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="110" y="50"/><a:ext cx="40" cy="20"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>' +
+        '<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Nested"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="20" y="10"/><a:ext cx="80" cy="40"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>',
     ),
   );
   const smart =
@@ -564,6 +568,11 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
     assert.equal(await original.file(path).async("string"), await z.file(path).async("string"));
   }
   diagram.shape.text = "受付\n承認";
+  const sibling = images.find((i) => i.name === "Sibling");
+  obj.tl.nativeColOff += 5 * 9525;
+  obj.tl.nativeRowOff -= 4 * 9525;
+  obj.ext.width += 2;
+  obj.shape.rotation = 60;
   await open("diagram.html", standalone(model));
   const updated = await save(),
     newZip = await emit("diagram-edited", updated);
@@ -572,7 +581,63 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
   assert.equal(all(drawing, "relIds").length, 1);
   assert.equal(all(await part(newZip, "xl/diagrams/data1.xml"), "pt")[1].textContent, "承認");
   await open("smart-art.xlsx", updated);
-  assert.equal((await modelOf(save)).sheets[0].images.find((i) => i.smartArt).shape.text, "受付\n承認");
+  const after = (await modelOf(save)).sheets[0].images;
+  assert.equal(after.find((i) => i.smartArt).shape.text, "受付\n承認");
+  const moved = after.find((i) => i.name === "Nested");
+  assert.deepEqual(moved.tl, obj.tl);
+  assert.deepEqual(moved.ext, obj.ext);
+  assert.equal(moved.shape.rotation, 60);
+  assert.deepEqual(after.find((i) => i.name === "Sibling").tl, sibling.tl);
+  const smartShape = p
+    .locator(".sheet-image")
+    .filter({ has: p.locator("[data-smart-layout]") })
+    .first();
+  await smartShape.dblclick();
+  const editor = p.locator("#shapeTextEditor");
+  await editor.waitFor({ timeout: 2500 });
+  await editor.fill("受付\n承認");
+  await editor.press("End");
+  await editor.press("Enter");
+  await editor.press("Tab");
+  await p.keyboard.insertText("承認");
+  assert.equal(await editor.inputValue(), "受付\n承認\n\t承認");
+  await p.locator('.sheet-cell[data-address="A1"]').first().click({ timeout: 2500 });
+  await p.locator('[data-smart-layout="hierarchy"] [data-depth="1"]').first().waitFor();
+  const nestedBytes = await save(),
+    hierarchy = await emit("hierarchy", nestedBytes);
+  const data = await part(hierarchy, "xl/diagrams/data1.xml");
+  assert.equal(all(data, "pt").length, 4);
+  const edges = all(data, "cxn");
+  assert.equal(edges.length, 3);
+  assert.equal(edges[2].getAttribute("srcId"), "2");
+  await open("hierarchy.xlsx", nestedBytes);
+  assert.equal(
+    (await modelOf(save)).sheets[0].images.find((i) => i.smartArt).shape.text,
+    "受付\n承認\n\t承認",
+  );
+  assert.equal(await p.locator("[data-smart-node]").count(), 3);
+  await smartShape.dblclick();
+  await editor.fill("受付\n承認\n\t確認");
+  await p.locator('.sheet-cell[data-address="A1"]').first().click();
+  const renamed = await JSZip.loadAsync(await save());
+  const renamedData = await part(renamed, "xl/diagrams/data1.xml");
+  const labels = new Map(all(renamedData, "pt").map((n) => [n.getAttribute("modelId"), n.textContent]));
+  assert.equal(labels.get("2"), "承認");
+  assert.equal(labels.get(edges[2].getAttribute("destId")), "確認");
+  await smartShape.dblclick();
+  await editor.fill("受付\n確認");
+  await p.locator('.sheet-cell[data-address="A1"]').first().click();
+  const removed = await save();
+  const reduced = await part(await JSZip.loadAsync(removed), "xl/diagrams/data1.xml");
+  const remaining = all(reduced, "pt").map((n) => n.getAttribute("modelId"));
+  assert.ok(!remaining.includes("2"));
+  assert.ok(
+    all(reduced, "cxn").every(
+      (e) => remaining.includes(e.getAttribute("srcId")) && remaining.includes(e.getAttribute("destId")),
+    ),
+  );
+  await open("reduced.xlsx", removed);
+  assert.equal((await modelOf(save)).sheets[0].images.find((i) => i.smartArt).shape.text, "受付\n確認");
   assert.deepEqual(errors, []);
   assert.deepEqual(prompts, []);
 });
@@ -625,6 +690,264 @@ test("moving an obstacle reroutes an attached elbow, preserving both sites, then
   assert.equal(reopened.connections.start.site, "connection-3");
   await moveTo(b.y);
   assert.ok(!(await read()).route?.length);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+
+test("two-cell rich paragraphs follow their anchors and respect drawing print flags and repeated columns", async (t) => {
+  const { open, save, p, errors, prompts } = await session(t);
+  const { book, sheet } = sample();
+  Object.assign(sheet.pageSetup, {
+    printTitlesColumn: "A:A",
+    printTitlesRow: "1:1",
+    printArea: "A1:AC12",
+    orientation: "portrait",
+    fitToPage: false,
+  });
+  sheet.getCell("AC12").value = "last";
+  await open("wide.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save);
+  const a = shape("review", 1, 3),
+    b = shape("private", 1, 8);
+  const text = "部署確認\n重点项目";
+  Object.assign(a.shape, {
+    text,
+    textFontSize: 10,
+    textRuns: [
+      { text: "部署", fontSize: 24, bold: true },
+      { text: "確認\n重点项目", fontSize: 12, italic: true },
+    ],
+    textMargin: { left: 1, right: 1, top: 1, bottom: 1 },
+    textLayout: {
+      fit: "shrink",
+      paragraphs: [
+        { bullet: "•", indent: -12, left: 12 },
+        { numbering: "arabicPeriod", startAt: 3, left: 12, indent: -12 },
+      ],
+    },
+  });
+  model.sheets[0].images = [a, b];
+  await open("rich.html", standalone(model));
+  const native = await JSZip.loadAsync(await save());
+  const drawingPath = Object.keys(native.files).find((f) => /^xl\/drawings\/drawing\d+\.xml$/.test(f));
+  assert.ok(native.file(drawingPath), JSON.stringify({ prompts, errors, files: Object.keys(native.files) }));
+  const doc = await part(native, drawingPath);
+  const [first, second] = all(doc, "oneCellAnchor");
+  one(second, "clientData").setAttribute("fPrintsWithSheet", "0");
+  const tag = (n) => doc.createElementNS(first.namespaceURI, "xdr:" + n);
+  const anchor = tag("twoCellAnchor");
+  for (const c of Array.from(first.children)) {
+    if (c.localName !== "ext") anchor.append(c);
+    else {
+      const to = tag("to");
+      for (const [k, v] of Object.entries({ col: 3, colOff: 0, row: 5, rowOff: 0 })) {
+        const item = tag(k);
+        item.textContent = v;
+        to.append(item);
+      }
+      anchor.append(to);
+    }
+  }
+  first.replaceWith(anchor);
+  native.file(drawingPath, doc.documentElement.outerHTML);
+  await open("anchors.xlsx", await native.generateAsync({ type: "nodebuffer" }));
+  const before = await modelOf(save),
+    s = before.sheets[0],
+    image = s.images.find((i) => i.name === "review");
+  assert.equal(image.br.nativeCol, 3);
+  assert.equal(image.ext, null);
+  assert.equal(image.shape.textLayout.paragraphs[0].indent, -12);
+  const block = p.locator(".sheet-shape-text-block").filter({ hasText: "部署" }).first();
+  assert.deepEqual(await block.locator(".sheet-shape-bullet").allTextContents(), ["•", "3."]);
+  const size = await block.evaluate((n) => [
+    n.closest(".sheet-image").offsetWidth,
+    +n.style.zoom,
+    n.getBoundingClientRect().height,
+    n.closest(".sheet-image").offsetHeight,
+  ]);
+  assert.ok(size[1] > 0 && size[1] < 1 && size[2] <= size[3] + 1, JSON.stringify(size));
+  s.columns[1] = { ...s.columns[1], width: 195 };
+  image.shape.textColor = "#009966";
+  await open("resize.html", standalone(before));
+  const bytes = await save(),
+    out = await emit("paragraphs", bytes),
+    x = await part(
+      out,
+      Object.keys(out.files).find((f) => /^xl\/drawings\/drawing\d+\.xml$/.test(f)),
+    );
+  assert.ok(one(x, "buChar") && one(x, "buAutoNum"));
+  assert.ok(all(x, "rPr").some((r) => r.getAttribute("sz") === "2400"));
+  assert.equal(one(one(x, "twoCellAnchor"), "to").firstElementChild.textContent, "3");
+  await open("resized.xlsx", bytes);
+  assert.ok((await block.evaluate((n) => n.closest(".sheet-image").offsetWidth)) > size[0] + 50);
+  await p.evaluate(() => {
+    window.print = () => (window.didPrint = true);
+  });
+  await p.keyboard.press("Control+p");
+  await p.waitForSelector(".print-dialog-preview-paper");
+  await p.click('[data-data-dialog-action="print-now"]');
+  await p.waitForFunction(() => window.didPrint);
+  const pages = p.locator("#workbookPrintSurface .workbook-print-page");
+  assert.ok((await pages.count()) >= 2);
+  for (const page of await pages.all()) {
+    assert.equal(await page.locator('col[data-print-col="1"]').count(), 1);
+    assert.equal(await page.locator('tr[data-print-row="1"]').count(), 1);
+    assert.match(await page.innerText(), /場所/);
+    assert.equal(await page.locator('[aria-label="private"]').count(), 0);
+  }
+  assert.equal(await pages.locator('[aria-label="review"]').count(), 1);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+
+test("native stacked area combo and hierarchical ChartEx retain axes, gaps and refreshed category levels", async (t) => {
+  const { open, save, p, edit, errors, prompts } = await session(t);
+  const { book, sheet } = sample();
+  for (const [i, v] of ["地区", "東", "東", "西"].entries()) sheet.getCell("D" + (i + 1)).value = v;
+  for (const [i, v] of ["都市", "東京", "埼玉", "大阪"].entries()) sheet.getCell("E" + (i + 1)).value = v;
+  await open("cities.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save);
+  const types = ["combo", "sunburst", "boxWhisker", "funnel"];
+  model.sheets[0].images = types.map((type, i) => ({
+    id: type,
+    name: type,
+    tl: { col: (i % 2) * 5, row: 5 + Math.floor(i / 2) * 10 },
+    ext: { width: 290, height: 185 },
+    chart: {
+      type,
+      title: type,
+      labels: ["東京", "埼玉", "大阪"],
+      legend: { visible: false },
+      axes: { value: { min: -10, max: 100 }, secondary: { min: 0, max: 1, reversed: true } },
+      blankMode: "gap",
+      ...(type === "sunburst" ? { labelsRef: "Sales!$D$2:$E$4" } : {}),
+      series:
+        type === "combo"
+          ? [
+              { name: "Plan", plotType: "area", grouping: "stacked", secondary: false, values: [10, 12, 14] },
+              { name: "Extra", plotType: "area", grouping: "stacked", secondary: false, values: [5, 10, 12] },
+              { name: "Ratio", plotType: "line", secondary: true, values: [0.3, null, 0.9] },
+            ]
+          : [
+              {
+                name: "Orders",
+                values: [15, 5, 25],
+                ...(type === "sunburst"
+                  ? {
+                      levels: [
+                        ["東京", "埼玉", "大阪"],
+                        ["東", "東", "西"],
+                      ],
+                    }
+                  : {}),
+              },
+            ],
+    },
+  }));
+  await open("advanced.html", standalone(model));
+  const original = await save();
+  await open("advanced.xlsx", original);
+  const images = (await modelOf(save)).sheets[0].images;
+  assert.deepEqual(images.map((i) => i.chart?.type).sort(), types.slice().sort());
+  const combo = images.find((i) => i.chart.type === "combo").chart;
+  assert.deepEqual(
+    combo.series.map((s) => s.plotType),
+    ["area", "area", "line"],
+  );
+  assert.deepEqual(combo.series[2].values, [0.3, null, 0.9]);
+  assert.equal(combo.axes.secondary.reversed, true);
+  assert.equal(combo.axes.value.min, -10);
+  assert.equal(combo.series[1].grouping, "stacked");
+  for (const image of images) {
+    const svg = await p
+      .locator('.sheet-image[data-image-id="' + image.id + '"] img')
+      .first()
+      .evaluate(async (el) => {
+        await el.decode();
+        return (await fetch(el.src)).text();
+      });
+    assert.ok(svg.includes('data-plot="' + image.chart.type + '"'), image.name);
+    assert.doesNotMatch(svg, /NaN|undefined|Infinity/);
+    if (image.chart.type === "combo") {
+      assert.equal((svg.match(/<polygon/g) || []).length, 2);
+      assert.equal((svg.match(/<polyline/g) || []).length, 2);
+    }
+    if (image.chart.type === "sunburst") assert.match(svg, /東 20/);
+  }
+  await edit("D2", "首都圏");
+  await edit("E2", "横浜");
+  const bytes = await save(),
+    out = await emit("advanced", bytes);
+  const charts = await Promise.all(
+    Object.keys(out.files)
+      .filter((f) => /^xl\/charts\/[^/]+\.xml$/.test(f))
+      .map((f) => part(out, f)),
+  );
+  const tree = charts.find((doc) => one(doc, "series")?.getAttribute("layoutId") === "sunburst");
+  const levels = all(one(tree, "strDim"), "lvl");
+  assert.deepEqual(
+    levels.map((l) => one(l, "pt").textContent),
+    ["横浜", "首都圏"],
+  );
+  const area = charts.find((doc) => one(doc, "areaChart"));
+  assert.equal(all(one(area, "areaChart"), "ser").length, 2);
+  await open("updated.xlsx", bytes);
+  const after = (await modelOf(save)).sheets[0].images.find((i) => i.chart.type === "sunburst").chart;
+  assert.deepEqual(after.series[0].levels, [
+    ["横浜", "埼玉", "大阪"],
+    ["首都圏", "東", "西"],
+  ]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(prompts, []);
+});
+
+test("column insertion and dragging keep fixed, move-only and resize-with-cells objects distinct", async (t) => {
+  const { open, save, p, errors, prompts } = await session(t);
+  const { book, sheet } = sample();
+  sheet.getColumn(1).width = 21;
+  const picture = book.addImage({ buffer: png, extension: "png" });
+  for (const [index, editAs] of ["absolute", "oneCell", "twoCell"].entries()) {
+    const row = 4 + index * 4;
+    sheet.addImage(picture, { tl: { col: 1, row }, br: { col: 4, row: row + 2 }, editAs });
+  }
+  await open("modes.xlsx", await book.xlsx.writeBuffer());
+  const positions = () =>
+    p.locator(".sheet-image").evaluateAll((els) => els.map((el) => [el.offsetLeft, el.offsetWidth]));
+  const before = await positions();
+  assert.equal(before.length, 3);
+  const insert = async (col) => {
+    await p
+      .locator('.column-header[data-col="' + col + '"]')
+      .first()
+      .click({ button: "right" });
+    await p.click('[data-cell-menu-action="insert-entire-column"]');
+  };
+  await insert(1);
+  const moved = await positions();
+  assert.deepEqual(moved[0], before[0]);
+  assert.ok(moved[1][0] > before[1][0] && moved[2][0] > before[2][0]);
+  await insert(4);
+  const widened = await positions();
+  assert.deepEqual(widened[0], before[0]);
+  assert.deepEqual(widened[1], moved[1]);
+  assert.ok(widened[2][1] > moved[2][1]);
+  const target = await p.locator(".sheet-image").nth(2).boundingBox();
+  await p.mouse.move(target.x + 18, target.y + 12);
+  await p.mouse.down();
+  await p.mouse.move(target.x + 48, target.y + 20, { steps: 8 });
+  await p.mouse.up();
+  const final = await positions();
+  assert.ok(final[2][0] > widened[2][0]);
+  const bytes = await save();
+  await open("modes-after.xlsx", bytes);
+  const reopened = await positions();
+  assert.deepEqual(reopened, final);
+  const images = (await modelOf(save)).sheets[0].images;
+  assert.deepEqual(
+    images.map((i) => i.editAs),
+    ["absolute", "oneCell", "twoCell"],
+  );
+  assert.ok(images[2].br && !images[2].ext);
   assert.deepEqual(errors, []);
   assert.deepEqual(prompts, []);
 });

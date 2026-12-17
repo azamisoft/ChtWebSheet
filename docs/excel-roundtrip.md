@@ -132,7 +132,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 101 exported fixtures in read-only mode. Twenty-one cover the write, calculation and display cases below. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eight exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 104 exported fixtures in read-only mode. Twenty-one cover the write, calculation and display cases below. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eleven exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the six calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -175,7 +175,7 @@ Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com
 
 ## Drawing, text and print regression
 
-`scripts/tests/excel-design.test.mjs` generates all inputs locally. Set `CWS_NATIVE_FIXTURE_DIR` as described above to include the following eight workbooks in the Open XML SDK run.
+`scripts/tests/excel-design.test.mjs` generates all inputs locally. Set `CWS_NATIVE_FIXTURE_DIR` as described above to include the following eleven workbooks in the Open XML SDK run.
 
 | Export | Browser checks and package checks |
 | --- | --- |
@@ -185,12 +185,21 @@ Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com
 | `design-diagram`, `design-diagram-edited` | Check child coordinates after nested scaling, reflection and rotation. Compare unchanged SmartArt data, layout, style and colors to the input. Edit a node label in the model, save and reopen. |
 | `design-format` | Check relative expressions against canvas pixels, positive and negative bars, x14 priority and the original fallback. Verify custom icons and formula thresholds after saving twice. |
 | `design-layout` | Test CJK font fallback and line offsets, verify shrink-to-fit in preview, inspect a styled header, check that automatic page breaks precede a manual break, then compare all page ranges, scales and footers with the Chromium PDF page count. |
+| `design-hierarchy` | Edit a nested member inside rotated and flipped groups. Check that its sibling stays in place. Use Enter and Tab in the SmartArt editor, change one of two identical labels, delete a parent, reopen and check the remaining node IDs and relationships. |
+| `design-paragraphs` | Reopen a two-cell text box with mixed font sizes, hanging indents, bullets and numbering. Resize its column and check line height, repeated print rows and columns, and the exclusion of nonprinting objects. |
+| `design-advanced` | Verify stacked areas and a line with a missing category on a reversed secondary axis. Decode the actual browser SVG for each plot. Edit both levels of a sunburst category and check the saved caches, box plot and funnel. |
+
+The browser suite also inserts columns before and inside picture anchors, drags a picture, saves and reopens the workbook. It compares the resulting positions and sizes for fixed, move-only and move-and-resize anchors. The print test checks every page in the print surface and the page count in a Chromium PDF.
+
+### Editing an imported SmartArt diagram
+
+Double-click the diagram to open its outline. Enter adds a sibling. Tab makes the current line a child of the preceding branch. Shift+Tab moves it up one level. Edit or delete lines and click outside to apply, or press Escape to cancel. Label edits preserve the data point IDs. Structural edits update parent links and invalidate the affected Office drawing cache. The native layout, color and style parts remain in the package.
 
 ### Desktop follow-up
 
-Open the eight exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
+Open the eleven exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
 
-CWS shows the text of SmartArt nodes and preserves their native parts. Use Excel for layout selection and changes to the number or hierarchy of nodes. The browser uses its own chart shapes and icon glyphs. Untouched native XML remains authoritative for effects and chart types outside the renderer's coverage.
+CWS lays out a process or hierarchy from the semantic graph. Excel controls the precise Office layout and theme rendering. A browser can substitute fonts, chart shapes and icon glyphs. Use the same installed fonts and printer settings when comparing page breaks. Untouched native XML remains authoritative for effects and chart types outside the renderer's coverage.
 
 ## Data tools, automation and additional formats
 

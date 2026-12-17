@@ -1392,6 +1392,7 @@ function shiftStyleRangesForColumns(sheet, startCol, amount, action) {
 function shiftImagesForRows(sheet, startRow, amount, action) {
   const zeroBasedStart = startRow - 1;
   (sheet.images || []).forEach((image) => {
+    if (image.editAs === "absolute") return;
     shiftImageAnchor(image.tl, "row", zeroBasedStart, amount, action);
     shiftImageAnchor(image.br, "row", zeroBasedStart, amount, action);
   });
@@ -1402,6 +1403,7 @@ function shiftImagesForRows(sheet, startRow, amount, action) {
 function shiftImagesForColumns(sheet, startCol, amount, action) {
   const zeroBasedStart = startCol - 1;
   (sheet.images || []).forEach((image) => {
+    if (image.editAs === "absolute") return;
     shiftImageAnchor(image.tl, "col", zeroBasedStart, amount, action);
     shiftImageAnchor(image.br, "col", zeroBasedStart, amount, action);
   });
@@ -1855,16 +1857,16 @@ function shiftRangeColumns(range, startCol, amount, action) {
 
 
 function shiftImageAnchor(anchor, axis, start, amount, action) {
-  if (!anchor || !Number.isFinite(Number(anchor[axis]))) return;
-  if (action === "insert") {
-    if (anchor[axis] >= start) anchor[axis] += amount;
-  } else if (anchor[axis] >= start + amount) {
-    anchor[axis] -= amount;
-  } else if (anchor[axis] >= start) {
-    anchor[axis] = start;
-  }
-  const nativeKey = axis === "row" ? "nativeRow" : "nativeCol";
-  if (Number.isFinite(Number(anchor[nativeKey]))) anchor[nativeKey] = Math.max(0, Math.floor(anchor[axis]));
+  if (!anchor) return;
+  const key = axis === "row" ? "nativeRow" : "nativeCol";
+  const native = Number.isFinite(anchor[key]);
+  const value = native ? anchor[key] : Number(anchor[axis]);
+  if (!Number.isFinite(value) || value < start) return;
+  const clipped = action !== "insert" && value < start + amount;
+  const offset = action === "insert" ? amount : -amount;
+  if (native) anchor[key] = clipped ? start : value + offset;
+  if (clipped) anchor[key + "Off"] = 0;
+  if (Number.isFinite(anchor[axis])) anchor[axis] = clipped ? start : anchor[axis] + offset;
 }
 
 
