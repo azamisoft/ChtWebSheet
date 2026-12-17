@@ -1,3 +1,4 @@
+import { errorCode } from "../formula/excel-values.js";
 import { roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
 import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
@@ -377,8 +378,8 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
     (typeof value !== "number" || Number.isFinite(value))
   )
     return state.model?.calcProperties?.fullPrecision === false ? roundDisplayed(value, cell.numFmt) : value;
-  const error = value?.error ?? value?.value;
-  if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!"].includes(error)) return { error };
+  const error = errorCode(value);
+  if (["#DIV/0!", "#N/A", "#REF!", "#NUM!", "#NULL!", "#VALUE!", "#CALC!"].includes(error)) return { error };
   options.report?.("formula", address);
   // A cache we cannot verify is more dangerous than an absent one.
   return undefined;

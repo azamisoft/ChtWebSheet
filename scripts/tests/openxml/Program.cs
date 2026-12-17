@@ -24,6 +24,8 @@ names = [.. names, "design-connector", "design-paragraphs", "design-hierarchy", 
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
 names = [.. names, "calculation-untouched", "calculation-edited"];
+string[] boundaries = ["01-numeric", "02-types", "03-refs", "04-parse", "05-indirect", "06-1904"];
+foreach (var group in boundaries) names = [.. names, $"boundary-{group}-initial", $"boundary-{group}-changed"];
 var integrity = new[] {
     "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
     "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
@@ -58,19 +60,33 @@ foreach (var path in paths)
         var node = XDocument.Load(stream).Descendants().SingleOrDefault(x => x.Name.LocalName == tag);
         return node != null && attributes.All(a => (string?)node.Attribute(a.Key) == a.Value);
     }
-    bool CalculationCaches(string total) {
+    bool CalculationCaches(string? total = null) {
         using var stream = sheets.Single().GetStream(FileMode.Open, FileAccess.Read);
         var cells = XDocument.Load(stream).Descendants().Where(x => x.Name.LocalName == "c")
             .ToDictionary(c => c.Attribute("r")!.Value);
         bool Cached(string address, string type, string expected) =>
             cells.TryGetValue(address, out var cell) && ((string?)cell.Attribute("t") ?? "n") == type &&
             cell.Elements().SingleOrDefault(x => x.Name.LocalName == "v")?.Value == expected;
-        return Nodes(sheets.Single(),"f") == 28 && Cached("C1","n",total) && Cached("D1","n",total) &&
+        var count = Nodes(sheets.Single(),"f");
+        var changed = fixture.EndsWith("-changed");
+        if (total is null) return fixture.Split('-')[1] switch {
+            "01" => count == 18 && Cached("B2","n","123456789012345") &&
+                Cached("B3","n",changed ? "123456789012347" : "123456789012346") && Cached("B7","b","0"),
+            "02" => count == 36 && Cached("D3","n",changed ? "25" : "20") && Cached("F1","n","0") &&
+                Cached("E13","e","#N/A"),
+            "03" => count == 16 && Cached("D4","n",changed ? "130" : "100") && Cached("C2","n",changed ? "120" : "90"),
+            "04" => count == 15 && Cached("C1","str","none") && Cached("B4","n","1e-12"),
+            "05" => count == 12 && Cached("C4","n",changed ? "51" : "11") && Cached("C5","n",changed ? "100" : "60"),
+            "06" => count == 16 && Cached("C1","n","1") && Cached("C3","n","0") && Cached("C4","n",changed ? "4" : "3"),
+            _ => false
+        };
+        return count == 28 && Cached("C1","n",total) && Cached("D1","n",total) &&
             Cached("C5","e","#DIV/0!") && Cached("C6","str","") && Cached("D6","b","0") &&
             Cached("D7","n","90") && Cached("E8","n","1") && Cached("D9","str","$1,234.57") &&
             Cached("D10","n","-1.01");
     }
     var linked = fixture switch {
+      var name when name.StartsWith("boundary-") => CalculationCaches(),
       "calculation-untouched" => CalculationCaches("3"),
       "calculation-edited" => CalculationCaches("5"),
       "integrity-metadata" => HasAttributes(book,"workbookPr",("saveExternalLinkValues","0"),("autoCompressPictures","0")) &&

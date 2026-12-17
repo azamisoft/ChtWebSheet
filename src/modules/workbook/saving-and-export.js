@@ -1,3 +1,5 @@
+import { calculationError, errorCode } from "../formula/excel-values.js";
+import { ErrorType } from "hyperformula";
 import { roundDisplayed } from "../formula/display-precision.js";
 import {binaryWorkbook,originalBinary,editedBinary} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
@@ -580,6 +582,10 @@ function filterFormulaMatrix(data, include, ifEmptyValue = undefined) {
   const width = Math.max(0, ...data.map((row) => row.length));
   const includeHeight = include.length;
   const includeWidth = Math.max(0, ...include.map((row) => row.length));
+  for (const row of include) {
+    const error = row.find(v => v instanceof CellError);
+    if (error) return [[error]];
+  }
   let result = [];
   if (includeHeight === height && includeWidth === 1) {
     result = data.filter((_row, rowIndex) => formulaTruthyValue(include[rowIndex]?.[0]));
@@ -594,10 +600,10 @@ function filterFormulaMatrix(data, include, ifEmptyValue = undefined) {
   } else if (includeHeight === height && includeWidth === width && height === 1) {
     result = [data[0].filter((_value, colIndex) => formulaTruthyValue(include[0]?.[colIndex]))];
   } else {
-    result = [["#VALUE!"]];
+    result = [[new CellError(ErrorType.VALUE)]];
   }
   if (result.length && Math.max(0, ...result.map((row) => row.length)) > 0) return result;
-  return [[ifEmptyValue === undefined ? "#CALC!" : ifEmptyValue]];
+  return [[ifEmptyValue === undefined ? calculationError() : ifEmptyValue]];
 }
 
 
@@ -607,7 +613,7 @@ function takeFormulaMatrix(data, rows, columns = undefined) {
   const { height, width } = formulaMatrixDimensions(normalized);
   const rowCount = Math.trunc(Number(rows));
   const colCount = columns == null ? width : Math.trunc(Number(columns));
-  if (!rowCount || !colCount) return [["#CALC!"]];
+  if (!rowCount || !colCount) return [[calculationError()]];
   const selectedRows = rowCount > 0 ? normalized.slice(0, rowCount) : normalized.slice(Math.max(0, height + rowCount));
   return selectedRows.map((row) => (colCount > 0 ? row.slice(0, colCount) : row.slice(Math.max(0, width + colCount))));
 }
@@ -625,7 +631,7 @@ function dropFormulaMatrix(data, rows, columns = undefined) {
   let result = rowsData;
   if (colDrop > 0) result = rowsData.map((row) => row.slice(Math.min(width, colDrop)));
   if (colDrop < 0) result = rowsData.map((row) => row.slice(0, Math.max(0, width + colDrop)));
-  return result.length && Math.max(0, ...result.map((row) => row.length)) > 0 ? result : [["#CALC!"]];
+  return result.length && Math.max(0, ...result.map((row) => row.length)) > 0 ? result : [[calculationError()]];
 }
 
 
@@ -634,7 +640,7 @@ function chooseRowsFormulaMatrix(data, selectors) {
   const normalized = normalizeFormulaMatrix(data);
   const { height } = formulaMatrixDimensions(normalized);
   const rows = selectors.map((selector) => formulaSelectorIndex(selector, height));
-  if (rows.some((index) => index == null)) return [["#VALUE!"]];
+  if (rows.some((index) => index == null)) return [[new CellError(ErrorType.VALUE)]];
   return rows.map((index) => normalized[index]);
 }
 
@@ -644,7 +650,7 @@ function chooseColsFormulaMatrix(data, selectors) {
   const normalized = normalizeFormulaMatrix(data);
   const { width } = formulaMatrixDimensions(normalized);
   const cols = selectors.map((selector) => formulaSelectorIndex(selector, width));
-  if (cols.some((index) => index == null)) return [["#VALUE!"]];
+  if (cols.some((index) => index == null)) return [[new CellError(ErrorType.VALUE)]];
   return normalized.map((row) => cols.map((index) => row[index]));
 }
 
@@ -1614,8 +1620,8 @@ function displayValue(value, numFmt = "") {
     return formatDateForFormat(value, numFmt);
   }
   if (typeof value === "object") {
-    if (value.value) return String(value.value);
-    if (value.error) return String(value.error);
+    const error = errorCode(value);
+    if (error) return String(error);
     return String(value);
   }
 
@@ -1836,9 +1842,7 @@ function formatNumberForFormat(value, numFmt = "") {
 
 function trimNumber(value) {
   if (!Number.isFinite(value)) return String(value);
-  return Number(value.toFixed(10)).toLocaleString(undefined, {
-    maximumFractionDigits: 10,
-  });
+  return value.toLocaleString(undefined, { maximumSignificantDigits: 15 });
 }
 
 

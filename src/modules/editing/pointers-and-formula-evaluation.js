@@ -1,3 +1,4 @@
+import { referenceCall, singleReference } from "../formula/reference-compiler.js";
 import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
@@ -3071,12 +3072,19 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
 // calculation, unavailable-engine warnings and formatting are caller policy.
 function calculatedCellValue(sheet, sheetId, cell) {
   const index = state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex;
+  // Read scalar references in the graph's workbook date system. Reading
+  // the source model here would apply the 1904 conversion a second time.
+  const address = { sheet: sheetId, row: cell.row - 1, col: cell.col - 1 };
+  const reference = singleReference(cell.formula.slice(1)) || referenceCall(cell.formula);
+  if (state.hf && sheetId != null && reference) {
+    return state.hf.getCellValue(address);
+  }
   const spill = evaluateExcelArraySpillFormula(sheet, index, cell.formula, cell);
   if (spill.supported) return spill.data[0]?.[0] ?? "";
   const special = excelCompatibleFormulaValue(sheet, cell);
   if (special.supported) return special.value;
   if (!state.hf || sheetId == null) return undefined;
-  return state.hf.getCellValue({ sheet: sheetId, row: cell.row - 1, col: cell.col - 1 });
+  return state.hf.getCellValue(address);
 }
 
 function createFormulaSpillRenderCache(sheet) {
@@ -3308,7 +3316,7 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
       data: filterFormulaMatrix(
         sourceData,
         formulaFilterIncludeMatrix(args[1], sheet, sheetIndex),
-        formulaArgumentScalarValue(args[2], sheet, sheetIndex),
+        args.length < 3 ? undefined : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
       ),
     };
   }

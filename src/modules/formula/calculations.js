@@ -1,3 +1,4 @@
+import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
 import { parseCalendar, serialForCalendar } from "./calendar.js";
@@ -137,20 +138,13 @@ function webSheetFormulaNumericValues(args) {
 function webSheetFormulaAValues(args) {
   const values = [];
   for (const arg of args) {
+    const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      if (value instanceof CellError) return value;
       const raw = webSheetFormulaRawValue(value);
-      if (webSheetFormulaIsEmptyValue(raw)) continue;
-      if (typeof raw === "number" && Number.isFinite(raw)) values.push(raw);
-      else if (typeof raw === "boolean") values.push(raw ? 1 : 0);
-      else if (typeof raw === "string") {
-        const trimmed = raw.trim();
-        const parsed = Number(trimmed.replace(/,/g, ""));
-        values.push(trimmed && Number.isFinite(parsed) ? parsed : 0);
-      } else {
-        const number = Number(raw);
-        values.push(Number.isFinite(number) ? number : 0);
-      }
+      if (raw instanceof CellError) return raw;
+      if (webSheetFormulaIsBlankCell(raw)) continue;
+      if (reference && typeof raw === "string") values.push(0);
+      else values.push(webSheetFormulaNumber(raw) ?? 0);
     }
   }
   return values;
@@ -310,7 +304,10 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
   const numericTarget = targetText === "" ? null : Number(targetText.replace(/,/g, ""));
   return (value) => {
-    if (value instanceof CellError) return false;
+    if (value instanceof CellError) {
+      const equal = errorCode(value) === targetText.toUpperCase();
+      return operator === "=" ? equal : operator === "<>" && !equal;
+    }
     if (regex) {
       const actual = webSheetFormulaRawValue(value);
       const matched = typeof actual === "string" && regex.test(actual);
@@ -342,7 +339,9 @@ function webSheetFormulaCriteriaPairs(targetData, criteriaArgs) {
     if (data.length !== targetData.length || data.some((row, rowIndex) => row.length !== (targetData[rowIndex] || []).length)) {
       return webSheetFormulaError(ErrorType.VALUE);
     }
-    pairs.push({ data, matches: webSheetFormulaCriteriaMatcher(criteriaArgs[index + 1]) });
+    const criterion = criteriaArgs[index + 1];
+    if (criterion instanceof CellError) return criterion;
+    pairs.push({ data, matches: webSheetFormulaCriteriaMatcher(criterion) });
   }
   return pairs;
 }
@@ -365,6 +364,7 @@ function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { numericOn
       if (number instanceof CellError || Number.isFinite(number)) values.push(number);
     });
   });
+  if (!numericOnly) return values;
   const error = values.find((value) => value instanceof CellError);
   return error || values;
 }
@@ -373,10 +373,9 @@ function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { numericOn
 
 function webSheetFormulaSumProduct(args) {
   const matrices = args.map((arg) => webSheetFormulaMatrix(arg));
-  const height = Math.max(1, ...matrices.map((matrix) => matrix.length));
-  const width = Math.max(1, ...matrices.flatMap((matrix) => matrix.map((row) => row.length)));
-  const canBroadcast = (matrix) => matrix.length === 1 && (matrix[0]?.length || 1) === 1;
-  if (matrices.some((matrix) => !canBroadcast(matrix) && (matrix.length !== height || matrix.some((row) => row.length !== width)))) {
+  const height = matrices[0].length;
+  const width = matrices[0][0]?.length ?? 0;
+  if (matrices.some((m) => m.length !== height || m.some((row) => row.length !== width))) {
     return webSheetFormulaError(ErrorType.VALUE);
   }
   let total = 0;
@@ -384,10 +383,11 @@ function webSheetFormulaSumProduct(args) {
     for (let col = 0; col < width; col += 1) {
       let product = 1;
       for (const matrix of matrices) {
-        const value = canBroadcast(matrix) ? matrix[0]?.[0] : matrix[row]?.[col];
-        const number = webSheetFormulaNumericOrZero(value);
-        if (number instanceof CellError) return number;
-        product *= number;
+        // Arithmetic inside an argument is evaluated before SUMPRODUCT.
+        // Independent input arrays only contribute actual numeric entries.
+        const value = webSheetFormulaRawValue(matrix[row][col]);
+        if (value instanceof CellError) return value;
+        product *= Number.isFinite(value) ? value : 0;
       }
       total += product;
     }
@@ -3792,20 +3792,34 @@ function webSheetFormulaMultipleRegression(valuesY, valuesX = WEBSHEET_FORMULA_N
   }
   const parameterCount = xSpec.featureCount + (constant ? 1 : 0);
   if (!xSpec.featureCount || observations.length < parameterCount) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const design = observations.map((observation) => constant ? [...observation.x, 1] : observation.x.slice());
-  const y = observations.map((observation) => observation.y);
-  const transposed = webSheetFormulaTransposeMatrix(design);
-  const xtx = transposed.map((row) => transposed.map((otherRow) => row.reduce((sum, value, index) => sum + value * otherRow[index], 0)));
-  const xty = transposed.map((row) => row.reduce((sum, value, index) => sum + value * y[index], 0));
-  const inverse = webSheetFormulaMatrixInverse(xtx);
+  // With an intercept, fit deviations from the centroid. Inverting the
+  // uncentred normal matrix can erase the slope when X has a large offset.
+  // Keep the centred form for predictions, including log-linear models.
+  const average = (values) => values[0] + values.reduce((sum, v) => sum + (v - values[0]), 0) / values.length;
+  const y = observations.map(({ y }) => y);
+  const meanY = constant ? average(y) : 0;
+  const columns = webSheetFormulaTransposeMatrix(observations.map(({ x }) => x));
+  const means = columns.map((column) => constant ? average(column) : 0);
+  const centered = columns.map((column, i) => column.map((x) => x - means[i]));
+  const xtx = centered.map((row) => webSheetFormulaMatrixVectorMultiply(centered, row));
+  const xty = webSheetFormulaMatrixVectorMultiply(centered, y.map((v) => v - meanY));
+  if (xtx.length === 1 && !xtx[0][0]) return webSheetFormulaError(ErrorType.NUM);
+  const inverse = xtx.length === 1 ? [[1 / xtx[0][0]]] : webSheetFormulaMatrixInverse(xtx);
   if (inverse instanceof CellError) return inverse;
-  const beta = webSheetFormulaMatrixVectorMultiply(inverse, xty).map(webSheetFormulaCleanMatrixNumber);
-  const coefficients = beta.slice(0, xSpec.featureCount);
-  const intercept = constant ? beta[beta.length - 1] : 0;
-  const predicted = design.map((row) => row.reduce((sum, value, index) => sum + value * beta[index], 0));
+  const coefficients = xtx.length === 1 ? [xty[0] / xtx[0][0]] : webSheetFormulaMatrixVectorMultiply(inverse, xty);
+  const predict = (x) => meanY + coefficients.reduce((sum, b, i) => sum + b * (x[i] - means[i]), 0);
+  const intercept = constant ? predict(means.map(() => 0)) : 0;
+  const beta = constant ? [...coefficients, intercept] : coefficients;
+  if (constant) {
+    // LINEST reports standard errors for the original coordinates.
+    const shift = webSheetFormulaMatrixVectorMultiply(inverse, means);
+    const variance = 1 / observations.length + shift.reduce((sum, v, i) => sum + v * means[i], 0);
+    inverse.forEach((row, i) => row.push(-shift[i]));
+    inverse.push([...shift.map((v) => -v), variance]);
+  }
+  const predicted = observations.map(({ x }) => predict(x));
   const residuals = y.map((value, index) => value - predicted[index]);
   const ssResidual = webSheetFormulaCleanMatrixNumber(residuals.reduce((sum, value) => sum + value * value, 0));
-  const meanY = y.reduce((sum, value) => sum + value, 0) / y.length;
   const ssTotal = webSheetFormulaCleanMatrixNumber(
     constant ? y.reduce((sum, value) => sum + (value - meanY) ** 2, 0) : y.reduce((sum, value) => sum + value * value, 0),
   );
@@ -3819,6 +3833,7 @@ function webSheetFormulaMultipleRegression(valuesY, valuesX = WEBSHEET_FORMULA_N
   return {
     coefficients,
     intercept,
+    predict,
     beta,
     featureCount: xSpec.featureCount,
     constant,
@@ -3912,8 +3927,8 @@ function webSheetFormulaRegressionPredict(fit, newX = WEBSHEET_FORMULA_NA_SENTIN
   const predictions = [];
   for (const row of predictionSpec.rows) {
     if (row.length !== fit.featureCount || row.some((value) => !Number.isFinite(value))) return webSheetFormulaError(ErrorType.VALUE);
-    const linear = fit.intercept + fit.coefficients.reduce((sum, coefficient, index) => sum + coefficient * row[index], 0);
-    predictions.push(webSheetFormulaCleanMatrixNumber(options.exp ? Math.exp(linear) : linear));
+    const linear = fit.predict(row);
+    predictions.push(options.exp ? Math.exp(linear) : linear);
   }
   if (predictionSpec.shape === "row") return [predictions];
   return predictions.map((value) => [value]);
@@ -4285,6 +4300,8 @@ function webSheetFormulaApproximateLookup(lookupValue, entries) {
 
 
 function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0, searchMode = 1) {
+  lookupValue = webSheetFormulaRawValue(lookupValue);
+  if (lookupValue instanceof CellError) return { error: lookupValue, index: -1 };
   const normalizedMatchMode = Math.trunc(Number(matchMode ?? 0));
   const normalizedSearchMode = Math.trunc(Number(searchMode ?? 1));
   if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode)) {
@@ -4426,7 +4443,7 @@ function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, r
       if (typeof value === "string" && matcher.test(value)) return offset + index * step;
       continue;
     }
-    if (webSheetFormulaCompareValues(value, lookupValue) === 0) return offset + index * step;
+    if (compareLookup(value, lookupValue) === 0) return offset + index * step;
   }
   return -1;
 }
@@ -4442,13 +4459,13 @@ function webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, revers
     const value = source[index];
     const originalIndex = offset + index * step;
     if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) continue;
-    const comparison = webSheetFormulaCompareValues(value, lookupValue);
+    const comparison = compareLookup(value, lookupValue);
     if (!Number.isFinite(comparison)) continue;
     if (comparison === 0) return originalIndex;
     if (matchMode < 0 && comparison < 0) {
-      if (bestIndex < 0 || webSheetFormulaCompareValues(value, values[bestIndex]) > 0) bestIndex = originalIndex;
+      if (bestIndex < 0 || compareLookup(value, values[bestIndex]) > 0) bestIndex = originalIndex;
     } else if (matchMode > 0 && comparison > 0) {
-      if (bestIndex < 0 || webSheetFormulaCompareValues(value, values[bestIndex]) < 0) bestIndex = originalIndex;
+      if (bestIndex < 0 || compareLookup(value, values[bestIndex]) < 0) bestIndex = originalIndex;
     }
   }
   return bestIndex;
@@ -4467,7 +4484,7 @@ function webSheetFormulaBinaryMatchIndex(lookupValue, values, matchMode = 0, des
     if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) {
       return webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, descending);
     }
-    const comparison = webSheetFormulaCompareValues(value, lookupValue);
+    const comparison = compareLookup(value, lookupValue);
     if (!Number.isFinite(comparison)) {
       return webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, descending);
     }

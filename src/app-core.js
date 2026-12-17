@@ -752,6 +752,10 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "text",
     parameters: [WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_STRING],
   },
+  CWSREFERENCE: {
+    method: "referenceValue",
+    parameters: [WEBSHEET_FORMULA_SCALAR],
+  },
   CWSDISPLAYPRECISION: {
     method: "displayPrecision",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_STRING],
@@ -866,6 +870,11 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   LAMBDA: {
     method: "lambda",
+    parameters: [WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
+  },
+  MEDIAN: {
+    method: "median",
     parameters: [WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
@@ -2019,8 +2028,25 @@ WebSheetFormulaPlugin.implementedFunctions = {
     ],
     vectorizationForbidden: true,
   },
+  CWSOFFSET: {
+    method: "selectedReference",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [
+      WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER,
+      { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true },
+      { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true },
+    ],
+  },
+  CWSINDEX: {
+    method: "selectedReference",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true }],
+  },
   INDIRECT: {
     method: "indirect",
+    isVolatile: true,
     sizeOfResultArrayMethod: "indirectArraySize",
     parameters: [
       WEBSHEET_FORMULA_STRING,
@@ -6374,6 +6400,11 @@ const FORMULA_ARGUMENT_DESCRIPTIONS = {
   SUM: {
     number1: "合計する最初の数値またはセル範囲を指定します。",
     number2: "合計に追加する数値またはセル範囲を指定します。",
+  },
+  MEDIAN: {
+    method: "median",
+    parameters: [WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
   },
   SUMPRODUCT: {
     array1: "積を求めて合計する最初の配列または範囲を指定します。",

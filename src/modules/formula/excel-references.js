@@ -105,7 +105,7 @@ export function compileFunctions(source, model, index) {
   const result = /LAMBDA/i.test(expanded) ? immediateCalls(expanded) : expanded;
   // Dynamic dimensions are only known after the inner expression runs.
   if (
-    /^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|LET|MAP|BYROW|BYCOL|SCAN|FILTER|TAKE|DROP|UNIQUE|SORT|SORTBY|VSTACK|HSTACK|TOCOL|TOROW|CHOOSECOLS|CHOOSEROWS|TRANSPOSE|SEQUENCE)\s*\(/i.test(
+    /^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA|LET|MAP|BYROW|BYCOL|SCAN|FILTER|TAKE|DROP|UNIQUE|SORT|SORTBY|VSTACK|HSTACK|TOCOL|TOROW|CHOOSECOLS|CHOOSEROWS|TRANSPOSE|SEQUENCE)\s*\(/i.test(
       result,
     ) &&
     (/\bCWS(?:SPILL|EXTERNAL|INVOKE)\(/i.test(result) ||

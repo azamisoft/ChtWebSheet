@@ -1,0 +1,143 @@
+// Translate references only in the private expression sent to HyperFormula.
+// The workbook, formula bar, copy / paste and exports retain the Excel source.
+const cell = String.raw`\$?[a-z]{1,3}\$?[1-9]\d{0,6}`;
+const qualifier = String.raw`(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!`;
+const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
+
+export function referenceCall(text) {
+  return /^=\s*(?:_xlfn\.)?(?:INDEX|INDIRECT|OFFSET)\s*\(/i.test(text);
+}
+
+export function singleReference(text) {
+  return single.test(text);
+}
+
+export function r1c1ToA1(text, origin, columnName) {
+  const bang = text.lastIndexOf("!") + 1;
+  const parts = text.slice(bang).split(":");
+  if (parts.length > 2) return null;
+  const axis = (token, base) =>
+    !token ? base : token.startsWith("[") ? base + Number(token.slice(1, -1)) : Number(token);
+  const refs = [];
+  for (const part of parts) {
+    const m = /^R(\d+|\[[+-]?\d+\])?C(\d+|\[[+-]?\d+\])?$/i.exec(part.trim());
+    if (!m) return null;
+    const row = axis(m[1], origin.row);
+    const col = axis(m[2], origin.col);
+    if (!(row >= 1 && row <= 1048576 && col >= 1 && col <= 16384)) return null;
+    refs.push(columnName(col) + row);
+  }
+  return text.slice(0, bang) + refs.join(":");
+}
+
+// HF uses a lowercase exponent marker. Excel's doubled quote and literal
+// backslash need to be encoded as characters, not backslash escapes.
+export function engineLiterals(source) {
+  return source.replace(
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)E[+-]?\d+(?![\p{L}\p{N}_!])/gu,
+    (token) => {
+      if (token[0] === "'" || token[0] === "[") return token;
+      // Excel accepts unquoted names in scripts outside HF's identifier
+      // alphabet. Match the qualifier before interpreting E as an exponent.
+      if (token.endsWith("!")) {
+        return /^[A-Za-z_][A-Za-z_0-9]*!$/.test(token) ? token : "'" + token.slice(0, -1) + "'!";
+      }
+      if (token[0] !== '"') return token.replace("E", "e");
+      const body = token.slice(1, -1);
+      if (!/""|\\/.test(body)) return token;
+      return '("' + body.replace(/""|\\/g, (ch) => '"&CHAR(' + (ch === "\\" ? 92 : 34) + ')&"') + '")';
+    },
+  );
+}
+
+export function compileReferenceCall(name, args, context, tools) {
+  const { columnName, decodeRange, maxRows, maxCols, strip } = tools;
+  function resolve(arg) {
+    const text = strip(context.names?.get(arg.toUpperCase()) || arg);
+    const bang = text.lastIndexOf("!") + 1;
+    const prefix = text.slice(0, bang);
+    if (prefix && !new RegExp("^" + qualifier + "$", "u").test(prefix)) return null;
+    const address = text.slice(bang).trim();
+    const columns = address.match(/^\$?([a-z]{1,3}):\$?([a-z]{1,3})$/i);
+    const rows = address.match(/^\$?([1-9]\d*):\$?([1-9]\d*)$/);
+    const range = columns
+      ? decodeRange(columns[1] + "1:" + columns[2] + maxRows)
+      : rows
+        ? decodeRange("A" + rows[1] + ":" + columnName(maxCols) + rows[2])
+        : new RegExp("^" + cell + "(?::" + cell + ")?$", "i").test(address)
+          ? decodeRange(address)
+          : null;
+    return range && range.bottom <= maxRows && range.right <= maxCols ? { ...range, prefix } : null;
+  }
+
+  function emit({ prefix, top, left, bottom, right }) {
+    if (top < 1 || left < 1 || right > maxCols || bottom > maxRows || bottom < top || right < left)
+      return "#REF!";
+    if (top === 1 && bottom === maxRows) return prefix + columnName(left) + ":" + columnName(right);
+    if (left === 1 && right === maxCols) return prefix + top + ":" + bottom;
+    const first = columnName(left) + top;
+    return prefix + first + (top === bottom && left === right ? "" : ":" + columnName(right) + bottom);
+  }
+
+  if (name === "IF") {
+    if (args.length < 2 || args.length > 3 || !args.includes("")) return null;
+    return "IF(" + args.map((s) => s || "0").join(",") + ")";
+  }
+  if (name === "INDIRECT") {
+    // Never evaluate text as a formula. Only reference syntax is eligible.
+    if (args.length > 2 || !/^"(?:[^"]|"")*"$/.test(args[0])) return null;
+    const mode = args[1]?.toUpperCase() || "TRUE";
+    if (!/^(TRUE|FALSE|0|1)$/.test(mode)) return null;
+    const text = args[0].slice(1, -1).replaceAll('""', '"').trim();
+    const ref = mode === "FALSE" || mode === "0" ? r1c1ToA1(text, context, columnName) : text;
+    const area = ref && resolve(ref);
+    return area ? emit(area) : null;
+  }
+  const source = resolve(args[0] || "");
+  if (!source) return null;
+  const { top, left, bottom, right } = source;
+  if (name === "SUMIF" || name === "AVERAGEIF") {
+    if (args.length !== 3 || !args[2]) return null;
+    const target = resolve(args[2]);
+    if (!target) return null;
+    const endRow = target.top + bottom - top;
+    const endCol = target.left + right - left;
+    if (endRow === target.bottom && endCol === target.right) return null;
+    const area = emit({ ...target, bottom: endRow, right: endCol });
+    if (area === "#REF!") return area;
+    return name + "(" + args[0] + "," + args[1] + "," + area + ")";
+  }
+
+  // Only constant geometry may become a static edge. In particular do not
+  // read an OFFSET or INDEX selector from the previous workbook cache.
+  if (!args.slice(1).every((s) => /^(?:[+-]?\d+)?$/.test(s))) {
+    if (name === "OFFSET" || name === "INDEX") {
+      return "CWS" + name + "(" + args.join(",") + ")";
+    }
+    return null;
+  }
+  if (name === "OFFSET" && args.length >= 3 && args.length <= 5) {
+    const row = top + Number(args[1]);
+    const col = left + Number(args[2]);
+    const height = args[3] ? Number(args[3]) : bottom - top + 1;
+    const width = args[4] ? Number(args[4]) : right - left + 1;
+    return emit({ ...source, top: row, left: col, bottom: row + height - 1, right: col + width - 1 });
+  }
+  if (name === "INDEX" && (args.length === 2 || args.length === 3)) {
+    const horizontal = args.length === 2 && top === bottom && right > left;
+    const i = horizontal ? 1 : Number(args[1]);
+    const j = horizontal ? Number(args[1]) : Number(args[2] ?? 1);
+    if (i < 0 || j < 0 || i > bottom - top + 1 || j > right - left + 1) return "#REF!";
+    // Leave regular scalar lookups to the native plugin, except when
+    // the caller needs the address (e.g. an implicit SUMIF target).
+    if (i && j && !context.addressNeeded) return null;
+    return emit({
+      ...source,
+      top: i ? top + i - 1 : top,
+      bottom: i ? top + i - 1 : bottom,
+      left: j ? left + j - 1 : left,
+      right: j ? left + j - 1 : right,
+    });
+  }
+  return null;
+}

@@ -1,3 +1,6 @@
+import { graphRectangle, originOf, selectedReference } from "./runtime-references.js";
+import { r1c1ToA1 } from "./reference-compiler.js";
+import { statisticInputs } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {referenceAggregate} from "./visibility-aggregates.js";
@@ -22,7 +25,6 @@ import {
   decodeFormulaRangeForSheet,
   formulaArgumentBoolean,
   formulaArgumentNumber,
-  formulaRangeValueMatrix,
   formulaScalarValueForCell,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
@@ -172,6 +174,7 @@ import {
   webSheetFormulaNpv,
   webSheetFormulaNumber,
   webSheetFormulaNumericValues,
+  webSheetFormulaMedian,
   webSheetFormulaPayment,
   webSheetFormulaPduration,
   webSheetFormulaPercentRank,
@@ -290,6 +293,11 @@ export function registerExcelMatch(engine) {
 
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
+  referenceValue(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("CWSREFERENCE"), (value) =>
+      webSheetFormulaIsBlankCell(value) ? 0 : value);
+  }
+
   displayPrecision(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("CWSDISPLAYPRECISION"), roundDisplayed);
   }
@@ -503,12 +511,26 @@ function createWebSheetFormulaPluginClass() {
   }
 
   conditionalAggregate(ast, state, name, average, multiple) {
-    return this.runFunction(ast.args, state, this.metadata(name), (range, ...args) => {
+    // A computed anchor loses its address when HF unwraps a 1x1 range.
+    // Evaluate it once with the actual criteria shape instead.
+    const anchor = !multiple && ast.args.length === 3 ? ast.args[2] : null;
+    const computed = ["INDIRECT", "CWSINDEX", "CWSOFFSET"].includes(anchor?.procedureName);
+    const nodes = computed ? ast.args.slice(0, 2) : ast.args;
+    return this.runFunction(nodes, state, this.metadata(name), (range, ...args) => {
       if (multiple) return webSheetFormulaConditionalAggregate(range, args, average);
-      const [criteria, target] = args;
-      return webSheetFormulaConditionalAggregate(
-        target === WEBSHEET_FORMULA_NA_SENTINEL ? range : target, [range, criteria], average,
-      );
+      const [criteria, amount] = args;
+      let target = amount === WEBSHEET_FORMULA_NA_SENTINEL ? range : amount;
+      if (computed) {
+        target = anchor.procedureName === "INDIRECT"
+          ? this.indirect(anchor, state, range)
+          : selectedReference(this, anchor, state, range);
+        if (target instanceof CellError) return target;
+      } else if (anchor && (range.height() !== (target?.height?.() ?? 1) ||
+                            range.width() !== (target?.width?.() ?? 1))) {
+        const start = originOf(anchor, state);
+        if (start) target = graphRectangle(this, state, start, range.height(), range.width(), range);
+      }
+      return webSheetFormulaConditionalAggregate(target, [range, criteria], average);
     });
   }
 
@@ -530,7 +552,7 @@ function createWebSheetFormulaPluginClass() {
 
   averagea(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("AVERAGEA"), (...args) => {
-      const values = webSheetFormulaAValues(args);
+      const values = webSheetFormulaAValues(statisticInputs(ast, args));
       if (values instanceof CellError) return values;
       return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
     });
@@ -538,26 +560,28 @@ function createWebSheetFormulaPluginClass() {
 
   maxa(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("MAXA"), (...args) => {
-      const values = webSheetFormulaAValues(args);
+      const values = webSheetFormulaAValues(statisticInputs(ast, args));
       return values instanceof CellError ? values : values.length ? Math.max(...values) : 0;
     });
   }
 
   mina(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("MINA"), (...args) => {
-      const values = webSheetFormulaAValues(args);
+      const values = webSheetFormulaAValues(statisticInputs(ast, args));
       return values instanceof CellError ? values : values.length ? Math.min(...values) : 0;
     });
   }
 
-  numericStatistic(ast, state, name, compute, sample) {
-    return this.runFunction(ast.args, state, this.metadata(name), (...args) => {
-      // A1 is delivered as a scalar by the engine. It has the coercion
-      // rules of A1:A1, unlike a literal text or logical argument.
-      const inputs = args.map((value, i) => ast.args[i]?.type === "CELL_REFERENCE"
-        ? SimpleRangeValue.onlyValues([[value]]) : value);
-      return compute(inputs, sample);
+  median(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("MEDIAN"), (...args) => {
+      const values = webSheetFormulaNumericValues(statisticInputs(ast, args));
+      return values instanceof CellError ? values : webSheetFormulaMedian(values);
     });
+  }
+
+  numericStatistic(ast, state, name, compute, sample) {
+    return this.runFunction(ast.args, state, this.metadata(name), (...args) =>
+      compute(statisticInputs(ast, args), sample));
   }
 
   stdevS(ast, state) {
@@ -577,11 +601,11 @@ function createWebSheetFormulaPluginClass() {
   }
 
   stdeva(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVA"), (...args) => webSheetFormulaStdevFromArgs(args, true, true));
+    return this.runFunction(ast.args, state, this.metadata("STDEVA"), (...args) => webSheetFormulaStdevFromArgs(statisticInputs(ast, args), true, true));
   }
 
   stdevpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVPA"), (...args) => webSheetFormulaStdevFromArgs(args, false, true));
+    return this.runFunction(ast.args, state, this.metadata("STDEVPA"), (...args) => webSheetFormulaStdevFromArgs(statisticInputs(ast, args), false, true));
   }
 
   varS(ast, state) {
@@ -601,11 +625,11 @@ function createWebSheetFormulaPluginClass() {
   }
 
   vara(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARA"), (...args) => webSheetFormulaVarianceFromArgs(args, true, true));
+    return this.runFunction(ast.args, state, this.metadata("VARA"), (...args) => webSheetFormulaVarianceFromArgs(statisticInputs(ast, args), true, true));
   }
 
   varpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARPA"), (...args) => webSheetFormulaVarianceFromArgs(args, false, true));
+    return this.runFunction(ast.args, state, this.metadata("VARPA"), (...args) => webSheetFormulaVarianceFromArgs(statisticInputs(ast, args), false, true));
   }
 
   correl(ast, state) {
@@ -2064,15 +2088,25 @@ function createWebSheetFormulaPluginClass() {
     return new ArraySize(width, height);
   }
 
-  indirect(ast, interpreterState) {
-    return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText) => {
-      const baseSheetIndex = interpreterState?.formulaAddress?.sheet ?? 0;
-      const baseSheet = state.model?.sheets?.[baseSheetIndex] || state.model?.sheets?.[state.activeSheetIndex];
-      const range = decodeFormulaRangeForSheet(refText, baseSheet, baseSheetIndex);
-      if (!range) return webSheetFormulaError(ErrorType.REF);
-      const data = formulaRangeValueMatrix(range);
-      if (range.top === range.bottom && range.left === range.right) return data[0]?.[0] ?? "";
-      return SimpleRangeValue.onlyValues(data);
+  selectedReference(ast, context) {
+    return selectedReference(this, ast, context);
+  }
+
+  indirect(ast, interpreterState, shape) {
+    return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText, a1) => {
+      const origin = interpreterState.formulaAddress;
+      const reference = a1 ? refText : r1c1ToA1(refText, { row: origin.row+1, col: origin.col+1 }, columnName);
+      if (!reference) return webSheetFormulaError(ErrorType.REF);
+      const graph = this.dependencyGraph;
+      const sheetName = graph.sheetMapping.getSheetName(origin.sheet);
+      const sheets = state.model?.sheets || [];
+      const index = sheets.findIndex(sheet => sheet.name === sheetName);
+      const range = decodeFormulaRangeForSheet(reference, sheets[index], index);
+      const target = range && graph.sheetMapping.getSheetId(sheets[range.sheetIndex]?.name);
+      if (target == null) return webSheetFormulaError(ErrorType.REF);
+      return graphRectangle(this, interpreterState,
+        { sheet: target, row: range.top-1, col: range.left-1 },
+        range.bottom-range.top+1, range.right-range.left+1, shape);
     });
   }
 
