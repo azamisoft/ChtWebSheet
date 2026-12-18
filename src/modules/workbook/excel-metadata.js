@@ -63,6 +63,7 @@ export function readBookMetadata(root) {
 export function readSheetMetadata(root, fonts) {
   const metadata = {};
   rememberAttributes(metadata, root, "sheetPr", ["codeName"]);
+  rememberAttributes(metadata, root, "sheetFormatPr", ["defaultColWidth","defaultRowHeight","outlineLevelRow","outlineLevelCol","customHeight"]);
   const code = child(root, "sheetPr")?.getAttribute("codeName");
   if (code) metadata.codeName = code;
   const phonetics = child(root, "phoneticPr");
@@ -101,6 +102,10 @@ function restoreBookMetadata(root, metadata) {
 }
 
 function restoreSheetMetadata(root, metadata, fontList, report) {
+  if (metadata.sheetFormatPr) {
+    const node=child(root,"sheetFormatPr")||add(root,"sheetFormatPr",{defaultRowHeight:15},child(root,"cols")||child(root,"sheetData"));
+    setAttributes(node,metadata.sheetFormatPr);
+  }
   // A worksheet default is independent of per-string ruby. Map the original
   // font into the new stylesheet because ExcelJS can renumber all fonts.
   if (metadata.phoneticPr) {

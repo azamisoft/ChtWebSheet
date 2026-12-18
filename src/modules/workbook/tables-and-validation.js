@@ -1,3 +1,4 @@
+import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
 import { containsMatrixCall, graphArrayCall } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
@@ -580,6 +581,19 @@ function normalizePackageRelationshipPath(basePath, target) {
 
 
 
+function excelAxisStyle(axis, themeColors) {
+  const native = axis.style;
+  if (!native || !Object.keys(native).length) return {};
+  return {
+    excelStyle: {
+      native,
+      css: styleToCss(native, themeColors),
+      borders: bordersToModel(native.border, themeColors),
+      hasFontColor: explicitCellFontColor(native.font, themeColors),
+    },
+  };
+}
+
 function worksheetToModel(
   worksheet,
   themeColors,
@@ -651,11 +665,11 @@ function worksheetToModel(
   const defaultColWidth = worksheet.properties?.defaultColWidth || 8.43;
   const defaultColumnWidthPixels = columnWidthToPixels(defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
   const columns = [];
-  const styledColumns = new Set();
+
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:columns:start:${colCount}`);
   for (let col = 1; col <= colCount; col += 1) {
     const column = worksheet.getColumn(col);
-    if (Object.keys(column.style || {}).length) styledColumns.add(col);
+
     const outlineDetail = worksheetOutlineDetailForIndex(outlineDetails, "columns", col);
     const outlineLevel = clampOutlineLevel(outlineDetail?.outlineLevel ?? column.outlineLevel ?? column.model?.outlineLevel);
     const hidden = Object.prototype.hasOwnProperty.call(outlineDetail || {}, "hidden")
@@ -663,6 +677,7 @@ function worksheetToModel(
       : Boolean(column.hidden);
     const width = columnWidthToPixels(column.width ?? defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
     columns.push({
+      ...excelAxisStyle(column,themeColors),
       width,
       ...(column.width > 0 ? { excelWidth: column.width, excelWidthPixels: width } : {}),
       hidden,
@@ -692,6 +707,7 @@ function worksheetToModel(
       : Boolean(row.hidden);
     const height = rowHeightToPixels(row.height ?? defaultRowHeight, displayScale);
     rows.push({
+      ...excelAxisStyle(row,themeColors),
       height,
       ...(row.height > 0 ? { excelHeight: row.height, excelHeightPixels: height } : {}),
       hidden,
@@ -700,16 +716,17 @@ function worksheetToModel(
       outlineCollapsed: outlineDetail?.outlineCollapsed === true,
     });
 
-    // getCell materializes even a missing ExcelJS cell. Visit only real
-    // cells (including styled blanks) plus inherited styles. Separate OOXML
-    // readers apply sheet-level validations, remarks and other anchors.
-    const styledRow = Object.keys(row.style || {}).length > 0;
-    const width = styledRow || styledColumns.size ? colCount : Math.min(row.cellCount, colCount);
+    // Inherited styles are resolved lazily, including outside the current grid.
+    const width = Math.min(row.cellCount, colCount);
     for (let colNumber = 1; colNumber <= width; colNumber += 1) {
-      const cell = row.findCell(colNumber) ||
-        (styledRow || styledColumns.has(colNumber) ? row.getCell(colNumber) : null);
+      const cell = row.findCell(colNumber);
       if (!cell) continue;
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
+      // A concrete style can intentionally lock a cell in an unlocked row
+      // or column. Retain that override through compaction and undo.
+      const inherited = rows[rowNumber-1]?.excelStyle || columns[colNumber-1]?.excelStyle;
+      if (!cellModel.protection && inherited?.native?.protection &&
+          Object.keys(cell.style||{}).length) cellModel.protection={locked:true,hidden:false};
       if (cell.value?.shareType === "array" &&
           (graphArrayCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
            containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
@@ -2531,6 +2548,7 @@ function cellToModel(cell, row, col, themeColors, workbookProperties = {}, sheet
   const hasFontColor = explicitCellFontColor(cell.font, themeColors);
   const richText = normalizeCellRichText(cell.value?.richText, themeColors);
   const protection = cellProtectionToModel(cell.protection);
+  const decoration = nativeDecoration(cell,css);
   if (hasHardLineBreak(valueInfo.raw) || hasHardLineBreak(valueInfo.display)) {
     css.whiteSpace = "pre-wrap";
     css.overflowWrap = "anywhere";
@@ -2547,6 +2565,7 @@ function cellToModel(cell, row, col, themeColors, workbookProperties = {}, sheet
     cached: valueInfo.cached,
     display: valueInfo.display,
     hyperlink: valueInfo.hyperlink,
+    ...(decoration ? {excelDecoration:decoration} : {}),
     comment: null,
     note: normalizeNote(cell.note),
     noteVisible: false,
@@ -2593,7 +2612,7 @@ function shouldStoreCell(cell) {
       cell.hasFontColor ||
       Object.keys(cell.borders || {}).length ||
       cell.numFmt ||
-      cell.protection,
+      cell.excelDecoration || cell.protection,
   );
 }
 

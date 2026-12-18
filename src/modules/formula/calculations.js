@@ -1,3 +1,4 @@
+import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
@@ -294,7 +295,8 @@ function webSheetFormulaWildcardRegex(pattern) {
 }
 
 function webSheetFormulaCriteriaMatcher(criteria) {
-  const rawCriteria = webSheetFormulaRawValue(criteria);
+  // Empty references are zero criteria. Explicit empty text still matches blanks.
+  const rawCriteria = webSheetFormulaIsBlankCell(criteria) ? 0 : webSheetFormulaRawValue(criteria);
   if (typeof rawCriteria === "boolean") return (value) => webSheetFormulaRawValue(value) === rawCriteria;
   if (rawCriteria instanceof CellError) return () => false;
   const text = String(rawCriteria ?? "").trim();
@@ -319,7 +321,7 @@ function webSheetFormulaCriteriaMatcher(criteria) {
     // or turn logical values into 1/0. Equality still accepts numeric strings.
     if (typeof target === "number" && operator !== "=" && operator !== "<>" &&
         !Number.isFinite(webSheetFormulaRawValue(value))) return false;
-    if (typeof target === "number" && webSheetFormulaIsBlankCell(value)) return operator === "<>";
+    if (typeof target === "number" && (webSheetFormulaIsBlankCell(value) || typeof webSheetFormulaRawValue(value) === "boolean")) return operator === "<>";
     const comparison = webSheetFormulaCompareValues(value, target);
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
@@ -2880,7 +2882,9 @@ function webSheetFormulaLeastCommonMultiple(values) {
 
 function webSheetFormulaMod(number, divisor) {
   if (divisor === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  return number - divisor * Math.floor(number / divisor);
+  const ratio = integerBoundary(number / divisor);
+  if (Number.isSafeInteger(ratio)) return 0;
+  return number - divisor * Math.floor(ratio);
 }
 
 

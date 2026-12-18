@@ -1185,7 +1185,7 @@ function standaloneRuntime() {
         if (maps.covered.has(key)) continue;
         const cell = sheet.cells[key] || {};
         const formula = cell.formula || getFormula(sheetId, row, col);
-        const value = state.showFormulas && formula ? formula : getValue(sheet, sheetId, row, col);
+        const value = state.showFormulas && formula && !formulaHidden(sheet,row,col) ? formula : getValue(sheet, sheetId, row, col);
         const merge = maps.master.get(key);
         const rowSpan = merge ? merge.bottom - merge.top + 1 : 1;
         const colSpan = merge ? merge.right - merge.left + 1 : 1;
@@ -2062,7 +2062,7 @@ function standaloneRuntime() {
 
   function paintCanvasCellText(context, sheet, maps, sheetId, row, col, range, cell, rect) {
     const formula = cell.formula || getFormula(sheetId, row, col);
-    const display = state.showFormulas && formula ? formula : getValue(sheet, sheetId, row, col);
+    const display = state.showFormulas && formula && !formulaHidden(sheet,row,col) ? formula : getValue(sheet, sheetId, row, col);
     if (display == null || display === "") return;
     const text = String(display);
     const css = cellEffectiveCss(sheet, cell);
@@ -2733,8 +2733,17 @@ function standaloneRuntime() {
     }
   }
 
+  function standaloneProtection(sheet,row,col) {
+    const cell=sheet.cells[row+":"+col];
+    return cell && Object.hasOwn(cell,"protection") ? cell.protection :
+      (sheet.rows?.[row-1]?.excelStyle || sheet.columns?.[col-1]?.excelStyle)?.native?.protection;
+  }
+  function formulaHidden(sheet,row,col) {
+    return sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.hidden === true;
+  }
   function commit(row, col, value) {
     const sheet = model.sheets[state.active];
+    if(sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.locked!==false) return;
     const content = coerce(value, { preserveWhitespace: true });
     hf.setCellContents({ sheet: hf.getSheetId(sheet.name), row: row - 1, col: col - 1 }, [[standaloneFormulaEngineContentForCurrentModel(content, { row, col })]]);
     const key = row + ":" + col;
@@ -2804,7 +2813,7 @@ function standaloneRuntime() {
     $cell.addClass("selected");
     $label.text(columnName(state.selected.col) + state.selected.row);
     const cell = model.sheets[state.active].cells[state.selected.row + ":" + state.selected.col];
-    $formula.prop("disabled", false).val(cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
+    $formula.prop("disabled", false).val(cell?.formula && formulaHidden(model.sheets[state.active],cell.row,cell.col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
     $apply.prop("disabled", false);
   }
   function handleStandaloneCellHyperlinkClick(event) {
@@ -3256,7 +3265,7 @@ function standaloneRuntime() {
     renderSheet();
     $label.text(standaloneRangeLabel(primary));
     const cell = sheet.cells[nextActive.row + ":" + nextActive.col];
-    $formula.prop("disabled", false).val(cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
+    $formula.prop("disabled", false).val(cell?.formula && formulaHidden(model.sheets[state.active],cell.row,cell.col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
     $apply.prop("disabled", false);
     $status.text(message);
     const activeCell = $sheet.find(".sheet-cell[data-row='" + nextActive.row + "'][data-col='" + nextActive.col + "']")[0];
@@ -3285,7 +3294,8 @@ function standaloneRuntime() {
     const col = Number($cell.data("col"));
     const sheet = model.sheets[state.active];
     const cell = sheet.cells[row + ":" + col];
-    const beforeValue = cell?.formula || (cell?.raw == null ? "" : String(cell.raw));
+    if(sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.locked!==false)return;
+    const beforeValue = cell?.formula && formulaHidden(sheet,row,col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw));
     const editValue = options.replaceText
       ? String(options.initialText ?? "")
       : beforeValue;

@@ -1,5 +1,7 @@
+import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
+import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
 import { r1c1ToA1 } from "./reference-compiler.js";
 import { registerReferenceAggregates, statisticInputs } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
@@ -281,6 +283,24 @@ export function registerExcelMatch(engine) {
       return super.match(ast, context);
     }
 
+    vlookup(ast, context) {
+      return super.vlookup(ast, context);
+    }
+    hlookup(ast, context) {
+      return super.hlookup(ast, context);
+    }
+
+    // HF forwards an explicit undefined direction to its wildcard matcher.
+    // Keep approximate lookup's sorted search and XLOOKUP's reverse mode.
+    searchInRange(key, range, wildcard, options, strategy) {
+      return super.searchInRange(
+        key,
+        range,
+        wildcard,
+        wildcard ? { ...options, returnOccurrence: "first" } : options,
+        strategy,
+      );
+    }
     doMatch(key, range, type) {
       if (type !== 0 || typeof key !== "string" || !/[*?]|~~/.test(key)) {
         return super.doMatch(key, range, type);
@@ -290,11 +310,30 @@ export function registerExcelMatch(engine) {
       return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
     }
   }
-  engine.registerFunction("MATCH", ExcelMatch);
+  for (const name of ["MATCH", "VLOOKUP", "HLOOKUP"]) engine.registerFunction(name, ExcelMatch);
+  const Calendar = engine.getFunctionPlugin("YEAR");
+  class ExcelCalendar extends Calendar {}
+  for (const method of ["year", "month", "day"]) {
+    const name = method.toUpperCase();
+    ExcelCalendar.prototype[method] = function (ast, context) {
+      return this.runFunction(ast.args, context, this.metadata(name), (serial) => {
+        const day =
+          serial < 1 && !state.model?.workbookProperties?.date1904
+            ? { year: 1900, month: 1, day: 0 }
+            : this.dateTimeHelper.numberToSimpleDate(serial);
+        return day[method];
+      });
+    };
+    engine.registerFunction(name, ExcelCalendar);
+  }
 }
 
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
+  constructor(interpreter) {
+    super(interpreter);
+    configureArithmetic(this.arithmeticHelper);
+  }
   referenceValue(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("CWSREFERENCE"), (value) =>
       webSheetFormulaIsBlankCell(value) ? 0 : value);
@@ -452,12 +491,38 @@ function createWebSheetFormulaPluginClass() {
   }
 
   ifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("IFS"), (...args) => {
-      for (let index = 0; index < args.length; index += 2) {
-        if (args[index]) return args[index + 1];
+    const args = ast.args;
+    if (!args.length || args.length % 2) return webSheetFormulaError(ErrorType.NA);
+    const predicate = { parameters: [this.metadata("IFS").parameters[0]] };
+    const scalar = (v, r, c) =>
+      v instanceof SimpleRangeValue
+        ? (v.data[v.height() === 1 ? 0 : r]?.[v.width() === 1 ? 0 : c] ?? webSheetFormulaError(ErrorType.NA))
+        : v;
+    // A condition may be an array. Resolve each element's first match and
+    // share evaluated predicates and selected arms across the whole array.
+    const values = new Map();
+    const evaluate = (i) => {
+      if (!values.has(i))
+        values.set(
+          i,
+          i % 2
+            ? this.evaluateAst(args[i], state)
+            : this.runFunction([args[i]], state, predicate, (value) => value),
+        );
+      return values.get(i);
+    };
+    const choose = (start, r, c) => {
+      for (let i = start; i < args.length; i += 2) {
+        const test = evaluate(i);
+        if (r === undefined && test instanceof SimpleRangeValue)
+          return SimpleRangeValue.onlyValues(test.data.map((row, y) => row.map((_, x) => choose(i, y, x))));
+        const match = scalar(test, r, c);
+        if (match instanceof CellError) return match;
+        if (match) return r === undefined ? evaluate(i + 1) : scalar(evaluate(i + 1), r, c);
       }
       return webSheetFormulaError(ErrorType.NA);
-    });
+    };
+    return choose(0);
   }
 
   switchFunction(ast, state) {
@@ -1195,10 +1260,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   power(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("POWER"), (number, power) => {
-      const result = number ** power;
-      return Number.isFinite(result) ? result : webSheetFormulaError(ErrorType.NUM);
-    });
+    return this.runFunction(ast.args, state, this.metadata("POWER"), excelPower);
   }
 
   sqrt(ast, state) {
@@ -1782,6 +1844,7 @@ function createWebSheetFormulaPluginClass() {
   formulatext(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
     const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
+    if (ref && hiddenFormula(ref.sheet,ref.row,ref.col)) return webSheetFormulaError(ErrorType.NA);
     const formula = storedFormula(ref?.cell);
     return formula ? String(formula) : webSheetFormulaError(ErrorType.NA);
   }
@@ -1841,7 +1904,7 @@ function createWebSheetFormulaPluginClass() {
       return Math.max(0, Math.round(width / 7));
     }
     if (key === "prefix") return "";
-    if (key === "protect") return ref.cell?.protection?.locked === false ? 0 : 1;
+    if (key === "protect") return protectionAt(ref.sheet,ref.row,ref.col)?.locked === false ? 0 : 1;
     return webSheetFormulaError(ErrorType.VALUE);
   }
 

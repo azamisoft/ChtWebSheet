@@ -1,3 +1,4 @@
+import { protectionAt } from "./excel-style-state.js";
 import { rangePermitted } from "./excel-permissions.js";
 
 export class WriteDenied extends Error {
@@ -16,10 +17,10 @@ export function assertStructureWritable(model) {
 }
 
 export function lockedCell(sheet, row, col) {
-  return sheet?.cells?.[row + ":" + col]?.protection?.locked !== false && !rangePermitted(sheet, row, col);
+  return protectionAt(sheet,row,col)?.locked !== false && !rangePermitted(sheet, row, col);
 }
 
-// A missing cell has Excel's default locked style. Check even the parts
+// Missing cells inherit the axis protection, then Excel’s locked default. Check even the parts
 // outside the current used range, before expanding or clearing the sheet.
 export function writableRange(sheet, range, permission) {
   if (!sheet?.protection?.enabled) return true;

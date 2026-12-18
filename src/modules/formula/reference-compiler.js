@@ -1,3 +1,4 @@
+import { normalizedNumber } from "./excel-arithmetic.js";
 import { engineError } from "../workbook/cell-content.js";
 
 // Translate references only in the private expression sent to HyperFormula.
@@ -86,7 +87,7 @@ export function r1c1ToA1(text, origin, columnName) {
 // backslash need to be encoded as characters, not backslash escapes.
 export function engineLiterals(source) {
   return source.replace(
-    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|#(?:NULL|CALC)!|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)E[+-]?\d+(?![\p{L}\p{N}_!])/gu,
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|#(?:NULL|CALC)!|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)[Ee][+-]?\d+(?![\p{L}\p{N}_!])/gu,
     (token) => {
       if (token[0] === "#") return engineError(token);
       if (token[0] === "'" || token[0] === "[") return token;
@@ -95,7 +96,7 @@ export function engineLiterals(source) {
       if (token.endsWith("!")) {
         return /^[A-Za-z_][A-Za-z_0-9]*!$/.test(token) ? token : "'" + token.slice(0, -1) + "'!";
       }
-      if (token[0] !== '"') return token.replace("E", "e");
+      if (token[0] !== '"') return normalizedNumber(Number(token))===0 ? "0" : token.replace("E", "e");
       const body = token.slice(1, -1);
       if (!/""|\\/.test(body)) return token;
       return '("' + body.replace(/""|\\/g, (ch) => '"&CHAR(' + (ch === "\\" ? 92 : 34) + ')&"') + '")';

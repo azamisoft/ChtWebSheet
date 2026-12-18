@@ -1,3 +1,4 @@
+import {hiddenFormula} from "../workbook/excel-style-state.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -97,6 +98,7 @@ import {
   expandRangeForMerges,
   getCellRawInput,
   getDisplayForCell,
+  formulaScalarValueForCell,
   isCellInRange,
   isSingleCellRange,
   normalizeRange,
@@ -3317,6 +3319,15 @@ function captureRangeForClipboard(range, text, options = {}) {
     if (!sourceCell || !isCellInRange(range, sourceCell.row, sourceCell.col)) return;
     const cell = cloneCellForClipboard(sourceCell);
     if (!cell) return;
+    if (hiddenFormula(sheet,sourceCell.row,sourceCell.col)) {
+      // Carry only the visible result across the clipboard boundary.
+      const id = getSheetId(sheet.name);
+      const value = formulaScalarValueForCell(sheet, id, sourceCell.row, sourceCell.col);
+      cell.display = getDisplayForCell(sheet, id, sourceCell.row, sourceCell.col) ?? "";
+      cell.raw = ["number","boolean","string"].includes(typeof value) ? value : cell.display;
+      cell.formula=cell.cached=null;
+      delete cell.dataTableFormula;
+    }
     cell.row = sourceCell.row - range.top + 1;
     cell.col = sourceCell.col - range.left + 1;
     cellEntries.push(cell);

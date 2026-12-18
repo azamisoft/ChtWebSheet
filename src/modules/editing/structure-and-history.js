@@ -1,3 +1,4 @@
+import { inheritedCell } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import { shiftQueryOutputs } from "../data/query-output.js";
 import {setManualHidden} from "../data/row-visibility.js";
@@ -2227,6 +2228,8 @@ function cloneCellModel(cell) {
     quickAnalysisStyle: cloneJsonLikeValue(cell.quickAnalysisStyle),
     dataTableFormula: cell.dataTableFormula || "",
     ...(cell.excelFontName ? { excelFontName: cell.excelFontName } : {}),
+    ...(cell.excelDecoration && { excelDecoration: cloneJsonLikeValue(cell.excelDecoration) }),
+    ...(cell.excelLink && { excelLink: cloneJsonLikeValue(cell.excelLink) }),
     ...(cell.excelTextAlignment ? { excelTextAlignment: cloneJsonLikeValue(cell.excelTextAlignment) } : {}),
     richText: cloneJsonLikeValue(cell.richText),
     phonetics: cloneJsonLikeValue(cell.phonetics),
@@ -2413,7 +2416,10 @@ function sheetStyleRangeCell(sheet, row, col) {
   const safeRow = Math.max(1, Math.floor(Number(row) || 0));
   const safeCol = Math.max(1, Math.floor(Number(col) || 0));
   const ranges = sheetStyleRangesForRow(sheet, safeRow);
-  if (!ranges.length) return null;
+  // Compacted ranges represent complete cell styles. A missing flag in
+  // such a style (e.g. wrapText) deliberately overrides a column default.
+  const fallback = () => sheet.cells?.[cellKey(safeRow, safeCol)] ? null : inheritedCell(sheet, safeRow, safeCol);
+  if (!ranges.length) return fallback();
   let css = null;
   let borders = null;
   let hasFill = false;
@@ -2425,7 +2431,7 @@ function sheetStyleRangeCell(sheet, row, col) {
     if (range.hasFill || range.css?.backgroundColor) hasFill = true;
     if (range.hasFontColor) hasFontColor = true;
   });
-  if (!css && !borders && !hasFill && !hasFontColor) return null;
+  if (!css && !borders && !hasFill && !hasFontColor) return fallback();
   const cell = { row: safeRow, col: safeCol };
   if (css) cell.css = internCssObject(css);
   if (borders) cell.borders = internBordersObject(borders);
@@ -2773,6 +2779,8 @@ function compactCellModelForStorage(cell) {
   if (cell.quickAnalysisStyle) compact.quickAnalysisStyle = cloneJsonLikeValue(cell.quickAnalysisStyle);
   if (cell.dataTableFormula) compact.dataTableFormula = String(cell.dataTableFormula);
   if (cell.excelFontName) compact.excelFontName = cell.excelFontName;
+  if (cell.excelDecoration) compact.excelDecoration = cloneJsonLikeValue(cell.excelDecoration);
+  if (cell.excelLink) compact.excelLink = cloneJsonLikeValue(cell.excelLink);
   if (cell.excelTextAlignment) compact.excelTextAlignment = cloneJsonLikeValue(cell.excelTextAlignment);
   if (cell.richText?.length) compact.richText = cloneJsonLikeValue(cell.richText);
   if (cell.phonetics?.length) compact.phonetics = cloneJsonLikeValue(cell.phonetics);
@@ -2785,7 +2793,7 @@ function compactCellModelForStorage(cell) {
   if (cell.hasFontColor) compact.hasFontColor = true;
   const borders = internBordersObject(cell.borders);
   if (Object.keys(borders).length) compact.borders = borders;
-  if (cell.protection && (cell.protection.locked === false || cell.protection.hidden === true)) {
+  if (cell.protection) {
     compact.protection = {
       locked: cell.protection.locked !== false,
       hidden: Boolean(cell.protection.hidden),

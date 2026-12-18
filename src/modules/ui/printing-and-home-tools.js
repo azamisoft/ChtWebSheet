@@ -2791,6 +2791,7 @@ function clearCellModelForHome(sheet, key, mode) {
   } else if (mode === "formats") {
     delete cell.excelFeature;
     delete cell.excelCheckbox;
+    delete cell.excelDecoration;
     cell.css = {};
     cell.hasFill = false;
     cell.hasFontColor = false;

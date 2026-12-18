@@ -2760,6 +2760,7 @@ function ensureDialogCellCss(cell) {
 function applyDialogBorders(cell, range, row, col, values, border) {
   cell.borders = cell.borders || {};
   if (values.borderPreset === "none") {
+    if (cell.excelDecoration) delete cell.excelDecoration.diagonal;
     cell.borders = {};
     return;
   }

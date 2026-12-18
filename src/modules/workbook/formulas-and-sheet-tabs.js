@@ -1,3 +1,5 @@
+import {compileReferenceSets} from "../formula/reference-sets.js";
+import { configureRounding } from "../formula/excel-arithmetic.js";
 import { compileReferenceCall, dynamicRanges, engineLiterals, referenceCall, singleReference } from "../formula/reference-compiler.js";
 import { precisionInput } from "../formula/display-precision.js";
 import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
@@ -860,6 +862,7 @@ function denseFormulaSheetsForWorkbook(model, options = {}) {
 
 
 function applyFormulaEngineIntrinsicNames(hf) {
+  configureRounding(hf);
   [
     ["TRUE", "=TRUE()"],
     ["FALSE", "=FALSE()"],
@@ -1803,7 +1806,7 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
   const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
-  const rewritten = dynamicRanges(rewriteStaticFormulaReferences(definedNames, {
+  const rewritten = dynamicRanges(rewriteStaticFormulaReferences(compileReferenceSets(definedNames,decodeRange,columnName), {
     row: options.row, col: options.col, model, names: aliases.references,
   }), formulaEngineFindClosingParen);
   // A formula consisting only of a reference materializes a missing source

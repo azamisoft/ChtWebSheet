@@ -1,3 +1,4 @@
+import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking } from "./calculation-state.js";
@@ -229,6 +230,8 @@ export function registerExcelFunctions(Plugin, api) {
   }
   registerDataFunctions(add, api);
   add("CWSCALCERROR", [], calculationError);
+  add("INT", [N], ([value])=>Math.floor(integerBoundary(value)));
+  add("TRUNC", [N,zero], ([value,digits])=>roundDecimal(value,digits,"ROUNDDOWN"));
   add("CWSNULLERROR", [], () => new CellError(ErrorType.VALUE, "#NULL!"));
   for (const name of ["ROUND", "ROUNDUP", "ROUNDDOWN"]) {
     add(name, [N, N], ([number, digits]) => {

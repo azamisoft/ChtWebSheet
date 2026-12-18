@@ -1,3 +1,4 @@
+import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
 import { errorCode } from "../formula/excel-values.js";
 import { storedFormula, storedScalar } from "./cell-content.js";
 import { columnNumber } from "../ui/help-and-utilities.js";
@@ -1948,6 +1949,7 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
   for (let col = 1; col <= columnCount; col += 1) {
     const column = sheet.columns?.[col - 1] || {};
     const target = worksheet.getColumn(col);
+    if (column.excelStyle) target.style=structuredClone(column.excelStyle.native);
     const px = column.width || sheet.defaultColumnWidth || columnWidthToPixels(8.43);
     target.width = column.excelWidth > 0 && unchanged(px,column.excelWidthPixels)
       ? column.excelWidth : pixelsToExcelColumnWidth(px / scale, sheet.widthMetrics?.maxDigitWidth);
@@ -1960,6 +1962,7 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
   for (let row = 1; row <= rowCount; row += 1) {
     const rowModel = sheet.rows?.[row - 1] || {};
     const target = worksheet.getRow(row);
+    if(rowModel.excelStyle) target.style=structuredClone(rowModel.excelStyle.native);
     const px = rowModel.height || sheet.defaultRowHeight || rowHeightToPixels(15);
     target.height = rowModel.excelHeight > 0 && unchanged(px,rowModel.excelHeightPixels)
       ? rowModel.excelHeight : pixelsToExcelRowHeight(px / scale);
@@ -2144,7 +2147,7 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   }
   if (cell.hyperlink) {
     const text = cell.display || cell.raw || cell.hyperlink;
-    return { text: String(text ?? ""), hyperlink: cell.hyperlink };
+    return { text: String(text ?? ""), hyperlink: cell.hyperlink, tooltip: retainedTooltip(cell) };
   }
   const richText = excelExportRichTextValue(cell);
   if (richText) return richText;
@@ -2189,6 +2192,16 @@ function excelExportRichTextValue(cell) {
 
 
 function applyExcelExportCellStyle(sheet, cell, target) {
+  // ExcelJS merges axis defaults into getCell. A complete cell style
+  // (including a compacted formatted blank) may reset them to defaults.
+  const axis = axisStyle(sheet, cell.row, cell.col);
+  if (axis && (cell.protection || cell.numFmt || cell.excelDecoration ||
+      Object.keys(cell.css || {}).length || Object.keys(cell.borders || {}).length)) {
+    target.style = {};
+    if (!Object.hasOwn(cell, "protection") && axis.native.protection) {
+      target.protection = { ...axis.native.protection };
+    }
+  }
   const css = cellEffectiveCss(sheet, cell);
   const font = excelFontFromCss(css);
   if (font && cell.excelFontName && css.fontFamily === fontFamilyForExcel(cell.excelFontName)) font.name = cell.excelFontName;
@@ -2200,8 +2213,9 @@ function applyExcelExportCellStyle(sheet, cell, target) {
     if (original.shrinkToFit && !alignment.wrapText) alignment.shrinkToFit = true;
     if (original.readingOrder) alignment.readingOrder = original.readingOrder;
   }
-  const fill = excelFillFromCss(css, cell);
-  const border = excelBorderFromModel(cell.borders);
+  const fill = retainedFill(cell) || excelFillFromCss(css, cell);
+  let border = excelBorderFromModel(cell.borders);
+  if (cell.excelDecoration?.diagonal) border={...border,diagonal:cell.excelDecoration.diagonal};
   const protection = excelProtectionFromModel(cell.protection);
   if (cell.numFmt) target.numFmt = cell.numFmt;
   if (font) target.font = font;

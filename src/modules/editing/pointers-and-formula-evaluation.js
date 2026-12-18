@@ -1,3 +1,4 @@
+import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
 import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
 import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
@@ -697,7 +698,7 @@ function bestRowAutoFitHeight(sheet, row, context) {
 
 function autoFitCellDisplayText(sheet, context, row, col, cell) {
   const formula = cell?.formula || getCellFormula(context.sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, context.sheetId, row, col);
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, context.sheetId, row, col);
   return display == null || display === "" ? "" : String(display);
 }
 
@@ -2211,7 +2212,7 @@ function cancelFormulaBarEdit() {
   closeFormulaAutocomplete({ restoreFocus: false });
   clearFormulaReferenceState({ update: false });
   state.formulaEdit = null;
-  $formulaInput.val(edit.before);
+  $formulaInput.val(edit.beforeText ?? edit.before);
   if (edit.sheetIndex !== state.activeSheetIndex) {
     activateSheetForFormulaEditResult(edit);
     renderWorkbook();
@@ -2998,6 +2999,7 @@ function getCellRawInput(sheet, row, col) {
 
 
 function getCellEditInput(sheet, row, col) {
+  if (hiddenFormula(sheet,row,col)) return "";
   const rawInput = getCellRawInput(sheet, row, col);
   const cell = sheet?.cells?.[cellKey(row, col)];
   if (!cell || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;

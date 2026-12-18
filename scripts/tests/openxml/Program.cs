@@ -85,6 +85,13 @@ var integrity = new[] {
     "format", "literal", "chain", "caseCheck", "percent", "typedText"
 };
 names = [.. names, .. integrity.Select(n => "integrity-" + n)];
+var semanticFormulas = new Dictionary<string,int> {
+    ["semantic-verified-0"]=38, ["semantic-verified-1"]=38,
+    ["semantic-wildcard-0"]=12, ["semantic-wildcard-1"]=12,
+    ["semantic-operators-0"]=17, ["semantic-operators-1"]=17,
+    ["semantic-magnitude-0"]=22,
+};
+names = [.. names, .. semanticFormulas.Keys, "semantic-checked-1","semantic-checked-2","semantic-rights-1","semantic-rights-2"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -167,6 +174,12 @@ foreach (var path in paths)
             f.Parent!.Elements().Any(x => x.Name.LocalName == "v"));
     }
     var linked = fixture switch {
+      var name when semanticFormulas.TryGetValue(name, out var count) =>
+        Nodes(sheets[0],"f")==count && sheets[0].Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>()
+          .Where(c=>c.CellFormula != null).All(c=>c.CellValue != null && !c.CellFormula!.Text.Contains("CWS",StringComparison.OrdinalIgnoreCase)),
+      "semantic-checked-1" or "semantic-checked-2" => Nodes(sheets[0],"hyperlink")==1 &&
+        Nodes(book.WorkbookStylesPart!,"gradientFill")>0 && Nodes(book.WorkbookStylesPart!,"diagonal")>0,
+      "semantic-rights-1" or "semantic-rights-2" => Nodes(sheets[0],"sheetProtection")==1 && Nodes(sheets[0],"f")==2,
       var name when name.StartsWith("arrays-") => DynamicCaches(arrayCases),
       "design-native-plots" => sheets.Any(s => s.DrawingsPart is {} d &&
           new[]{"radarChart","stockChart","bubbleChart","doughnutChart"}.All(tag => d.ChartParts.Any(c => Nodes(c,tag)==1))),

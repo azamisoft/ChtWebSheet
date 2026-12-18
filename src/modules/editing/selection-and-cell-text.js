@@ -1,3 +1,4 @@
+import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import { chartFields } from "../ui/pivot-panel.js";
 import { arrayCell } from "../formula/excel-arrays.js";
@@ -426,7 +427,7 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   const colSpan = merge ? merge.right - merge.left + 1 : 1;
   const rowModel = sheet.rows[row - 1] || {};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, sheetId, row, col);
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
   const overflowWidth = textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display);
   const css = overlayCellCss(cellEffectiveCss(sheet, cell), {
     gridColumn: `${visualGridColumnStart(sheet, col, colSpan)} / span ${colSpan}`,

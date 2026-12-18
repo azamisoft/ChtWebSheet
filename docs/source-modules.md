@@ -6,6 +6,8 @@ The application and CWS Agent use explicit ES module imports. Production still b
 
 - `src/main.js`: browser entry only.
 - `src/app-core.js`: shared live bindings and ordered initialization. It owns writable top-level bindings, formula registration, DOM handles, and the boot call.
+- `src/modules/formula/excel-arithmetic.js` handles powers and numeric limits. `reference-sets.js` compiles A1 intersections and grouped unions for aggregates.
+- `src/modules/workbook/excel-style-state.js` resolves sparse style and protection defaults. `excel-style-audit.js` compares expected properties with serialized worksheet and style XML.
 - `src/modules/formula/`: formula calculations, plugin class factory, autocomplete, names and dialogs.
 - `src/modules/agent/`: host operation contracts, normalization and application.
 - `src/modules/workbook/`: model import, OOXML, sheet state, macros, saving, export and text measurement.

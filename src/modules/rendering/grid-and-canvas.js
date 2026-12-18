@@ -1,3 +1,4 @@
+import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { sparklineForDisplay } from "../workbook/excel-cell-objects.js";
 import { renderPivotPanel } from "../ui/pivot-panel.js";
@@ -1465,7 +1466,9 @@ function ensureCellModel(sheet, row, col) {
       hasFill: Boolean(styleCell?.hasFill),
       hasFontColor: Boolean(styleCell?.hasFontColor),
       borders: styleCell?.borders ? { ...styleCell.borders } : {},
-      numFmt: "",
+      numFmt: styleCell?.numFmt || "",
+      ...(styleCell?.protection ? {protection:{...styleCell.protection}} : {}),
+      ...(styleCell?.excelDecoration ? {excelDecoration:{...styleCell.excelDecoration}} : {}),
     };
   }
   sheet.cells[key].css = mutableCssObject(sheet.cells[key].css);
@@ -3319,7 +3322,7 @@ function cellShowsValidationDropdown(cell, sheet = activeSheet()) {
 function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect) {
   if (cell.quickAnalysisIcon && rect.width>18) rect = {...rect,left:rect.left+16,width:rect.width-16};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, sheetId, row, col);
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
   if (display == null || display === "") return;
 
   const text = String(display);

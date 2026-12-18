@@ -1,3 +1,4 @@
+import {verifyExportedStyles} from "./excel-style-audit.js";
 import { trustedCalculation } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
 import { roundDisplayed } from "../formula/display-precision.js";
@@ -14,12 +15,12 @@ import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
 import { writeNewPivots } from "./excel-pivot-writer.js";
 import { capturePivots, restorePivots } from "./excel-pivots.js";
 import { markDynamicArrays } from "./excel-arrays.js";
-import { columnName } from "../ui/help-and-utilities.js";
+import { columnName,decodeCell } from "../ui/help-and-utilities.js";
 import {readPermissions, writePermissions} from "./excel-permissions.js";
 import {readQueries,writeQueries} from "./excel-queries.js";
 import {readDiscussions, writeDiscussions} from "./excel-discussions.js";
 import {readPackage} from "./excel-package-reader.js";
-import { JSZip, state } from "../../app-core.js";
+import { JSZip, state, XLSX } from "../../app-core.js";
 import { add, child, children, serialize, signature, xml, descendants } from "./excel-xml.js";
 import { workbookSheetPaths } from "./ooxml-drawings.js";
 import { readConditions, restoreConditions } from "./excel-conditions.js";
@@ -141,6 +142,14 @@ export async function captureExcelParts(buffer, model, theme) {
       readHiddenRows(root,sheet);
       readPermissions(sheet,root);
       sheet.excelMetadata = readSheetMetadata(root, fonts);
+      // ExcelJS reads a link's target but discards its tooltip.
+      for (const link of children(child(root,"hyperlinks"),"hyperlink")) {
+        if (!link.hasAttribute("tooltip")) continue;
+        const at=decodeCell(link.getAttribute("ref")?.split(":")[0] || "");
+        const cell=at && sheet.cells[at.row+":"+at.col];
+        if(cell?.hyperlink) cell.excelLink={target:String(cell.hyperlink),tooltip:link.getAttribute("tooltip")};
+        else warnings.push("objects");
+      }
       sheet.excelPrint = printSource(sheet, root);
       const local = names.filter((node) => paths[Number(node.getAttribute("localSheetId"))]?.name === name);
       if (local.length) {
@@ -339,6 +348,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   const changedFonts = await restoreMetadata(zip, model, report, styles);
   if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
+  if(report) await verifyExportedStyles(zip,model,report,columnName,XLSX?.SSF?.get_table?.());
 }
 
 // A manual workbook exposes the last computed values until an explicit

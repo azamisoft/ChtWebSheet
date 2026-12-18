@@ -1621,7 +1621,12 @@ function displayValue(value, numFmt = "") {
   if (typeof value === "number") {
     const primaryFormat = primaryExcelFormatSection(numFmt);
     if (isElapsedTimeFormat(primaryFormat)) return formatElapsedTimeForFormat(value, primaryFormat);
-    if (isDateFormat(primaryFormat)) return formatDateForFormat(excelSerialToDate(value>=0 && value<60 ? value+1 : value), primaryFormat, Math.floor(value)===60);
+    if (isDateFormat(primaryFormat)) {
+      // Neither January day zero nor Excel's leap day exists in JS Date.
+      const day = Math.floor(value);
+      const adjusted = day === 0 ? value + 2 : day > 0 && day < 60 ? value + 1 : value;
+      return formatDateForFormat(excelSerialToDate(adjusted), primaryFormat, day === 60, day === 0);
+    }
     // Use the full sectioned format (including literals, zero padding and
     // negative/zero sections). Keep the local calendar and elapsed-time code.
     if (numFmt && !/^(?:general|@)$/i.test(numFmt)) {
@@ -1717,7 +1722,7 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
 
 
 
-function formatDateForFormat(date, numFmt = "", phantomLeapDay = false) {
+function formatDateForFormat(date, numFmt = "", phantomLeapDay = false, zeroDay = false) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
   const section = primaryExcelFormatSection(numFmt);
   if (!isDateFormat(section)) return date.toLocaleDateString();
@@ -1753,8 +1758,8 @@ function formatDateForFormat(date, numFmt = "", phantomLeapDay = false) {
     m: String(date.getMonth() + 1),
     dddd: weekdayNamesLong[date.getDay()],
     ddd: weekdayNamesShort[date.getDay()],
-    dd: pad2(phantomLeapDay ? 29 : date.getDate()),
-    d: String(phantomLeapDay ? 29 : date.getDate()),
+    dd: pad2(zeroDay ? 0 : phantomLeapDay ? 29 : date.getDate()),
+    d: String(zeroDay ? 0 : phantomLeapDay ? 29 : date.getDate()),
     hh: pad2(uses12HourClock ? hour12 : hour24),
     h: String(uses12HourClock ? hour12 : hour24),
     ss: pad2(date.getSeconds()),

@@ -1606,6 +1606,7 @@ function protectSheetWithOptions(sheetIndex, options) {
   if (!sheet) return;
   const sheetBefore = captureSheetForHistory(sheet);
   sheet.protection = defaultSheetProtectionOptions(options);
+  state.hf = buildFormulaEngine(state.model);
   pushHistory({
     sheetIndex,
     sheetBefore,
@@ -1695,6 +1696,7 @@ function unprotectSheet(sheetIndex = state.activeSheetIndex) {
   const sheetBefore = captureSheetForHistory(sheet);
   changeRangeGrant(sheet);
   delete sheet.protection;
+  state.hf = buildFormulaEngine(state.model);
   pushHistory({
     sheetIndex,
     sheetBefore,

@@ -1,3 +1,4 @@
+import { hiddenFormula } from "./excel-style-state.js";
 import { roundDecimal } from "../formula/display-precision.js";
 import { assertWritable } from "./write-policy.js";
 import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
@@ -3326,7 +3327,7 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const cellHeight = printCellSpanHeight(sheet, printRows, row, rowSpan) * scaleValue;
   const showMergedContent = !merge || (sourceRow === row && sourceCol === col);
   const display = showMergedContent
-    ? (state.showFormulas && cell.formula ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
+    ? (state.showFormulas && cell.formula && !hiddenFormula(sheet,sourceRow,sourceCol) ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
     : "";
   let fontRatio=1;
   if(cell.excelTextAlignment?.shrinkToFit&&display!==""){
