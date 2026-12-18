@@ -7,7 +7,8 @@ import ExcelJS from "exceljs";
 import { JSDOM } from "jsdom";
 import { measuredLineRanges } from "../../src/modules/rendering/text-wrap.js";
 import { languageFallback } from "../../src/modules/rendering/office-text.js";
-import { detour, routeFrame } from "../../src/modules/drawing/orthogonal-route.js";
+import { groupAxes, localGroupAngle } from "../../src/modules/drawing/drawing-geometry.js";
+import { detour, rotatedBounds, routeFrame } from "../../src/modules/drawing/orthogonal-route.js";
 
 const all = (doc, k) => Array.from(doc.getElementsByTagNameNS("*", k));
 const one = (doc, k) => all(doc, k)[0];
@@ -56,6 +57,11 @@ const shape = (id, col, row) => ({
   shape: { type: "rect", text: id, fillColor: "#335577", outlineColor: "#333333", outlineWidth: 1 },
 });
 test("CJK wrap shares source offsets and keeps punctuation attached at a full line boundary", () => {
+  for (const cluster of ["👩‍💻", "🇯🇵", "👍🏾", "か\u3099"]) {
+    const s = "甲" + cluster + "乙";
+    const lines = measuredLineRanges(s, 1, (a, b) => b - a).map(([a, b]) => s.slice(a, b));
+    assert.deepEqual(lines, ["甲", cluster, "乙"]);
+  }
   for (const text of ["東京（新宿）駅前", "北京上海，香港。", "通貨「円」単位"]) {
     const ranges = measuredLineRanges(text, 3, (a, b) => b - a);
     const lines = ranges.map(([a, b]) => text.slice(a, b));
@@ -93,6 +99,9 @@ test("a connector detours around multiple obstructions and clears when the lane 
       );
   }
   assert.equal(detour(a, b, [], [a, b]), null);
+  const obstacle = { left: 40, top: 10, width: 100, height: 10 };
+  assert.equal(detour(a, b, [obstacle], [a, b]), null);
+  assert.ok(detour(a, b, [rotatedBounds(obstacle, 90)], [a, b]));
   assert.equal(routeFrame(route).route.length, route.length);
 });
 
@@ -275,7 +284,7 @@ test("manual breaks coexist with automatic pagination and styled print headers a
     printArea: "A1:C125",
     printTitlesRow: "1:1",
   });
-  sheet.headerFooter.oddHeader = "&C&B&14&K0055AB請求一覧";
+  sheet.headerFooter.oddHeader = "&LA&X指数&X&Y添字&Y&U&S取消&S&U&C&B&14&K0055AB請求一覧";
   sheet.headerFooter.oddFooter = "&R&P / &N";
   await open("pages.xlsx", await book.xlsx.writeBuffer());
   const out = await emit("layout", await save());
@@ -288,6 +297,15 @@ test("manual breaks coexist with automatic pagination and styled print headers a
   const title = p.locator('[data-print-margin="Header"] span span').filter({ hasText: "請求一覧" }).first();
   assert.equal(await title.evaluate((el) => getComputedStyle(el).color), "rgb(0, 85, 171)");
   assert.equal(await title.evaluate((el) => getComputedStyle(el).fontWeight), "700");
+  const headerCode = (text, key) =>
+    p
+      .locator('[data-print-margin="Header"] span span')
+      .filter({ hasText: text })
+      .last()
+      .evaluate((el, k) => getComputedStyle(el)[k], key);
+  assert.equal(await headerCode("指数", "verticalAlign"), "super");
+  assert.equal(await headerCode("添字", "verticalAlign"), "sub");
+  assert.equal(await headerCode("取消", "textDecorationLine"), "underline line-through");
   const shrunk = p.locator(".workbook-print-cell-text").filter({ hasText: "商品企画" }).first();
   assert.ok(
     await shrunk.evaluate(
@@ -423,6 +441,19 @@ test("extended formatting overrides its fallback, evaluates relative expressions
   assert.deepEqual(errors, []);
   assert.deepEqual(prompts, []);
 });
+test("independent group scales follow local axes and invert mirrored rotations", () => {
+  const frames = [
+    { sx: 1, sy: 0.5, hFlip: true, deg: 90 },
+    { sx: 3, sy: 2, vFlip: true, deg: 35 },
+  ];
+  const axes = groupAxes(frames, 0);
+  assert.ok(Math.abs(axes.sx - 2) < 1e-8 && Math.abs(axes.sy - 1.5) < 1e-8);
+  for (const angle of [-135, -15, 0, 45, 90, 175]) {
+    const output = groupAxes(frames, angle);
+    assert.ok(Math.abs(localGroupAngle(frames, output.angle) - angle) < 1e-8);
+  }
+});
+
 test("nested coordinate frames, flipped rotation and SmartArt relationship graphs stay editable", async (t) => {
   const { open, save, errors, prompts, p } = await session(t);
   const { book, sheet } = sample();
@@ -549,6 +580,54 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
   }
   z.file(relPath, rel);
   z.file(typePath, types);
+  const layoutPath = "xl/diagrams/layout1.xml",
+    originalLayout = await z.file(layoutPath).async("string");
+  const drawingBefore = await z.file(drawingPath).async("string");
+  // Rotate the inner frame before stretching its parent horizontally.
+  z.file(
+    drawingPath,
+    drawingBefore
+      .replace('cx="200" cy="100"', 'cx="100" cy="100"')
+      .replace('flipH="1"', 'flipH="1" rot="5400000"'),
+  );
+  z.file(
+    layoutPath,
+    originalLayout.replace(
+      '<dgm:layoutNode name="root"/>',
+      '<dgm:layoutNode name="root"><dgm:alg type="cycle"/></dgm:layoutNode>',
+    ),
+  );
+  await open("cycle.xlsx", await z.generateAsync({ type: "nodebuffer" }));
+  const stretched = await modelOf(save),
+    parts = stretched.sheets[0].images;
+  const member = parts.find((i) => i.name === "Nested");
+  assert.ok(
+    Math.abs(member.ext.width - 40) < 0.01 && Math.abs(member.ext.height - 40) < 0.01,
+    JSON.stringify(member.ext),
+  );
+  member.ext.width = 48;
+  const smartItem = parts.find((i) => i.smartArt);
+  assert.equal(smartItem.smartArt.layout, "cycle");
+  assert.equal(await p.locator('[data-smart-layout="cycle"] [data-smart-node]').count(), 2);
+  smartItem.shape.text = "審査\n受付";
+  await open("edit-cycle.html", standalone(stretched));
+  const cycleBytes = await save();
+  const cycleZip = await emit("cycle", cycleBytes);
+  const cycleData = await part(cycleZip, "xl/diagrams/data1.xml");
+  assert.equal(all(cycleData, "pt").find((n) => n.getAttribute("modelId") === "2").textContent, "審査");
+  assert.equal(
+    all(cycleData, "cxn")
+      .find((n) => n.getAttribute("destId") === "2")
+      .getAttribute("srcOrd"),
+    "0",
+  );
+  assert.equal(await cycleZip.file(layoutPath).async("string"), await z.file(layoutPath).async("string"));
+  await open("reopen-cycle.xlsx", cycleBytes);
+  const reopened = (await modelOf(save)).sheets[0].images;
+  assert.equal(reopened.find((i) => i.smartArt).shape.text, smartItem.shape.text);
+  assert.ok(Math.abs(reopened.find((i) => i.name === "Nested").ext.width - 48) < 0.01);
+  z.file(layoutPath, originalLayout);
+  z.file(drawingPath, drawingBefore);
   await open("process.xlsx", await z.generateAsync({ type: "nodebuffer" }));
   const model = await modelOf(save),
     images = model.sheets[0].images;
@@ -598,13 +677,13 @@ test("nested coordinate frames, flipped rotation and SmartArt relationship graph
   await editor.fill("受付\n承認");
   await editor.press("End");
   await editor.press("Enter");
-  const cursor = await editor.evaluate(async field=>{
+  const cursor = await editor.evaluate(async (field) => {
     const selection = field.selectionStart;
     document.querySelector("#sheetHost").dispatchEvent(new Event("scroll"));
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    return field.isConnected && document.activeElement===field && field.selectionStart===selection;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return field.isConnected && document.activeElement === field && field.selectionStart === selection;
   });
-  assert.equal(cursor,true,"The SmartArt editor lost its caret on viewport refresh");
+  assert.equal(cursor, true, "The SmartArt editor lost its caret on viewport refresh");
   await editor.press("Tab");
   await p.keyboard.insertText("承認");
   assert.equal(await editor.inputValue(), "受付\n承認\n\t承認");
@@ -957,4 +1036,188 @@ test("column insertion and dragging keep fixed, move-only and resize-with-cells 
   assert.ok(images[2].br && !images[2].ext);
   assert.deepEqual(errors, []);
   assert.deepEqual(prompts, []);
+});
+
+test("specialized native plots update linked data and stay editable after Excel reopen", async (t) => {
+  const { open, save, edit, p, prompts, errors } = await session(t);
+  const book = new ExcelJS.Workbook(),
+    sheet = book.addWorksheet("Sales");
+  sheet.addRows([
+    ["Day", "Open", "High", "Low", "Close", "Size"],
+    ["M", 12, 25, 10, 18, 9],
+    ["T", 14, 20, 11, 16, 15],
+    ["W", 17, 24, 9, 13, 6],
+  ]);
+  await open("prices.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save);
+  const cols = ["B", "C", "D", "E"].map((k, i) => ({
+    name: sheet.getCell(k + "1").value,
+    values: [2, 3, 4].map((n) => sheet.getCell(k + n).value),
+    valuesRef: "Sales!$" + k + "$2:$" + k + "$4",
+  }));
+  const list = [
+    ["doughnut", cols.slice(0, 2)],
+    ["radar", cols.slice(1, 3)],
+    ["stock", cols],
+    [
+      "bubble",
+      [
+        {
+          ...cols[0],
+          yValues: cols[1].values,
+          yValuesRef: cols[1].valuesRef,
+          bubbleSizes: [9, 15, 6],
+          bubbleSizesRef: "Sales!$F$2:$F$4",
+        },
+      ],
+    ],
+  ];
+  model.sheets[0].images = list.map(([type, series], i) => ({
+    id: type,
+    name: type,
+    tl: { col: (i % 2) * 6, row: 5 + Math.floor(i / 2) * 11 },
+    ext: { width: 310, height: 196 },
+    chart: {
+      type,
+      series,
+      title: type,
+      labels: ["M", "T", "W"],
+      ...(type !== "bubble" ? { labelsRef: "Sales!$A$2:$A$4" } : {}),
+      holeSize: 65,
+      firstSliceAng: 32,
+      radarStyle: "filled",
+      legend: { visible: false },
+    },
+  }));
+  await open("plots.html", standalone(model));
+  const first = await save();
+  await open("native.xlsx", first);
+  const inspect = async (changed) => {
+    const images = (await modelOf(save)).sheets[0].images;
+    assert.deepEqual(images.map((i) => i.chart?.type).sort(), list.map((x) => x[0]).sort());
+    for (const { id, chart } of images) {
+      const svg = await p
+        .locator('.sheet-image[data-image-id="' + id + '"] img')
+        .first()
+        .evaluate(async (el) => {
+          await el.decode();
+          return (await fetch(el.src)).text();
+        });
+      assert.ok(svg.includes('data-native-plot="' + chart.type + '"'), chart.type);
+      assert.doesNotMatch(svg, /NaN|Infinity|undefined/);
+      if (chart.type === "bubble") {
+        assert.deepEqual(chart.series[0].bubbleSizes, [changed ? 29 : 9, 15, 6]);
+        assert.equal((svg.match(/<circle/g) || []).length, 3);
+      } else {
+        assert.ok(chart.series.some((s) => s.values[0] === (changed ? 34 : 25)));
+        if (chart.type === "doughnut") assert.equal(chart.holeSize, 65);
+        if (chart.type === "radar") assert.equal(chart.radarStyle, "filled");
+      }
+    }
+  };
+  await inspect(false);
+  await edit("C2", "34");
+  await edit("F2", "29");
+  await inspect(true);
+  const out = await save(),
+    zip = await emit("native-plots", out);
+  const parts = Object.keys(zip.files).filter((k) => /^xl\/charts\/chart[^/]+\.xml$/.test(k));
+  assert.equal(parts.length, 4);
+  for (const k of parts) {
+    const doc = await part(zip, k);
+    if (one(doc, "bubbleChart")) assert.equal(one(one(doc, "bubbleSize"), "v").textContent, "29");
+    assert.ok(all(doc, "v").some((v) => v.textContent === "34"));
+  }
+  await open("updated.xlsx", out);
+  await inspect(true);
+  assert.deepEqual({ errors, prompts }, { errors: [], prompts: [] });
+});
+test("fractional fonts and rich runs survive save, print and fit-to-page pagination", async (t) => {
+  const { open, save, p, prompts, errors } = await session(t);
+  const { book, sheet } = sample();
+  sheet.getColumn(1).width = 25;
+  sheet.getRow(7).height = 28;
+  sheet.getCell("A6").value = "単価";
+  sheet.getCell("A6").font = { name: "Arial", size: 10.25 };
+  sheet.getCell("A7").value = {
+    richText: [
+      { font: { name: "Arial", size: 9.75 }, text: "Alpha " },
+      { font: { name: "Arial", size: 17.5, bold: true }, text: "東京都・大阪府" },
+    ],
+  };
+  sheet.getCell("A7").alignment = { shrinkToFit: true };
+  sheet.getRow(3).addPageBreak();
+  Object.assign(sheet.pageSetup, { fitToPage: true, fitToWidth: 1, fitToHeight: 1, printArea: "A1:C9" });
+  await open("fit.xlsx", await book.xlsx.writeBuffer());
+  const model = await modelOf(save),
+    runs = model.sheets[0].cells["7:1"].richText;
+  assert.equal(runs[0].css.fontSize, "9.75pt");
+
+  runs[1].css.fontFamily = '"Example Web Sans", "Noto Sans JP", sans-serif';
+  await open("fit.html", standalone(model));
+  const snapshot = () => p.locator("#sheetHost").screenshot({ animations: "disabled" });
+  const before = await snapshot();
+  const buffer = await save(),
+    out = await emit("fractional", buffer);
+  const styles = await part(out, "xl/styles.xml");
+  assert.ok(all(styles, "sz").some((n) => n.getAttribute("val") === "10.25"));
+  assert.ok(one(await part(out, sheetPath), "rowBreaks"));
+  await open("reopen-fit.xlsx", buffer);
+  assert.equal((await snapshot()).equals(before), true, "rendered worksheet changed");
+  assert.deepEqual((await modelOf(save)).sheets[0].cells["7:1"].richText, runs);
+  await p.evaluate(() => document.querySelector('[data-sheet-view="page-break"]').click());
+  await p.waitForSelector('.sheet-view-guide.is-manual.is-suspended[data-page-break-axis="row"][data-page-break-index="4"]', {timeout:4000});
+  assert.equal(await p.locator(".sheet-page-break-page").count(), 1);
+  await p.keyboard.press("Control+p");
+  await p.waitForSelector(".print-dialog-preview-paper");
+  const rich = p.locator(".workbook-print-cell-text").filter({ hasText: "東京都" }).first().locator("span");
+  const sizes = await rich.evaluateAll((ns) => ns.map((n) => parseFloat(getComputedStyle(n).fontSize)));
+  assert.equal(sizes.length, 2);
+  assert.ok(Math.abs(sizes[1] / sizes[0] - 17.5 / 9.75) < 0.01);
+  await p.evaluate(() => {
+    window.print = () => {
+      window.printStarted = true;
+    };
+  });
+  await p.click('[data-data-dialog-action="print-now"]');
+  await p.waitForFunction(() => window.printStarted);
+  assert.equal(await p.locator("#workbookPrintSurface .workbook-print-page").count(), 1);
+  assert.equal(
+    await p
+      .locator("#workbookPrintSurface [data-print-range-bottom]")
+      .getAttribute("data-print-range-bottom"),
+    "9",
+  );
+  assert.deepEqual({ errors, prompts }, { errors: [], prompts: [] });
+});
+
+test("workbook alignment survives viewport replacement, editing and a native save", async (t) => {
+  const { p, open, save, errors, prompts } = await session(t);
+  const { book, sheet } = sample();
+  sheet.getColumn(2).width = 30;
+  sheet.getRow(14).height = 32;
+  sheet.getCell("B14").value = "編集位置の確認";
+  await open("align.xlsx", await book.xlsx.writeBuffer());
+  const cell = p.locator('.sheet-cell[data-address="B14"]').first();
+  await cell.click();
+  for (const cmd of ["align-right", "valign-bottom"])
+    await p.locator('[data-ribbon-command="' + cmd + '"]').first().click();
+
+  async function checkAlignment() {
+    await cell.dblclick({ position: { x: 8, y: 8 } });
+    await p.locator("#sheetHost").evaluate((host) => host.dispatchEvent(new Event("scroll")));
+    await cell.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const fields = await cell.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [el.isContentEditable, document.activeElement === el, style.textAlign, style.alignItems, parseFloat(style.paddingTop)];
+    });
+    assert.deepEqual(fields.slice(0, 3), [true, true, "right"]);
+    assert.ok(["flex-end", "flow-end"].includes(fields[3]));
+    assert.ok(fields[4] > 3);
+    await p.keyboard.press("Escape");
+  }
+  await checkAlignment();
+  await open("reopened-align.xlsx", await save());
+  await checkAlignment();
+  assert.deepEqual({ errors, prompts }, { errors: [], prompts: [] });
 });

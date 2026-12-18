@@ -45,6 +45,7 @@ function chartDesign(chart) {
       values: s.valuesRef ? null : s.values,
       xValues: s.xValuesRef ? null : s.xValues,
       yValues: s.yValuesRef ? null : s.yValues,
+      bubbleSizes: s.bubbleSizesRef ? null : s.bubbleSizes,
     })),
   });
 }
@@ -61,6 +62,7 @@ function drawingKey(image) {
       name: s.nameRef ? null : s.name,
       xValues: s.xValuesRef ? null : s.xValues,
       yValues: s.yValuesRef ? null : s.yValues,
+      bubbleSizes: s.bubbleSizesRef ? null : s.bubbleSizes,
     })),
   };
   return signature({
@@ -177,6 +179,7 @@ export async function readDrawings(zip, sheet, root, path, warnings) {
           const smart = readDiagram(
             assets,
             refs?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "dm"),
+            refs?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "lo"),
           );
           if (smart) {
             item.shape.text = smart.text;
@@ -565,7 +568,7 @@ export async function writeDrawings(
       if (
         !saved &&
         !extended &&
-        !["bar", "column", "line", "area", "pie", "scatter", "combo"].includes(image.chart.type)
+        !["bar", "column", "line", "area", "pie", "scatter", "combo", "stock", "bubble", "radar", "doughnut"].includes(image.chart.type)
       )
         warn("chartExtras", image.name);
       const rebuilt =

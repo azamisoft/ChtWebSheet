@@ -1,3 +1,4 @@
+import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { r1c1ToA1 } from "./reference-compiler.js";
 import { registerReferenceAggregates, statisticInputs } from "./excel-values.js";
@@ -2037,13 +2038,21 @@ function createWebSheetFormulaPluginClass() {
   sortby(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("SORTBY"), (array, ...sortArgs) => {
       const descriptors = [];
+      const source = webSheetFormulaMatrix(array);
+      let columns;
+      const transpose = rows => rows[0].map((_, c) => rows.map(row => row[c]));
       for (let index = 0; index < sortArgs.length; index += 2) {
-        descriptors.push({
-          data: webSheetFormulaMatrix(sortArgs[index]),
-          order: Number(sortArgs[index + 1] ?? 1) < 0 ? -1 : 1,
-        });
+        const values = webSheetFormulaMatrix(sortArgs[index]);
+        const order = Number(sortArgs[index + 1] ?? 1);
+        const horizontal = values[0].length > 1;
+        if (Math.abs(order) !== 1 || (columns != null && columns !== horizontal) ||
+            (horizontal ? values.length !== 1 || values[0].length !== source[0].length : values.length !== source.length))
+          return webSheetFormulaError(ErrorType.VALUE);
+        columns = horizontal;
+        descriptors.push({ data: horizontal ? transpose(values) : values, order });
       }
-      return SimpleRangeValue.onlyValues(sortByFormulaMatrix(webSheetFormulaMatrix(array), descriptors));
+      const sorted = sortByFormulaMatrix(columns ? transpose(source) : source, descriptors);
+      return SimpleRangeValue.onlyValues(columns ? transpose(sorted) : sorted);
     });
   }
 
@@ -2066,7 +2075,7 @@ function createWebSheetFormulaPluginClass() {
           seen.add(key);
           result.push(row);
         }
-        return SimpleRangeValue.onlyValues(result.length ? result : [[webSheetFormulaError(ErrorType.NA)]]);
+        return SimpleRangeValue.onlyValues(result.length ? result : [[calculationError()]]);
       }
       const { width } = webSheetFormulaMatrixDimensions(data);
       const columns = Array.from({ length: width }, (_, colIndex) => data.map((row) => row[colIndex]));
@@ -2082,7 +2091,7 @@ function createWebSheetFormulaPluginClass() {
         uniqueColumns.push(column);
       }
       const result = data.map((_, rowIndex) => uniqueColumns.map((column) => column[rowIndex]));
-      return SimpleRangeValue.onlyValues(result.length && result[0]?.length ? result : [[webSheetFormulaError(ErrorType.NA)]]);
+      return SimpleRangeValue.onlyValues(result.length && result[0]?.length ? result : [[calculationError()]]);
     });
   }
 
@@ -2173,16 +2182,28 @@ function createWebSheetFormulaPluginClass() {
     return this.stackArrays(ast, state, hstackFormulaMatrices);
   }
 
+  selectAxis(ast, state, choose) {
+    if (ast.args.length < 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    const indices = [];
+    for (const arg of ast.args.slice(1)) {
+      const values = webSheetFormulaMatrix(this.evaluateAst(arg, state));
+      if (values.length > 1 && values[0].length > 1) return webSheetFormulaError(ErrorType.VALUE);
+      for (const item of values.flat()) {
+        if (item instanceof CellError) return item;
+        if (typeof item === "symbol" || !Number.isFinite(Number(item))) return webSheetFormulaError(ErrorType.VALUE);
+        indices.push(Number(item));
+      }
+    }
+    return SimpleRangeValue.onlyValues(choose(data, indices));
+  }
+
   chooserows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CHOOSEROWS"), (array, ...rows) =>
-      SimpleRangeValue.onlyValues(chooseRowsFormulaMatrix(webSheetFormulaMatrix(array), rows)),
-    );
+    return this.selectAxis(ast, state, chooseRowsFormulaMatrix);
   }
 
   choosecols(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CHOOSECOLS"), (array, ...columns) =>
-      SimpleRangeValue.onlyValues(chooseColsFormulaMatrix(webSheetFormulaMatrix(array), columns)),
-    );
+    return this.selectAxis(ast, state, chooseColsFormulaMatrix);
   }
 
   flattenArray(ast, state, name, flatten) {

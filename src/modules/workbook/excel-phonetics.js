@@ -1,10 +1,11 @@
+import { saveFallbacks } from "./excel-font-sizes.js";
 import { excelCellAddress } from "./export-model-and-measurement.js";
 import { sharedStringBaseText } from "./ooxml-drawings.js";
 import { firstXmlChild, normalizePhoneticRuns, parseXmlDocument, xmlChildren } from "./tables-and-validation.js";
 
 export async function patchExcelPhonetics(zip, model) {
   const sheets = model.sheets.map(sheet => new Map(Object.values(sheet.cells || {})
-    .filter(cell => cell.phonetics?.length)
+    .filter(cell => cell.phonetics?.length || cell.richText?.some(run => run.css?.fontFamily?.includes(",")))
     .map(cell => [excelCellAddress(cell.row, cell.col), cell])));
   if (!sheets.some(cells => cells.size)) return;
 
@@ -35,15 +36,18 @@ export async function patchExcelPhonetics(zip, model) {
       const cell = cells.get(ref.getAttribute("r"));
       const template = templates[original];
       const runs = cell ? normalizePhoneticRuns(cell.phonetics, sharedStringBaseText(template)) : [];
-      const signature = runs.length ? JSON.stringify([runs, cell.phoneticProperties]) : "";
+      const stacks = cell?.richText?.filter(run => run.text).map(run => run.css?.fontFamily) || [];
+      const rich = stacks.some(v => v?.includes(","));
+      const signature = runs.length || rich ? JSON.stringify([runs, cell.phoneticProperties, stacks]) : "";
       if (!variants.has(original)) variants.set(original, new Map());
       const indices = variants.get(original);
       if (!indices.has(signature)) {
         const first = !indices.size;
         const id = first ? original : nextIndex++;
         indices.set(signature, id);
-        if (!first || runs.length) {
+        if (!first || runs.length || rich) {
           const entry = template.cloneNode(true);
+          if (rich) saveFallbacks(root, entry, stacks);
           if (runs.length) appendPhoneticRuns(entry, runs, cell.phoneticProperties, fonts, fontIds);
           if (first) root.replaceChild(entry, template);
           else root.appendChild(entry);

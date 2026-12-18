@@ -99,6 +99,11 @@ Web版で開く|Open web version|打开网页版
 ウォーターフォール|Waterfall|瀑布图
 ツリーマップ|Treemap|树状图
 散布図/バブル|Scatter / bubble|散点图／气泡图
+手動改ページ（拡大縮小印刷中は無効）|Manual page break (ignored while fitting to pages)|手动分页符（按页缩放时不生效）
+ドーナツ|Doughnut|圆环图
+レーダー|Radar|雷达图
+バブル|Bubble|气泡图
+株価|Stock|股价图
 おすすめ|Recommended|推荐
 マップ|Maps|地图
 ピボットグラフ|Pivot chart|数据透视图

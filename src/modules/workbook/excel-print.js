@@ -71,6 +71,7 @@ export function printMargins(page, margins) {
 
 function marginMarkup(value, sheet, pageNumber, totalPages) {
   const css = {};
+  let underline = "", strike = false;
   function toggle(name, style) {
     if (css[name] === style) delete css[name];
     else css[name] = style;
@@ -93,14 +94,18 @@ function marginMarkup(value, sheet, pageNumber, totalPages) {
       css["font-style"] = /italic/i.test(style) ? "italic" : "normal";
     } else if (key === "B") toggle("font-weight", "700");
     else if (key === "I") toggle("font-style", "italic");
-    else if (key === "U" || key === "E")
-      toggle("text-decoration", key === "E" ? "underline double" : "underline");
-    else if (key === "S") toggle("text-decoration", "line-through");
+    else if (key === "X" || key === "Y") toggle("vertical-align", key === "X" ? "super" : "sub");
+    else if (key === "U" || key === "E") underline = underline === key ? "" : key;
+    else if (key === "S") strike = !strike;
     else out += span(excelMarginText(token, sheet, pageNumber, totalPages));
   }
   return out;
   function span(s) {
-    const style = Object.entries(css)
+    const decorations = [underline && "underline", strike && "line-through", underline === "E" && "double"];
+    const style = Object.entries({
+      ...css,
+      ...(underline || strike ? { "text-decoration": decorations.filter(Boolean).join(" ") } : {}),
+    })
       .map(([k, v]) => k + ":" + v)
       .join(";");
     return style ? '<span style="' + escapeHtml(style) + '">' + escapeHtml(s) + "</span>" : escapeHtml(s);

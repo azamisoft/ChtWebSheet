@@ -1,19 +1,52 @@
 import { add, child, children, descendants, serialize, xml } from "./excel-xml.js";
+import { graphemes } from "../../workbook-runtime-state.js";
 import { diagramNodes, outline, outlineText } from "../drawing/smart-art.js";
 
 const diagramData = (p) =>
   /diagramData\+xml$/i.test(p.mime) || /^xl\/diagrams\/data[\w.-]*\.xml$/i.test(p.path);
-export function readDiagram(assets, rel) {
+// Resolve each graphicFrame against its own layout part. Never pick the
+// first layout from another diagram sharing this drawing.
+function layoutKind(file) {
+  if (!file?.source) return "process";
+  const root = xml(file.source);
+  const hints = [
+    root.getAttribute("uniqueId"),
+    ...descendants(root, "cat").map((n) => n.getAttribute("type")),
+    ...descendants(root, "alg").map((n) => n.getAttribute("type")),
+    ...descendants(root, "title").map((n) => n.getAttribute("val")),
+  ].join(" ");
+  if (/hierarchy|hierRoot|orgChart|hierChild/i.test(hints)) return "hierarchy";
+  if (/radial|spoke/i.test(hints)) return "radial";
+  if (/cycle|circular/i.test(hints)) return "cycle";
+  if (/pyramid|pyram/i.test(hints)) return "pyramid";
+  if (/matrix|grid|snake/i.test(hints)) return "matrix";
+  if (
+    /vertical/i.test(hints) ||
+    descendants(root, "param").some(
+      (n) => n.getAttribute("type") === "linDir" && ["fromT", "fromB"].includes(n.getAttribute("val")),
+    )
+  )
+    return "vertical";
+  return "process";
+}
+export function readDiagram(assets, rel, layoutRel) {
   const file = assets.links.find((link) => link.id === rel)?.path;
   const data = assets.files.find((p) => diagramData(p) && (!file || p.path === file));
   if (!data) return;
   const { nodes } = diagramNodes(xml(data.source));
   if (!nodes.length) return;
-  const layout = assets.files.find((p) => /diagramLayout\+xml$/i.test(p.mime));
+  const target = assets.links.find((link) => link.id === layoutRel)?.path;
+  const layouts = assets.files.filter(
+    (p) => /diagramLayout\+xml$/i.test(p.mime) || /^xl\/diagrams\/layout[^/]*\.xml$/i.test(p.path),
+  );
+  const layout = layoutKind(
+    target ? layouts.find((p) => p.path === target) : !layoutRel && layouts.length === 1 ? layouts[0] : null,
+  );
   return {
     text: outlineText(nodes),
     path: data.path,
-    hierarchy: /hierarchy|hierRoot|orgChart/i.test(layout?.source || ""),
+    layout,
+    hierarchy: layout === "hierarchy",
   };
 }
 const idOf = (p) => p.getAttribute("modelId");
@@ -32,18 +65,28 @@ function rename(container, label) {
     const p = child(container, "p") || run(container, "p");
     items.push(run(run(p, "r"), "t"));
   }
+  const split = (value) => Array.from(graphemes?.segment(value) ?? value, (part) => part.segment ?? part);
+  const chars = split(label);
   let start = 0;
   // Retain the run properties and boundaries of any existing rich label.
   for (const [i, item] of items.entries()) {
-    const end = i === items.length - 1 ? label.length : start + item.textContent.length;
-    item.textContent = label.slice(start, end);
+    const end = i === items.length - 1 ? chars.length : start + split(item.textContent).length;
+    item.textContent = chars.slice(start, end).join("");
     start = end;
   }
 }
 function updateGraph(root, text) {
   const { nodes, entry, edges } = diagramNodes(root);
   const rows = outline(text);
-  const structural = nodes.length !== rows.length || nodes.some((n, i) => rows[i].depth !== n.depth);
+  // Reordering equally deep siblings moves the original nodes, including
+  // their formatting and presentation links. A plain rename stays in place.
+  const labels = (items) => JSON.stringify(items.map((n) => n.label).sort());
+  const reordered =
+    nodes.length === rows.length &&
+    nodes.some((n, i) => n.label !== rows[i].label) &&
+    labels(nodes) === labels(rows);
+  const structural =
+    reordered || nodes.length !== rows.length || nodes.some((n, i) => rows[i].depth !== n.depth);
   const changed = new Map(),
     used = new Set();
   const byLabel = new Map();

@@ -1,3 +1,4 @@
+import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking } from "./calculation-state.js";
 import { matrixFunction } from "./reference-compiler.js";
@@ -18,6 +19,9 @@ import { regexValue, wildcardSearch } from "./excel-regex.js";
 // Prefix only actual calls, leaving literal text, external names and sheet
 // qualifiers alone. Older Excel versions use JIS for the DBCS operation.
 const modern = new Set([
+  "STOCKHISTORY",
+  "TRANSLATE",
+  "DETECTLANGUAGE",
   "VALUETOTEXT",
   "ARRAYTOTEXT",
   "REGEXTEST",
@@ -223,6 +227,7 @@ export function registerExcelFunctions(Plugin, api) {
     };
     definitions[name] = { method, parameters, ...options };
   }
+  registerDataFunctions(add, api);
   add("CWSCALCERROR", [], calculationError);
   add("CWSNULLERROR", [], () => new CellError(ErrorType.VALUE, "#NULL!"));
   for (const name of ["ROUND", "ROUNDUP", "ROUNDDOWN"]) {

@@ -1,5 +1,5 @@
 import { storedFormula } from "./cell-content.js";
-import { containsMatrixCall, referenceCall } from "../formula/reference-compiler.js";
+import { containsMatrixCall, graphArrayCall } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
@@ -408,11 +408,11 @@ function normalizeWorkbookRelationshipPath(target) {
 
 
 
-async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts) {
+async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts, readSizes) {
   const xml = await zip.file(path)?.async("text");
   const cells = {};
   const hasInlineGuides = /<(?:[\w.-]+:)?is[\s>]/.test(xml) && /<(?:[\w.-]+:)?(?:rPh|phoneticPr)\b/.test(xml);
-  if (!xml || (!sharedStrings.length && !hasInlineGuides)) return { cells };
+  if (!xml || (!sharedStrings.length && !hasInlineGuides)) return { cells, sizes: xml && readSizes?.(xml) };
   const doc = parseXmlDocument(xml);
   const mergeRanges = xmlElements(doc.documentElement, "mergeCell")
     .map((node) => decodeRange(node.getAttribute("ref") || ""))
@@ -450,7 +450,7 @@ async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts) {
       visible: /^(?:1|true)$/i.test(cellNode.getAttribute("ph") || ""),
     };
   });
-  return { cells, readerXml: changed ? new XMLSerializer().serializeToString(doc) : null };
+  return { cells, sizes: readSizes?.(xml,doc.documentElement), readerXml: changed ? new XMLSerializer().serializeToString(doc) : null };
 }
 
 
@@ -711,7 +711,7 @@ function worksheetToModel(
       if (!cell) continue;
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
       if (cell.value?.shareType === "array" &&
-          (referenceCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
+          (graphArrayCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
            containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
         if (bounds?.top === rowNumber && bounds.left === colNumber) arrayRanges.push(bounds);
@@ -2720,7 +2720,7 @@ function normalizeCellRichText(richText, themeColors = DEFAULT_THEME_COLORS) {
       if (font.italic) css.fontStyle = "italic";
       if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
       if (font.size) css.fontSize = `${font.size}pt`;
-      if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
+      if (font.name) css.fontFamily = font.fallbacks || fontFamilyForExcel(font.name);
       const color = colorToCss(font.color, themeColors);
       if (color) css.color = color;
       return Object.keys(css).length ? { text, css } : { text };

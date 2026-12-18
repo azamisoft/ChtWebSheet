@@ -1458,11 +1458,16 @@ async function runObjectsAndFormulas(scenarioState) {
 
 
   await page.evaluate(() => {
-    const cell = document.querySelector('.sheet-cell[data-address="B14"]');
-    if (!cell) return;
-    cell.style.textAlign = "right";
-    cell.style.justifyContent = "flex-end";
-    cell.style.alignItems = "flex-end";
+    // Scrolling can replace the viewport between the single click and the
+    // double click. Set up the synthetic alignment on the live cell just
+    // before CWS handles the event. Do not reapply it during editing.
+    window.addEventListener("dblclick", () => {
+      const cell = document.querySelector('.sheet-cell[data-address="B14"]');
+      if (!cell || cell.isContentEditable) throw new Error("Missing unedited alignment fixture");
+      cell.style.textAlign = "right";
+      cell.style.justifyContent = "flex-end";
+      cell.style.alignItems = "flex-end";
+    }, { capture: true, once: true });
   });
 
 

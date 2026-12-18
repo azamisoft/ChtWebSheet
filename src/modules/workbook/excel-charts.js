@@ -35,6 +35,8 @@ export function chartBindings(chart) {
     chart.labelsRef,
     chart.titleRef,
     ...(chart.series || []).flatMap((s) => [s.nameRef, s.valuesRef, s.xValuesRef, s.yValuesRef]),
+    // Preserve the positions of legacy bindings in standalone workbooks.
+    ...(chart.series || []).map(s => s.bubbleSizesRef),
   ];
 }
 
@@ -183,12 +185,12 @@ function combinationChart(chart) {
 export function nativeChart(chart) {
   if (chart.type === "combo") return combinationChart(chart);
   const type = chart.type || "column";
-  const pie = type === "pie",
-    scatter = type === "scatter",
+  const pie = type === "pie" || type === "doughnut",
+    scatter = type === "scatter" || type === "bubble",
     area = type === "area",
     line = type === "line";
   const horizontal = type === "bar";
-  const plot = pie
+  const plot = ["radar","doughnut","bubble","stock"].includes(type) ? type + "Chart" : pie
     ? "pieChart"
     : scatter
       ? "scatterChart"
@@ -202,7 +204,8 @@ export function nativeChart(chart) {
     : line || area
       ? "standard"
       : "clustered";
-  const config = pie
+  const config = type === "stock" || type === "bubble" ? "" :
+    type === "radar" ? '<c:radarStyle val="'+(["marker","filled"].includes(chart.radarStyle)?chart.radarStyle:"standard")+'"/>' : pie
     ? '<c:varyColors val="1"/>'
     : scatter
       ? '<c:scatterStyle val="lineMarker"/>'
@@ -217,12 +220,13 @@ export function nativeChart(chart) {
       const labels = chart.labels || y.map((_, k) => String(k + 1));
       const cat = scatter
         ? source(
-            s.xValues || labels.map((x, k) => (Number.isFinite(+x) ? +x : k + 1)),
-            s.xValuesRef || (labels.every((x) => Number.isFinite(+x)) ? chart.labelsRef : null),
+            s.xValues || (type === "bubble" ? s.values : null) || labels.map((x, k) => (Number.isFinite(+x) ? +x : k + 1)),
+            s.xValuesRef || (type === "bubble" ? s.valuesRef : null) || (labels.every((x) => Number.isFinite(+x)) ? chart.labelsRef : null),
             true,
           )
         : source(labels, chart.labelsRef);
       const val = source(y, s.yValuesRef || s.valuesRef, true);
+      const sizes = type === "bubble" ? "<c:bubbleSize>"+source(s.bubbleSizes || [],s.bubbleSizesRef,true)+"</c:bubbleSize>" : "";
       const data = scatter
         ? `<c:xVal>${cat}</c:xVal><c:yVal>${val}</c:yVal>`
         : `<c:cat>${cat}</c:cat><c:val>${val}</c:val>`;
@@ -232,7 +236,7 @@ export function nativeChart(chart) {
       const style = color
         ? "<c:spPr>" + (line || scatter ? "<a:ln>" + color + "</a:ln>" : color) + "</c:spPr>"
         : "";
-      return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx>${name}</c:tx>${style}${data}</c:ser>`;
+      return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx>${name}</c:tx>${style}${data}${sizes}</c:ser>`;
     })
     .join("");
   function scaling(axis = {}) {
@@ -253,5 +257,7 @@ export function nativeChart(chart) {
     ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${esc(chart.title)}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
     : "";
   const legend = chart.legend?.visible === false ? "" : '<c:legend><c:legendPos val="r"/></c:legend>';
-  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>${title}<c:plotArea><c:layout/><c:${plot}>${config}${series}${pie ? "" : '<c:axId val="1"/><c:axId val="2"/>'}</c:${plot}>${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/>${["gap", "span", "zero"].includes(chart.blankMode) ? '<c:dispBlanksAs val="' + chart.blankMode + '"/>' : ""}</c:chart></c:chartSpace>`;
+  const options = type === "doughnut" ? '<c:firstSliceAng val="'+Math.min(360,Math.max(0,Math.round(chart.firstSliceAng)||0))+'"/><c:holeSize val="'+Math.min(90,Math.max(10,Math.round(chart.holeSize)||50))+'"/>' :
+    type === "stock" ? '<c:hiLowLines/>' + (chart.series.length === 4 ? '<c:upDownBars><c:gapWidth val="150"/><c:upBars/><c:downBars/></c:upDownBars>' : "") : "";
+  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>${title}<c:plotArea><c:layout/><c:${plot}>${config}${series}${options}${pie ? "" : '<c:axId val="1"/><c:axId val="2"/>'}</c:${plot}>${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/>${["gap", "span", "zero"].includes(chart.blankMode) ? '<c:dispBlanksAs val="' + chart.blankMode + '"/>' : ""}</c:chart></c:chartSpace>`;
 }

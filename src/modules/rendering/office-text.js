@@ -1,3 +1,4 @@
+import { graphemes } from "../../workbook-runtime-state.js";
 import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
 
 export function languageFallback(name) {
@@ -19,13 +20,31 @@ export function fitCell(context, text, css, cell, width, height, size, font) {
   context.font = font;
   const lines = String(text).split(/\r?\n/);
   let extent = 0;
-  for (const line of lines) extent = Math.max(extent, context.measureText(line).width);
+  let block = size * lines.length;
+  const runs = cell.richText;
+  if (runs?.length && runs.map(r => r.text).join("") === text) {
+    let offset = 0;
+    block = 0;
+    for (const line of lines) {
+      let lineSize = size, advance = 0;
+      for (const part of sliceStyledLine(runs, offset, offset + line.length)) {
+        const style = { ...css, ...part.css };
+        const px = parseFloat(style.fontSize) * (/pt$/i.test(style.fontSize) ? 96/72 : 1) || size;
+        lineSize = Math.max(lineSize, px);
+        context.font = [style.fontStyle || "normal",style.fontWeight || "normal",px+"px",style.fontFamily || "sans-serif"].join(" ");
+        advance += context.measureText(part.text).width;
+      }
+      extent = Math.max(extent,advance);
+      block += lineSize;
+      offset += line.length + 1;
+    }
+  } else for (const line of lines) extent = Math.max(extent, context.measureText(line).width);
   context.restore();
   return Math.min(
     1,
     Math.max(
       1 / size,
-      Math.min((width - 6) / Math.max(1, extent), (height - 2) / Math.max(1, size * 1.2 * lines.length)),
+      Math.min((width - 6) / Math.max(1, extent), (height - 2) / Math.max(1, block * 1.2)),
     ),
   );
 }
@@ -54,7 +73,7 @@ export function textFit(shape, w, h) {
   });
   const space = Math.max(1, vertical ? h - my : w - mx);
   const limit = Math.max(1, vertical ? w - mx : h - my);
-  const sizeOf = (run) => Math.max(8, Math.round(((run.fontSize || shape.textFontSize || 11) * 96) / 72));
+  const sizeOf = (run) => Math.max(1, ((run.fontSize || shape.textFontSize || 11) * 96) / 72);
   const size = sizeOf({});
   function measure(scale) {
     let inline = 0,
@@ -74,7 +93,7 @@ export function textFit(shape, w, h) {
             px +
             "px " +
             (run.fontFamily || shape.textFontFamily || "sans-serif");
-          return sum + (vertical ? [...run.text].length * px : ctx.measureText(run.text).width);
+          return sum + (vertical ? Array.from(graphemes?.segment(run.text) ?? run.text).length * px : ctx.measureText(run.text).width);
         }, 0);
       const ranges =
         layout.wrap === false

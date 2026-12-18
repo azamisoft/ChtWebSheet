@@ -5,6 +5,35 @@ export const turn = (x, y, deg) => {
   const rad = (deg * Math.PI) / 180;
   return { x: x * Math.cos(rad) - y * Math.sin(rad), y: x * Math.sin(rad) + y * Math.cos(rad) };
 };
+// Carry both local axes through the full chain. An ancestor can stretch
+// a rotated child's vertical axis horizontally and vice versa. Keep the
+// original frames for export, including shear that a CSS box cannot encode.
+export function groupAxes(frames, angle) {
+  let u = turn(1, 0, angle),
+    v = turn(0, 1, angle),
+    sign = 1;
+  for (const f of frames) {
+    const map = (p) => turn(p.x * f.sx * (f.hFlip ? -1 : 1), p.y * f.sy * (f.vFlip ? -1 : 1), f.deg);
+    u = map(u);
+    v = map(v);
+    if (f.hFlip) sign *= -1;
+  }
+  return {
+    sx: Math.hypot(u.x, u.y),
+    sy: Math.hypot(v.x, v.y),
+    angle: (Math.atan2(u.y * sign, u.x * sign) * 180) / Math.PI,
+  };
+}
+
+export function localGroupAngle(frames, angle) {
+  let u = turn(1, 0, angle);
+  for (const f of [...frames].reverse()) {
+    const p = turn(u.x, u.y, -f.deg);
+    u = { x: p.x / f.sx, y: (p.y / f.sy) * (f.hFlip !== f.vFlip ? -1 : 1) };
+  }
+  return (Math.atan2(u.y, u.x) * 180) / Math.PI;
+}
+
 // Map centres in each group's child coordinate system before applying its
 // parent. Rotating an axis-aligned bounding box at each level grows it.
 export function groupLeaves(group, anchor, from) {
@@ -47,8 +76,7 @@ export function groupLeaves(group, anchor, from) {
         height = num(sz, "cy"),
         x = num(pos, "x") + width / 2,
         y = num(pos, "y") + height / 2;
-      let rotation = 0,
-        flipH = false,
+      let flipH = false,
         flipV = false;
       for (const a of chain) {
         const center = turn(
@@ -58,12 +86,14 @@ export function groupLeaves(group, anchor, from) {
         );
         x = a.x + a.w / 2 + center.x;
         y = a.y + a.h / 2 + center.y;
-        width *= a.sx;
-        height *= a.sy;
-        rotation = a.deg + (a.hFlip !== a.vFlip ? -rotation : rotation);
         flipH = flipH !== a.hFlip;
         flipV = flipV !== a.vFlip;
       }
+      const angle = num(xfrm, "rot") / 60000;
+      const axes = groupAxes(chain, angle);
+      width *= axes.sx;
+      height *= axes.sy;
+      const rotation = axes.angle - (flipH !== flipV ? -angle : angle);
       const geometry = {
         editAs:
           anchor.localName === "absoluteAnchor" || anchor.getAttribute("editAs") === "absolute"

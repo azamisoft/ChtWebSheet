@@ -258,6 +258,8 @@ test("External workbook cache, range and explicit local refresh preserve relatio
     A2: "SUM('[1]Price List'!A1:A2)",
     A3: "'[1]Price List'!A8",
     A4: '"[1]Missing!A1"',
+    A5: "'[1]Price List'!A3",
+    A6: "IFERROR('[1]Price List'!A3,55)",
   });
   const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const path = "xl/externalLinks/externalLink1.xml";
@@ -289,7 +291,7 @@ test("External workbook cache, range and explicit local refresh preserve relatio
     path,
     '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="' +
       rel +
-      '"><externalBook r:id="rId1"><sheetNames><sheetName val="Price List"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="n"><v>4</v></cell></row><row r="2"><cell r="A2" t="n"><v>7</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>',
+      '"><externalBook r:id="rId1"><sheetNames><sheetName val="Price List"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="n"><v>4</v></cell></row><row r="2"><cell r="A2" t="n"><v>7</v></cell></row><row r="3"><cell r="A3" t="e"><v>#DIV/0!</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>',
   );
   b.file(
     rpath,
@@ -299,16 +301,16 @@ test("External workbook cache, range and explicit local refresh preserve relatio
   );
   const ui = await session(t);
   await ui.open("links.xlsx", await b.generateAsync({ type: "nodebuffer" }));
-  const saved = await roundtrip(ui, { A1: 4, A2: 11, A3: "#REF!", A4: "[1]Missing!A1" });
+  const saved = await roundtrip(ui, { A1: 4, A2: 11, A3: "#REF!", A4: "[1]Missing!A1", A5: "#DIV/0!", A6: 55 });
   for (const p of [path, rpath])
     assert.equal(await saved.file(p).async("text"), await b.file(p).async("text"));
   const prices = new ExcelJS.Workbook();
-  prices.addWorksheet("Price List").addRows([[9], [2]]);
+  prices.addWorksheet("Price List").addRows([[9], [2], [{error:"#N/A"}]]);
   const p = ui.p;
   await p.click('[data-ribbon-tab="data"]');
   await p.click('[data-ribbon-command="data-refresh-menu"]');
   await p.click('[data-data-menu-action="workbook-links"]');
-  assert.equal(await p.locator("[data-workbook-link-list] option").count(), 3);
+  assert.equal(await p.locator("[data-workbook-link-list] option").count(), 5);
   const choose = p.waitForEvent("filechooser");
   await p.click('[data-data-dialog-action="workbook-link-update"]');
   await (
@@ -329,7 +331,7 @@ test("External workbook cache, range and explicit local refresh preserve relatio
   await wait(4);
   await p.keyboard.press("Control+y");
   await wait(9);
-  await roundtrip(ui, { A1: 9, A2: 11, A3: "#REF!" }, "external");
+  await roundtrip(ui, { A1: 9, A2: 11, A3: "#REF!", A5: "#N/A", A6: 55 }, "external");
 });
 test("Token-aware name rewrites preserve quoted text, structured headings and external sheet names", () => {
   assert.equal(

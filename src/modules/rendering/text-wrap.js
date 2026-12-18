@@ -10,9 +10,16 @@ export function measuredLineRanges(text, maxWidth, measure) {
   const lines = [];
   let start = 0;
   let end = 0;
+  // A regex token can end inside a flag, an Indic syllable, a skin-tone
+  // sequence or a joined emoji. Keep UTF-16 offsets for rich-text slicing.
+  const boundaries = graphemes && /[^\x00-\x7f]/.test(text)
+    ? new Set(Array.from(graphemes.segment(text), ({ index }) => index)) : null;
+  let previous = 0;
   for (const match of text.matchAll(tokens)) {
-    const token = match[0];
-    const next = match.index + token.length;
+    const next = match.index + match[0].length;
+    if (boundaries && next < text.length && !boundaries.has(next)) continue;
+    const token = text.slice(previous, next);
+    previous = next;
     if (/^[ \t]+$/.test(token) || measure(start, next) <= maxWidth) {
       end = next;
       continue;

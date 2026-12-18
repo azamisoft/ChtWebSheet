@@ -74,6 +74,11 @@ var spillCases = new Dictionary<string,int> {
     ["16-scalars"] = 12,
 };
 foreach (var group in spillCases.Keys) names = [.. names, $"spill-{group}-initial", $"spill-{group}-changed"];
+var arrayCases = new Dictionary<string, int> {
+    ["01-compute"]=23, ["02-nested"]=14, ["03-prices"]=11, ["04-feeds"]=8,
+};
+foreach (var group in arrayCases.Keys) names = [.. names, $"arrays-{group}-initial", $"arrays-{group}-changed"];
+names = [.. names, "design-native-plots", "design-fractional", "design-cycle"];
 var integrity = new[] {
     "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
     "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
@@ -162,6 +167,11 @@ foreach (var path in paths)
             f.Parent!.Elements().Any(x => x.Name.LocalName == "v"));
     }
     var linked = fixture switch {
+      var name when name.StartsWith("arrays-") => DynamicCaches(arrayCases),
+      "design-native-plots" => sheets.Any(s => s.DrawingsPart is {} d &&
+          new[]{"radarChart","stockChart","bubbleChart","doughnutChart"}.All(tag => d.ChartParts.Any(c => Nodes(c,tag)==1))),
+      "design-fractional" => sheets.Any(s=>Nodes(s,"rowBreaks")==1) &&
+          book.SharedStringTablePart is {} text && Nodes(text,"sz")>=2,
       var name when name.StartsWith("dynamic-") => DynamicCaches(dynamicCases),
       var name when name.StartsWith("spill-") => DynamicCaches(spillCases),
       var name when name.StartsWith("boundary-") => CalculationCaches(),
@@ -197,7 +207,7 @@ foreach (var path in paths)
       "data-steps" => book.CustomXmlParts.Any(p=>Nodes(p,"queries")==1) && sheets.Any(s=>s.TableDefinitionParts.Count()>=1),
       "data-query" => book.CustomXmlParts.Any(p=>p.CustomXmlPropertiesPart != null) && book.ConnectionsPart != null && sheets.Any(s=>s.TableDefinitionParts.Any(t=>t.QueryTableParts.Any())),
       "design-connector" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"stCxn")==1 && Nodes(d,"endCxn")==1 && Nodes(d,"lnTo")>=3),
-      "design-hierarchy" or "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
+      "design-cycle" or "design-hierarchy" or "design-diagram" or "design-diagram-edited" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"relIds")==1 && Nodes(d,"grpSp")==2 && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.Contains("/diagram"))==4),
       "design-plots" or "design-edited" => sheets.Any(s => s.DrawingsPart is {} d && Nodes(d,"grpSp")==1 && d.ChartParts.Any(c=>Nodes(c,"valAx")==2) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==2),
       "design-paragraphs" => sheets.Any(s=>s.DrawingsPart is {} d && Nodes(d,"buChar")==1 && Nodes(d,"buAutoNum")==1 && Nodes(d,"twoCellAnchor")==1),
       "design-advanced" => sheets.Any(s=>s.DrawingsPart is {} d && d.ChartParts.Any(c=>Nodes(c,"areaChart")==1) && d.Parts.Count(p=>p.OpenXmlPart.RelationshipType.EndsWith("/chartEx"))==3),

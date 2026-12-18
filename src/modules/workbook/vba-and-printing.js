@@ -3345,7 +3345,7 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const layer = printEffects(cell,escapeAttr);
   const textStyle = (layer ? "position:relative;" : "") + (fontRatio<1 ? `font-size:${fontRatio}em;white-space:nowrap` : "");
   const extras = layer ? ";position:relative;" + (cell.quickAnalysisIcon ? "padding-left:16px;box-sizing:border-box" : "") : "";
-  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth)+extras)}">${layer}<span class="workbook-print-cell-text"${textStyle?` style="${textStyle}"`:""}>${printCellContentHtml(cell.hideConditionalValue?"":display)}</span></div></td>`;
+  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth)+extras)}">${layer}<span class="workbook-print-cell-text"${textStyle?` style="${textStyle}"`:""}>${printCellContentHtml(cell.hideConditionalValue?"":display,cell,scaleValue*fontRatio)}</span></div></td>`;
 }
 
 
@@ -3492,7 +3492,19 @@ function printCellContentStyle(sheet, cell, height, overflowWidth = null) {
 
 
 
-function printCellContentHtml(display) {
+function printCellContentHtml(display, cell, scale = 1) {
+  const runs = cell?.richText;
+  if (display && runs?.length && runs.map(r => r.text).join("") === display) {
+    return runs.map(run => {
+      const style = {};
+      for (const key of ["fontFamily", "fontWeight", "fontStyle", "color", "textDecoration"]) {
+        const value = run.css?.[key];
+        if (value && !/[;{}\\]|url\s*\(/i.test(value)) style[key] = value;
+      }
+      if (run.css?.fontSize) style.fontSize = canvasFontSize(run.css.fontSize,scale) + "px";
+      return '<span style="' + escapeAttr(styleObjectToString(style)) + '">' + printCellContentHtml(run.text) + '</span>';
+    }).join("");
+  }
   return escapeHtml(display ?? "").replace(/\r\n|\r|\n/g, "<br>");
 }
 

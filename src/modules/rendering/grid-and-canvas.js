@@ -2237,32 +2237,37 @@ function renderPageBreakGuides(sheet, visibleRange, guides, addVertical, addHori
   const manualCols = new Set(layout.pageBreaks.cols || []);
   const plan = pageBreakPreviewPlan(sheet, layout);
   const printRect = plan.range ? rangePixelRect(sheet, plan.range) : null;
+  // A saved manual guide remains editable even when Fit to Pages ignores
+  // it for pagination. Do not add it to the printable segments.
+  const fitting = pageLayoutFitTargets(layout).active;
+  const manualClass = "is-page-break is-manual" + (fitting ? " is-suspended" : "");
+  const guideLabel = fitting ? "手動改ページ（拡大縮小印刷中は無効）" : "改ページ";
   appendPageBreakPreviewPages(sheet, visibleRange, guides, geometry, plan, layout);
   manualCols.forEach((col) => {
-    if (!plan.cols.breakIndexes.has(Number(col))) return;
+    if (col <= plan.range.left || col > plan.range.right + 1) return;
     const position = coordinateToPixels(sheet, "col", col - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("col", position, printRect)) return;
     addVertical(
       position,
-      "is-page-break is-manual",
-      "改ページ",
+      manualClass,
+      guideLabel,
       pageBreakGuideAttributes("col", col, true),
     );
   });
   manualRows.forEach((row) => {
-    if (!plan.rows.breakIndexes.has(Number(row))) return;
+    if (row <= plan.range.top || row > plan.range.bottom + 1) return;
     const position = coordinateToPixels(sheet, "row", row - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("row", position, printRect)) return;
     addHorizontal(
       position,
-      "is-page-break is-manual",
-      "改ページ",
+      manualClass,
+      guideLabel,
       pageBreakGuideAttributes("row", row, true),
     );
   });
 
   plan.cols.breaks.forEach((breakInfo) => {
-    if (breakInfo.manual) return;
+    if (breakInfo.manual || manualCols.has(breakInfo.index)) return;
     const position = coordinateToPixels(sheet, "col", breakInfo.index - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("col", position, printRect)) return;
     addVertical(
@@ -2273,7 +2278,7 @@ function renderPageBreakGuides(sheet, visibleRange, guides, addVertical, addHori
     );
   });
   plan.rows.breaks.forEach((breakInfo) => {
-    if (breakInfo.manual) return;
+    if (breakInfo.manual || manualRows.has(breakInfo.index)) return;
     const position = coordinateToPixels(sheet, "row", breakInfo.index - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("row", position, printRect)) return;
     addHorizontal(
@@ -2363,8 +2368,11 @@ function pageBreakPreviewPageNumber(pageRow, pageCol, totalRows, totalCols, layo
 function pageBreakPreviewPlan(sheet, layout = normalizedPageLayoutSettings(sheet?.pageLayout, sheet), rangeOverride = null) {
   const range = normalizePrintRange(sheet, rangeOverride) || printRangeForSheet(sheet, layout) || normalizePrintRange(sheet, { top: 1, left: 1, bottom: 1, right: 1 });
   const page = pageBreakPreviewPrintablePageSize(sheet, layout, range);
-  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, layout.pageBreaks?.rows || [], layout.printTitles?.rows);
-  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, layout.pageBreaks?.cols || [], layout.printTitles?.cols);
+  // Fit-to-pages temporarily overrides manual breaks. Keep them in the
+  // workbook so switching back to percent scaling restores the same pages.
+  const manual = pageLayoutFitTargets(layout).active ? {} : layout.pageBreaks;
+  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, manual?.rows || [], layout.printTitles?.rows);
+  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, manual?.cols || [], layout.printTitles?.cols);
   return { range, page, rows, cols };
 }
 

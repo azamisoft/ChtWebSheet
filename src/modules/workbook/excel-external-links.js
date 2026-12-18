@@ -1,3 +1,4 @@
+import { CellError, ErrorType } from "hyperformula";
 import {
   xml,
   child,
@@ -40,7 +41,7 @@ function decode(source) {
         const type = c.getAttribute("t") || "n";
         if (type === "n" && !Number.isFinite(+raw)) continue;
         cells[c.getAttribute("r")] =
-          type === "n" ? +raw : type === "b" ? raw === "1" || raw === "true" : type === "str" ? raw : null;
+          type === "n" ? +raw : type === "b" ? raw === "1" || raw === "true" : type === "str" ? raw : type === "e" ? { error:raw } : null;
       }
   }
   return { names, cache };
@@ -120,7 +121,15 @@ export function externalValue(model, qualifier, ref, api) {
   const matrix = Array.from({ length: h }, (_, i) =>
     Array.from(
       { length: w },
-      (_, j) => data[address(Math.min(a[0], b[0]) + i, Math.min(a[1], b[1]) + j)] ?? api.referenceError(),
+      (_, j) => {
+        const item = data[address(Math.min(a[0], b[0]) + i, Math.min(a[1], b[1]) + j)];
+        if (item?.error) {
+          const types = {"#NUM!":ErrorType.NUM, "#DIV/0!":ErrorType.DIV_BY_ZERO, "#REF!":ErrorType.REF,
+            "#N/A":ErrorType.NA, "#NAME?":ErrorType.NAME, "#SPILL!":ErrorType.SPILL};
+          return new CellError(types[item.error] || ErrorType.VALUE,item.error);
+        }
+        return item ?? api.referenceError();
+      },
     ),
   );
   return h * w === 1 ? matrix[0][0] : api.range(matrix);
@@ -146,10 +155,11 @@ export function refreshExternalBook(book, workbook, fileName, replace) {
           val = val.getTime() / 86400000 + (workbook.properties.date1904 ? 24107 : 25569);
         if (val?.richText) val = cell.text;
         if (val == null && !cell.formula) val = 0;
-        if (!["string", "boolean", "number"].includes(typeof val))
+        const error = typeof val?.error === "string" ? val.error : null;
+        if (!error && !["string", "boolean", "number"].includes(typeof val))
           throw Error("Unavailable source value " + cell.address);
-        c.setAttribute("t", typeof val === "string" ? "str" : typeof val === "boolean" ? "b" : "n");
-        (child(c, "v") || add(c, "v")).textContent = String(typeof val === "boolean" ? +val : val);
+        c.setAttribute("t", error ? "e" : typeof val === "string" ? "str" : typeof val === "boolean" ? "b" : "n");
+        (child(c, "v") || add(c, "v")).textContent = String(error || (typeof val === "boolean" ? +val : val));
       }
   }
   let relations = book.relations;

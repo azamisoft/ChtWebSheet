@@ -1913,6 +1913,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
 
 
 
+import { classicPlots, classicPlot } from "./classic-plots.js";
 import { advancedPlot, extendedTypes } from "./advanced-charts.js";
 function chartDescriptor(chart, type, range, options = {}) {
   if (type === "combo") chart = { ...chart, combo: true, series: chart.series.map((s, i) => ({
@@ -1971,7 +1972,7 @@ function chartDataFromRange(sheet, range, type) {
     for (let row = labelRows.start; row <= labelRows.end; row += 1) {
       // Classic column templates can start with empty cells. Keep this
       // path separate from sparse line/area data and ChartEx hierarchies.
-      const gaps=extendedTypes.includes(type)||["line","area","combo","scatter"].includes(type);
+      const gaps=extendedTypes.includes(type)||classicPlots.includes(type)||["line","area","combo","scatter"].includes(type);
       values.push(cellNumericValue(sheet, sheetId, row, col, gaps));
     }
     if (!values.some((value) => Number.isFinite(value))) continue;
@@ -1994,6 +1995,16 @@ function chartDataFromRange(sheet, range, type) {
     return {labels:levels[0],labelsRef:absoluteRangeReference(sheet,{top:labelRows.start,left:range.left,bottom:labelRows.end,right:range.right-1}),series};
   }
   const chart = { labels, ...(labelsRef ? { labelsRef } : {}), series };
+  if (type === "bubble") {
+    const groups = [];
+    for (let i=0; i+2<series.length; i+=3) {
+      const [x,y,size] = series.slice(i,i+3);
+      groups.push({...y, values:x.values, valuesRef:x.valuesRef, yValues:y.values, yValuesRef:y.valuesRef,
+        bubbleSizes:size.values,bubbleSizesRef:size.valuesRef});
+    }
+    return {...chart,series:series.length % 3 === 0 ? groups : []};
+  }
+  if (type === "stock" && ![3,4].includes(series.length)) return {...chart,series:[]};
   if (type === "pie" && series.length > 1) return { ...chart, series: [series[0]] };
   return chart;
 }
@@ -2038,7 +2049,7 @@ function chartSvg(chart, type, options = {}) {
   const title = String(titleText || "").trim()
     ? `<text data-chart-title="chart" x="${width / 2}" y="25" text-anchor="middle" ${chartTextSvgAttrs(chart?.titleStyle, { fontSize: 16, fontWeight: "600", fill: "#1f2937" })}>${escapeXml(titleText)}</text>`
     : "";
-  const content = extendedTypes.includes(type) || type==="combo" || type==="area"
+  const content = classicPlots.includes(type) ? classicPlot(chart,type,plot) : extendedTypes.includes(type) || type==="combo" || type==="area"
     ? advancedPlot(chart, type, plot)
     : type === "line"
     ? lineChartSvg(chart, plot)
@@ -2674,6 +2685,11 @@ function chartMinValue(chart) {
 
 
 function chartTypeLabel(type) {
+  if (type === "doughnut") return "ドーナツ";
+  if (type === "radar") return "レーダー";
+  if (type === "bubble") return "バブル";
+  if (type === "stock") return "株価";
+
   if (type === "area") return "面";
   if (type === "funnel") return "じょうご";
   if (type === "sunburst") return "サンバースト";

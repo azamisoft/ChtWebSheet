@@ -1,3 +1,4 @@
+import { fractionalFonts } from "./excel-font-sizes.js";
 import {readPackage, sheetMetadata} from "./excel-package-reader.js";
 import { chartEx } from "../drawing/advanced-charts.js";
 import { groupLeaves, textLayout, lineLayout } from "../drawing/drawing-geometry.js";
@@ -1067,17 +1068,18 @@ async function prepareWorkbookPhonetics(buffer) {
     ]);
     if (!workbookXml || !workbookRelsXml) return { buffer, phonetics: {} };
     const sharedStrings = /<(?:[\w.-]+:)?rPh\b/.test(sharedStringsXml || "") ? parseSharedStringPhonetics(sharedStringsXml) : [];
+    const styles = await zip.file("xl/styles.xml")?.async("text");
+    const readSizes = fractionalFonts(styles, sharedStringsXml);
     let fontPromise;
     const loadFonts = () => fontPromise ??= (async () => {
-      const styles = await zip.file("xl/styles.xml")?.async("text");
       if (!styles) return [];
       const fonts = xmlChildren(parseXmlDocument(styles).documentElement, "fonts")[0];
       return xmlChildren(fonts, "font").map(font => new XMLSerializer().serializeToString(font));
     })();
     const sheetPaths = workbookSheetPaths(workbookXml, workbookRelsXml);
     const entries = await Promise.all(sheetPaths.map(async ({ name, path }) => {
-      const { cells, readerXml } = await parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts);
-      return { name, path, cells, readerXml };
+      const { cells, readerXml, sizes } = await parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts, readSizes);
+      return { name, path, cells, readerXml, sizes };
     }));
     // ExcelJS needs a normalized copy for some inline phonetic runs. All
     // other readers must keep seeing the original XML, including rPh.
@@ -1088,6 +1090,7 @@ async function prepareWorkbookPhonetics(buffer) {
       readerBuffer = await writable.generateAsync({type:"arraybuffer"});
     }
     return {
+      fontSizes: entries.filter(entry => entry.sizes?.length).map(entry => [entry.name, entry.sizes]),
       phonetics: Object.fromEntries(entries.filter(entry => Object.keys(entry.cells).length).map(entry => [entry.name, entry.cells])),
       buffer: readerBuffer,
     };
@@ -1581,7 +1584,7 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
     const chartNode = drawingChartPlotNode(chartRoot);
     if (!chartNode) return null;
     const plots = xmlChildren(firstXmlChild(chartRoot, "plotArea")).filter(node =>
-      ["barChart", "lineChart", "pieChart", "scatterChart", "areaChart"].includes(xmlLocalName(node)));
+      ["barChart", "lineChart", "pieChart", "scatterChart", "areaChart", "doughnutChart", "radarChart", "stockChart", "bubbleChart"].includes(xmlLocalName(node)));
     if (!plots.length) plots.push(chartNode);
     const rightAxes = new Set(xmlElements(chartRoot, "valAx").filter(n =>
       firstXmlChild(n, "axPos")?.getAttribute("val") === "r").map(n => firstXmlChild(n, "axId")?.getAttribute("val")));
@@ -1603,6 +1606,9 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
     const titleRef = drawingChartTitleReference(chartRoot);
     return {
       type, ...(combo ? { combo } : {}),
+      ...(type === "doughnut" ? {holeSize: Number(firstXmlChild(chartNode,"holeSize")?.getAttribute("val")) || 50,
+        firstSliceAng: Number(firstXmlChild(chartNode,"firstSliceAng")?.getAttribute("val")) || 0} : {}),
+      ...(type === "radar" ? {radarStyle:firstXmlChild(chartNode,"radarStyle")?.getAttribute("val") || "standard"} : {}),
       blankMode:firstXmlChild(chartRoot,"dispBlanksAs")?.getAttribute("val") || "gap",
       title: drawingChartTitle(chartRoot),
       ...(titleRef ? { titleRef } : {}),
@@ -1625,7 +1631,7 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
 
 
 function drawingChartPlotNode(chartRoot) {
-  const candidates = ["barChart", "lineChart", "pieChart", "scatterChart", "areaChart"];
+  const candidates = ["barChart", "lineChart", "pieChart", "scatterChart", "areaChart", "doughnutChart", "radarChart", "stockChart", "bubbleChart"];
   return candidates.map((name) => xmlElements(chartRoot, name)[0]).find(Boolean) || null;
 }
 
@@ -1637,6 +1643,11 @@ function drawingChartType(chartNode) {
     return direction === "bar" ? "bar" : "column";
   }
   switch (xmlLocalName(chartNode)) {
+    case "stockChart":
+    case "radarChart":
+    case "doughnutChart":
+    case "bubbleChart":
+      return xmlLocalName(chartNode).slice(0,-5);
     case "areaChart":
       return "area";
     case "lineChart":
@@ -1819,7 +1830,7 @@ function drawingChartDataLabels(chartNode, themeColors = DEFAULT_THEME_COLORS) {
 function drawingChartSeries(seriesNode, index, type, themeColors = DEFAULT_THEME_COLORS) {
   if (!seriesNode) return null;
   const nameRef = drawingChartSeriesNameReference(seriesNode);
-  if (type === "scatter") {
+  if (type === "scatter" || type === "bubble") {
     const xNode = firstXmlChild(seriesNode, "xVal");
     const yNode = firstXmlChild(seriesNode, "yVal");
     const values = drawingChartCacheValues(xNode, true);
@@ -1830,6 +1841,8 @@ function drawingChartSeries(seriesNode, index, type, themeColors = DEFAULT_THEME
       values,
       ...(drawingChartReference(xNode) ? { valuesRef: drawingChartReference(xNode) } : {}),
       yValues: yValues.length ? yValues : values,
+      ...(type === "bubble" ? {bubbleSizes:drawingChartCacheValues(firstXmlChild(seriesNode,"bubbleSize"),true),
+        bubbleSizesRef:drawingChartReference(firstXmlChild(seriesNode,"bubbleSize"))} : {}),
       ...(drawingChartReference(yNode) ? { yValuesRef: drawingChartReference(yNode) } : {}),
       ...drawingChartSeriesStyle(seriesNode, themeColors),
       dataLabels: drawingChartDataLabels(seriesNode, themeColors),

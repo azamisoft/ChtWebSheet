@@ -1849,7 +1849,7 @@ function pruneDetachedLineShapeConnectionsForIds(sheet, imageIds) {
 
 
 
-import {detour,routeFrame} from "./orthogonal-route.js";
+import {detour,rotatedBounds,routeFrame} from "./orthogonal-route.js";
 
 function updateConnectedLinesForTargets(sheet, targetIds) {
   const targetSet = new Set((targetIds || []).filter(Boolean));
@@ -1885,7 +1885,7 @@ function updateConnectedLinesForTargets(sheet, targetIds) {
       const others=sheet.images.filter(o=>!o.hidden&&!isLineShapeObject(o)&&o.id!==connections.start?.imageId&&o.id!==connections.end?.imageId);
       const lane=elbowConnectorRoutePointsPx({x:next.start.x-result.box.left,y:next.start.y-result.box.top},{x:next.end.x-result.box.left,y:next.end.y-result.box.top},image.shape.adjust,result.box.width,result.box.height)
         .map(p=>({x:p.x+result.box.left,y:p.y+result.box.top}));
-      const path=detour(next.start,next.end,others.map(o=>imageBoxToPixels(sheet,o)).filter(Boolean),lane);
+      const path=detour(next.start,next.end,others.map(o=>rotatedBounds(imageBoxToPixels(sheet,o),imageRotationDegrees(o))).filter(Boolean),lane);
       if(path)result=routeFrame(path);
       if(!touchesTarget&&!path&&!image.shape.route)return;
       image.shape.route=result.route;

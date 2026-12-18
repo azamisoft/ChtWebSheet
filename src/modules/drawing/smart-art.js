@@ -67,11 +67,59 @@ export function outline(value) {
 }
 export const outlineText = (rows) => rows.map((row) => "\t".repeat(row.depth) + row.label).join("\n");
 
+// Layout in logical coordinates and convert only the final boxes to
+// percentages so zoom, print and editor previews share one arrangement.
+function positioned(kind, count, w, h) {
+  const points = [];
+  let edges = "";
+  for (let i = 0; i < count; i++) {
+    let x, y, bw, bh;
+    if (kind === "cycle" || kind === "radial") {
+      const radial = kind === "radial";
+      const n = Math.max(1, count - Number(radial));
+      const theta = (2 * Math.PI * (i - Number(radial))) / n - Math.PI / 2;
+      const center = count === 1 || (radial && i === 0);
+      x = w * (0.5 + (center ? 0 : 0.34 * Math.cos(theta)));
+      y = h * (0.5 + (center ? 0 : 0.34 * Math.sin(theta)));
+      const size = count === 1 ? 0.68 : Math.min(0.28, 1.26 / n);
+      bw = w * size;
+      bh = h * size;
+    } else if (kind === "matrix") {
+      const cols = Math.ceil(Math.sqrt(count)),
+        levels = Math.ceil(count / cols);
+      x = (((i % cols) + 0.5) * w) / cols;
+      y = ((Math.floor(i / cols) + 0.5) * h) / levels;
+      bw = (0.91 * w) / cols;
+      bh = (0.91 * h) / levels;
+    } else {
+      x = w / 2;
+      y = ((i + 0.5) * h) / count;
+      bw = w * (kind === "pyramid" ? 0.32 + (0.62 * (i + 1)) / count : 0.86);
+      bh = (h * (kind === "pyramid" ? 0.94 : 0.76)) / count;
+    }
+    points.push({ x, y, bw, bh });
+  }
+  if (count > 1 && ["cycle", "radial", "vertical"].includes(kind)) {
+    for (const [i, p] of points.entries()) {
+      if (i === 0 && kind !== "cycle") continue;
+      const a = points[kind === "radial" ? 0 : (i + count - 1) % count];
+      edges += '<path d="M' + a.x + " " + a.y + "L" + p.x + " " + p.y + '"/>';
+    }
+  }
+  return { points, edges };
+}
+
 // Give each subtree a contiguous span of leaf slots. Parent centers
 // follow child centers, avoiding line crossings and text collisions.
 export function smartMarkup(image, box) {
   const rows = outline(image.shape.text);
-  const tree = image.smartArt.hierarchy || rows.some((r) => r.depth);
+  const requested = image.smartArt.layout;
+  const tree = image.smartArt.hierarchy || (requested !== "radial" && rows.some((r) => r.depth));
+  const kind = tree
+    ? "hierarchy"
+    : ["cycle", "radial", "matrix", "pyramid", "vertical"].includes(requested)
+      ? requested
+      : "process";
   const depth = rows.reduce((n, r) => Math.max(n, r.depth + 1), 1);
   for (const [i, row] of rows.entries()) {
     row.children = [];
@@ -87,14 +135,17 @@ export function smartMarkup(image, box) {
     h = box?.height || 140,
     dx = w / leaves,
     dy = h / depth;
-  const bw = dx * 0.86,
-    bh = dy * (tree ? 0.68 : 0.82);
-  let edges = "",
+  const shapes = tree || kind === "process" ? null : positioned(kind, rows.length, w, h);
+  let edges = shapes?.edges || "",
     blocks = "";
   for (const [i, row] of rows.entries()) {
-    const x = row.slot * dx,
-      y = (row.depth + 0.5) * dy;
-    if (row.parent != null) {
+    const { x, y, bw, bh } = shapes?.points[i] || {
+      x: row.slot * dx,
+      y: (row.depth + 0.5) * dy,
+      bw: dx * 0.86,
+      bh: dy * (tree ? 0.68 : 0.82),
+    };
+    if (!shapes && row.parent != null) {
       const up = rows[row.parent],
         middle = y - dy / 2;
       edges +=
@@ -109,7 +160,7 @@ export function smartMarkup(image, box) {
         "V" +
         (y - bh / 2) +
         '"/>';
-    } else if (!tree && i) {
+    } else if (kind === "process" && i) {
       edges += '<path d="M' + (x - dx + bw / 2) + " " + y + "H" + (x - bw / 2) + 'm-3 -3l3 3l-3 3"/>';
     }
     const size = Math.min(
@@ -123,7 +174,7 @@ export function smartMarkup(image, box) {
       '" data-depth="' +
       row.depth +
       '" style="position:absolute;box-sizing:border-box;display:grid;place-items:center;overflow:hidden;overflow-wrap:anywhere;white-space:pre-wrap;font-weight:500;line-height:1.15;border-radius:5px;text-align:center;color:white;background:' +
-      ["#1d647c", "#267b74", "#465785"][row.depth % 3] +
+      ["#1d647c", "#267b74", "#465785"][(shapes ? i : row.depth) % 3] +
       ";left:" +
       ((x - bw / 2) * 100) / w +
       "%;top:" +
@@ -140,7 +191,7 @@ export function smartMarkup(image, box) {
   }
   return (
     '<div class="sheet-shape-text-layer sheet-shape-text-block" data-smart-layout="' +
-    (tree ? "hierarchy" : "process") +
+    kind +
     '" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"><svg width="100%" height="100%" viewBox="0 0 ' +
     w +
     " " +

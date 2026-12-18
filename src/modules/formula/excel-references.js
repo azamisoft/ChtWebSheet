@@ -1,3 +1,4 @@
+import { boundService } from "./excel-data-functions.js";
 import { graphArrayCall, containsMatrixCall } from "./reference-compiler.js";
 // Excel source remains authoritative. Expand references only in the expression
 // handed to the dependency graph; never serialize these private function names.
@@ -97,6 +98,8 @@ export function compileFunctions(source, model, index) {
         }
         if (/^OFFSET./i.test(name) && !paren && formula[offset + token.length] !== "!")
           return "CWSVAR_" + name + (paren || "");
+        const binding = paren && boundService(key, model);
+        if (binding) return binding;
         if (paren && key === "ANCHORARRAY") return "CWSSPILL(";
         return name + (paren || "");
       },

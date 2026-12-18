@@ -17,6 +17,7 @@ export function checkWorkbook(name, rows, cases, editCell, editTo, opts = {}) {
     const book = new ExcelJS.Workbook(),
       sheet = book.addWorksheet("Sales");
     sheet.addRows(rows);
+    for (const table of opts.tables || []) sheet.addTable(table);
     if (opts.mac) book.properties.date1904 = true;
     if (opts.other) book.addWorksheet(opts.otherName || "Other Sheet").addRows(opts.other);
     for (const [address, [formula, result]] of Object.entries(cases))

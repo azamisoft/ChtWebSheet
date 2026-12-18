@@ -2889,6 +2889,10 @@ function runQuickAnalysisAction(action) {
     case "chart-pie":
       insertChartFromSelection("pie");
       break;
+    case "chart-doughnut":
+    case "chart-radar":
+    case "chart-bubble":
+    case "chart-stock":
     case "chart-combo":
     case "chart-waterfall":
     case "chart-area":

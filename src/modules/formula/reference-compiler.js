@@ -16,7 +16,7 @@ export function referenceCall(text) {
 const matrices = new Set([
   "FILTER", "TAKE", "DROP", "UNIQUE", "SORT", "SORTBY", "TRANSPOSE", "SEQUENCE",
   "VSTACK", "HSTACK", "CHOOSEROWS", "CHOOSECOLS", "TOROW", "TOCOL", "TEXTSPLIT",
-  "WRAPROWS", "WRAPCOLS", "EXPAND",
+  "WRAPROWS", "WRAPCOLS", "EXPAND", "STOCKHISTORY", "CWSSTOCKHISTORY",
 ]);
 
 export function matrixFunction(name) {
@@ -30,7 +30,32 @@ export function containsMatrixCall(text) {
   return false;
 }
 
+// Ranges used as values (rather than aggregate arguments) can spill even
+// when there is no named array function. Do not scan quoted literals.
+const expressionOperand = new RegExp(
+  /"(?:[^"]|"")*"|'(?:[^']|'')+'!/.source + "|" + cell + "\\s*:\\s*" + cell +
+  "(?![\\w.])|[\\p{L}\\p{N}_.]+\\s*\\(|[(){}]", "giu"
+);
+function rangeOperand(text) {
+  if (!text?.startsWith("=") || !/[:{]/.test(text)) return false;
+  // A bare range on either side of a binary operator is array-valued.
+  // Parentheses used for grouping do not consume a range, but SUM etc. do.
+  let depth = 0;
+  for (const [token] of text.matchAll(expressionOperand)) {
+    if (/^["']/.test(token)) continue;
+    if (token.endsWith("(") && (depth || token.length>1)) { depth++; continue; }
+    if (depth) {
+      if (token===")") depth--;
+      continue;
+    }
+    if (token === "{" || token.includes(":")) return true;
+  }
+  return false;
+}
 export function graphArrayCall(text) {
+  if (rangeOperand(text)) return true;
+  if (/^=\s*(?:_xlfn\.)?(?:IF|IFNA|IFERROR|XLOOKUP|CHOOSE)\s*\(/i.test(text) &&
+      /:|#|\{/.test(text.replace(/"(?:[^"]|"")*"/g, ""))) return true;
   const name = /^=\s*(?:_xlfn\.)?(?:_xlws\.)?([a-z]+)\s*\(/i.exec(text)?.[1];
   return referenceCall(text) || matrixFunction(name);
 }

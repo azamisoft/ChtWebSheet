@@ -993,6 +993,9 @@ function patchWorksheetOutlineCollapsedXml(xml, sheet) {
 
 
 function patchWorksheetOutlinePropertiesXml(xml, sheet) {
+  // ExcelJS may put the print options ahead of the outline. CT_SheetPr
+  // requires tabColor, outlinePr, pageSetUpPr in that order.
+  xml = xml.replace(/(<pageSetUpPr\b[^>]*\/>)(\s*)(<outlinePr\b[^>]*\/>)/, "$3$2$1");
   const settings = normalizeOutlineSettings(sheet?.outlineSettings);
   const hasNonDefault = settings.summaryBelow === false || settings.summaryRight === false || settings.applyStyles === true;
   const hasOutlinePr = /<outlinePr\b/.test(String(xml || ""));
@@ -1014,7 +1017,7 @@ function patchWorksheetOutlinePropertiesXml(xml, sheet) {
     return String(xml || "").replace(/<sheetPr\b([^>]*)\/>/, `<sheetPr$1>${outlinePr}</sheetPr>`);
   }
   if (/<sheetPr\b[^>]*>/.test(String(xml || ""))) {
-    return String(xml || "").replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}${outlinePr}`);
+    return xml.replace(/<sheetPr\b[^>]*>(?:\s*<tabColor\b[^>]*\/>)?/, (tag) => tag + outlinePr);
   }
   return String(xml || "").replace(/<worksheet\b[^>]*>/, (tag) => `${tag}<sheetPr>${outlinePr}</sheetPr>`);
 }
@@ -2901,8 +2904,7 @@ function parseCssFontSizePt(value) {
   const text = String(value || "").trim();
   const number = Number.parseFloat(text);
   if (!Number.isFinite(number)) return null;
-  if (text.endsWith("px")) return Math.round((number * 72 / 96) * 10) / 10;
-  return Math.round(number * 10) / 10;
+  return /px$/i.test(text) ? number * 72 / 96 : number;
 }
 
 

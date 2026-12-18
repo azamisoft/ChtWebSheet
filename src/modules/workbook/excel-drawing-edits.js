@@ -1,6 +1,6 @@
 import { child, children, descendants, signature } from "./excel-xml.js";
 import { coordinateToPixels, imageBoxToPixels } from "../editing/selection-and-cell-text.js";
-import { groupLeaves, turn } from "../drawing/drawing-geometry.js";
+import { groupAxes, localGroupAngle, groupLeaves, turn } from "../drawing/drawing-geometry.js";
 import { nativeAnchorFromSheetPixel } from "../editing/pointers-and-formula-evaluation.js";
 
 const a = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -179,6 +179,9 @@ function coherentGroup(members, byId, sheet) {
   const sx = b.width / a.width,
     sy = b.height / a.height,
     angle = rot(image) - first.base.angle;
+  // Nonuniform scaling of a rotated group does not commute with the
+  // rotation. Invert each member separately when the group is stretched.
+  if (Math.abs(sx - sy) > 1e-6 && members.some(m => m.base?.angle % 180)) return false;
   return members.slice(1).every((m) => {
     const item = byId.get(m.id),
       old = m.base?.box,
@@ -200,20 +203,19 @@ function patchLeaf(xf, leaf, member, box, delta) {
   const old = member.base.box;
   let x = emu(member.relative.x + box.left - old.left + (box.width - old.width) / 2);
   let y = emu(member.relative.y + box.top - old.top + (box.height - old.height) / 2);
-  let width = emu(box.width),
-    height = emu(box.height);
+  const original = Number(xf.getAttribute("rot")) / 60000;
+  const angle = delta ? localGroupAngle(leaf.frames, groupAxes(leaf.frames, original).angle + delta) : original;
+  const scale = groupAxes(leaf.frames, angle);
+  const width = emu(box.width) / scale.sx, height = emu(box.height) / scale.sy;
   // Invert precisely the same frames as groupLeaves, from parent to child.
   for (const f of [...leaf.frames].reverse()) {
     const center = turn(x - f.x - f.w / 2, y - f.y - f.h / 2, -f.deg);
     x = f.ox + (f.w / 2 + (f.hFlip ? -center.x : center.x)) / f.sx;
     y = f.oy + (f.h / 2 + (f.vFlip ? -center.y : center.y)) / f.sy;
-    width /= f.sx;
-    height /= f.sy;
-    if (f.hFlip !== f.vFlip) delta = -delta;
   }
   set(child(xf, "off"), { x: Math.round(x - width / 2), y: Math.round(y - height / 2) });
   set(child(xf, "ext"), { cx: Math.round(width), cy: Math.round(height) });
-  if (delta) set(xf, { rot: Math.round(Number(xf.getAttribute("rot")) + delta * 60000) });
+  if (delta) set(xf, { rot: Math.round(angle * 60000) });
 }
 
 // Retain nested transforms and unknown effects. A move of a group changes

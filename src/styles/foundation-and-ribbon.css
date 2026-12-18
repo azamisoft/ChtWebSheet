@@ -1697,6 +1697,14 @@ body.is-dragging-split-pane * {
   color: #1d4ed8;
 }
 
+.sheet-view-guide.is-page-break.is-manual.is-suspended {
+  color: #64748b;
+}
+
+.sheet-view-guide.is-page-break.is-manual.is-suspended::before {
+  border-style: dotted;
+}
+
 .sheet-grid.view-page-break .sheet-view-guide.is-page-break {
   pointer-events: auto;
 }

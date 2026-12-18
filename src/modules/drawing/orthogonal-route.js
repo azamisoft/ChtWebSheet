@@ -1,3 +1,18 @@
+export function rotatedBounds(box, degrees) {
+  if (!box || !degrees || degrees % 180 === 0) return box;
+  const angle = (degrees * Math.PI) / 180;
+  const c = Math.abs(Math.cos(angle)),
+    s = Math.abs(Math.sin(angle));
+  const width = box.width * c + box.height * s,
+    height = box.width * s + box.height * c;
+  return {
+    left: box.left + (box.width - width) / 2,
+    top: box.top + (box.height - height) / 2,
+    width,
+    height,
+  };
+}
+
 // A rectilinear visibility graph uses only lanes through endpoints and
 // obstacle edges. Penalize turns to avoid unnecessary short zigzags.
 export function detour(start, end, boxes, initial, margin = 6) {

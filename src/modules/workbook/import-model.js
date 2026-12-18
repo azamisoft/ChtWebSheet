@@ -1,3 +1,4 @@
+import { restoreFontSizes } from "./excel-font-sizes.js";
 import {rememberBinary} from "./excel-binary.js";
 import {readPackage,releasePackage} from "./excel-package-reader.js";
 import { captureExcelParts } from "./excel-compatibility.js";
@@ -405,6 +406,7 @@ async function createExcelJsWorkbookForImport(buffer, file, excelJsLoad) {
   prepareExcelJsWorkbookForFastImport(workbook);
   try {
     await workbook.xlsx.load(excelJsLoad.buffer, { ignoreNodes: EXCELJS_IMPORT_IGNORE_NODES });
+    restoreFontSizes(workbook, excelJsLoad.fontSizes);
     return { workbook, excelJsLoad };
   } catch (error) {
     if (excelJsLoad.convertedFromLegacyXls) throw error;
@@ -415,6 +417,7 @@ async function createExcelJsWorkbookForImport(buffer, file, excelJsLoad) {
   const fallbackLoad = await workbookBufferForExcelJs(buffer, file, { forceZipPreparation: true });
   workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(fallbackLoad.buffer, { ignoreNodes: EXCELJS_IMPORT_IGNORE_NODES });
+  restoreFontSizes(workbook, fallbackLoad.fontSizes);
   return { workbook, excelJsLoad: fallbackLoad };
 }
 

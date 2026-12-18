@@ -43,6 +43,20 @@ Use a fresh fixture directory for each SDK run. Keep original files when the com
 
 `scripts/tests/excel-dynamic-calculation.test.mjs` uses the same screen and OOXML assertions for 286 more checks across 25 workbooks. An independent control seeds three stale values. Every workbook goes through two saves and two reopens. These tests cover forward dependencies, dynamic endpoints, typed blanks, actual and literal errors, logical criteria, date epochs, array arguments, prefixed formulas and conversion to text. Additional negative cases introduce and remove a cycle, cancel an unsafe export and confirm that an unknown call inside IFERROR cannot write a trusted result for itself or its dependents. A real arithmetic error handled by IFERROR still produces a valid cache.
 
+`scripts/tests/excel-array-data.test.mjs` covers 56 expressions across four workbooks. It checks typed values, downstream spill references, multi-column selectors, horizontal sorting, invalid input and recalculation after edits. The browser keeps the original Excel formulas in the exported file.
+
+### Offline sources for service formulas
+
+CWS reads an explicitly named Excel table in this workbook. Editing a source row recalculates dependent formulas. Opening a document never contacts a quote, translation or RTD server. The following tables provide local values and do not provision or authenticate Microsoft services.
+
+| Excel functions | Table name | Columns |
+| --- | --- | --- |
+| `STOCKHISTORY` | `CWS_StockHistory` | `Symbol`, `Date` (Excel serial or YYYY-MM-DD), `Close`, `Open`, `High`, `Low`, `Volume`. Supply one row per symbol and trading day. |
+| `TRANSLATE`, `DETECTLANGUAGE` | `CWS_Translations` | `Text`, `Source`, `Target`, `Translation`. Languages use codes such as `en` and `ja`. |
+| `RTD` | `CWS_RTD` | `ProgID`, `Server`, `Topic1` and subsequent numbered topics, `Value`. |
+
+Missing or ambiguous records give an error. Without the table, the regular unavailable-function and cache policy applies. Excel uses its own service connections on recalculation. For external workbook links, the local refresh command updates typed error cells as well as ordinary data.
+
 `scripts/tests/excel-spill-values.test.mjs` checks 185 formulas in 16 workbooks, including nested text expressions, calculated selectors, resized single-cell arrays, typed errors, padding, blanks, falsy caches and 1904 dates. It verifies the displayed cells and the exported data before and after a change and after each reopen. A separate workbook checks an unsupported expression in an array, its followers, downstream totals and recovery after replacing the formula. The SDK checks follower types and array master metadata in the saved files.
 
 Additional cases change a reference across sheets, exercise calculated range origins and check dependent cells in a moving spill. The compiler translates only the private engine expression. A stored Excel formula must never contain engine helper names.
@@ -153,7 +167,7 @@ npm run test:excel-roundtrip
 dotnet run --project scripts/tests/openxml -- "$CWS_NATIVE_FIXTURE_DIR"
 ```
 
-The SDK checks 204 exported fixtures in read-only mode. Thirty-two cover spill values and text expressions before and after a precedent edit. Fifty-two cover the dynamic calculation cases and deliberately stale caches. Twelve cover the six calculation boundary workbooks before and after an edit. Two cover the same 28 formulas before and after editing a precedent. Twenty-one cover the write, calculation and display cases below. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Eleven exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the seven calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
+The SDK checks 215 exported fixtures in read-only mode. Eight cover array operators and local data feeds before and after edits. Thirty-two cover spill values and text expressions before and after a precedent edit. Fifty-two cover the dynamic calculation cases and deliberately stale caches. Twelve cover the six calculation boundary workbooks before and after an edit. Two cover the same 28 formulas before and after editing a precedent. Twenty-one cover the write, calculation and display cases below. Two verify custom XML property links and WPS workbook metadata across consecutive exports. Four cover structure protection, sheet metadata, relative validation formulas and a resized query output. Six exercise local query steps, external query packages, discussions, protection, dynamic validation and sparse sheets. Fourteen exercise drawing, chart, conditional formatting and print features described below. These cover layout and filter combinations, a joined model snapshot, an opaque model with external cache, grouped slicers, mixed dates, dependent items, advanced display modes, the seven calculation workbooks, structured sources, shared timelines, repeated saves, calculated members, field buttons, chart bindings, percentage measures, floating slicers, shared caches, a recalculated formula in a same-sheet report, grouped totals, selective connections, custom control formatting, ordinary table filters and the source edits listed below. An optional extra path after the directory checks a desktop-saved copy too. A schema pass does not exercise Excel's refresh engine.
 
 For the Microsoft 365 desktop check, record the platform, Excel version and build. Use a copy of `linked-2024.xlsx`. Reject any repair prompt or missing control.
 
@@ -196,10 +210,13 @@ Reference cases come from Microsoft’s [PHONETIC](https://support.microsoft.com
 
 ## Drawing, text and print regression
 
-`scripts/tests/excel-design.test.mjs` generates all inputs locally. Set `CWS_NATIVE_FIXTURE_DIR` as described above to include the following eleven workbooks in the Open XML SDK run.
+`scripts/tests/excel-design.test.mjs` generates all inputs locally. Set `CWS_NATIVE_FIXTURE_DIR` as described above to include the following fourteen workbooks in the Open XML SDK run.
 
 | Export | Browser checks and package checks |
 | --- | --- |
+| `design-fractional` | Compare worksheet pixels through a save and reopen. Check decimal font sizes, the rich-text fallback list and proportional shrinking in print preview. Printing must fit on one page while preserving the original manual break in the package. |
+| `design-cycle` | Stretch and rotate nested frames with a reflection. Resize one leaf, reorder SmartArt points, then verify point IDs, sibling order, layout bytes and the reopened geometry. |
+| `design-native-plots` | Reopen native stock, radar, bubble and doughnut charts, inspect the rendered SVG, edit linked cells and check both the new caches and the next reopen. |
 | `design-plots`, `design-edited` | Create a group with vertical text, insets, paragraph spacing, shrinking, gradient theme stops, glow, shadow and custom dashes. Open the column and line combination on two value axes, the waterfall and the treemap. Change B2 and inspect the linked values on the second save. Check the rendered SVG for each chart. |
 | `design-connector` | Drag an obstacle into the path between two attached shapes. Reopen the saved elbow and verify both endpoint IDs and site indices. Move the obstacle away and check that the detour clears. A geometry test also checks multiple obstacles. |
 | `design-picture` | Widen a column under a two-cell picture, change cropping, transparency and rotation, and check the displayed size and both anchors after reopening. |
@@ -218,7 +235,7 @@ Double-click the diagram to open its outline. Enter adds a sibling. Tab makes th
 
 ### Desktop follow-up
 
-Open the eleven exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
+Open the fourteen exports in Microsoft 365 Excel and check for repair prompts. Edit a SmartArt label in Excel, move a connector endpoint, change a chart source value and confirm both axes and ChartEx plots refresh. Save and open the copies in CWS. Compare print preview with the same installed fonts, paper size and printer margins. SDK schema and relationship validation cannot check these interactions.
 
 CWS lays out a process or hierarchy from the semantic graph. Excel controls the precise Office layout and theme rendering. A browser can substitute fonts, chart shapes and icon glyphs. Use the same installed fonts and printer settings when comparing page breaks. Untouched native XML remains authoritative for effects and chart types outside the renderer's coverage.
 
