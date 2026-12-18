@@ -22,12 +22,22 @@ const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 const schemas = "http://schemas.microsoft.com/office/2011/relationships/";
 const iso = (d) => d + "T00:00:00";
 const shift = (day, n) => new Date(Date.parse(day) + 86400000 * n).toISOString().slice(0, 10);
+// Excel selections are finite, end-exclusive intervals. Preserve an
+// unbounded side for future refreshes only while the native selection is
+// unchanged. A later selection made in Excel always takes precedence.
+const openNs = "urn:cht-websheet:timeline-bounds:1";
 function limits(plan, field) {
   const { first, last } = plan.native.columns[field].dates;
   const { start, end } = plan.layout.timelines[field];
   const min = first.slice(0, 10),
     max = last.slice(0, 10);
-  return { first: min, last: max, active: !!(start || end), start: start || min, end: end || max };
+  return {
+    first: min,
+    last: max,
+    active: !!(start || end),
+    start: start || (end && end < min ? end : min),
+    end: end || (start && start > max ? start : max),
+  };
 }
 function serial(d, mac) {
   const num = Date.parse(d) / 86400000 + 25569;
@@ -75,8 +85,29 @@ function filePath(zip, kind) {
 function cacheXml(name, xid, field, views) {
   const plan = views[0].plan;
   const { active, start, end, first, last } = limits(plan, field);
+  const original = plan.layout.timelines[field];
+  const open =
+    active && (!original.start || !original.end)
+      ? ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:cws="' +
+        openNs +
+        '" mc:Ignorable="cws" cws:open="' +
+        (!original.start ? "start" : "end") +
+        '" cws:interval="' +
+        start +
+        "/" +
+        end +
+        '"'
+      : "";
   const range = (tag, from, to) =>
-    "<" + tag + ' startDate="' + iso(from) + '" endDate="' + iso(shift(to, 1)) + '"/>';
+    "<" +
+    tag +
+    ' startDate="' +
+    iso(from) +
+    '" endDate="' +
+    iso(shift(to, 1)) +
+    '"' +
+    (tag === "selection" ? open : "") +
+    "/>";
   const min = (first < start ? first : start).slice(0, 4) + "-01-01";
   const max = (last > end ? last : end).slice(0, 4) + "-12-31";
   return (
@@ -256,7 +287,16 @@ export function readTimelines(def, cache, filters, files, layout) {
     const until = selection ? isoDay(selection.getAttribute("endDate")) : "";
     if (selection && (!start || !until || start >= until)) return false;
     if (selection) active.add(i);
-    (layout.timelines ??= {})[i] = { unit, start, end: until ? shift(until, -1) : "" };
+    const end = until ? shift(until, -1) : "";
+    const open =
+      selection?.getAttributeNS(openNs, "interval") === start + "/" + end
+        ? selection.getAttributeNS(openNs, "open")
+        : null;
+    (layout.timelines ??= {})[i] = {
+      unit,
+      start: open === "start" ? "" : start,
+      end: open === "end" ? "" : end,
+    };
     f.field = i;
   }
   const applied = children(child(def, "filters"), "filter");

@@ -52,6 +52,56 @@ export function cycleComponents(nodes) {
 }
 const scalar = (value) => Number.isFinite(value) || typeof value === "string" || typeof value === "boolean";
 const literal = (value) => (typeof value === "string" ? "'" + value : value);
+// Iterations only need edges between candidate cycle cells. Expanding an
+// entire column through the range-vertex graph visits every ordinary input
+// and repeatedly visits overlapping prefixes. Index just the candidates.
+export function connectIterationRanges(nodes, precedents) {
+  const sheets = new Map(),
+    ranges = new Map();
+  for (const n of nodes.values()) {
+    const key = n.at.sheet;
+    if (!sheets.has(key)) sheets.set(key, []);
+    sheets.get(key).push(n);
+  }
+  for (const list of sheets.values()) list.sort((a, b) => a.at.row - b.at.row || a.at.col - b.at.col);
+  for (const n of nodes.values())
+    for (const ref of precedents(n.at)) {
+      if (!ref.start) {
+        const dep = nodes.get(id(ref));
+        if (dep) n.deps.add(dep);
+        continue;
+      }
+      const { start, end } = ref;
+      const key = id(start) + "-" + id(end);
+      let found = ranges.get(key);
+      if (!found) {
+        found = [];
+        const list = sheets.get(start.sheet) || [];
+        let lo = 0,
+          hi = list.length;
+        while (lo < hi) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (list[mid].at.row < start.row) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let i = lo; i < list.length && list[i].at.row <= end.row; i++) {
+          const other = list[i];
+          if (other.at.col >= start.col && other.at.col <= end.col) found.push(other);
+        }
+        ranges.set(key, found);
+      }
+      for (const dep of found) n.deps.add(dep);
+    }
+}
+
+// calculateFormula() always parses relative to A1. Parse once at the
+// original address so ROW, COLUMN and computed references keep their origin.
+function step(hf, n) {
+  const compiled = (n.compiled ??= hf._parser.parse(n.formula, n.at));
+  if (compiled.errors.length) throw Error("Invalid iterative formula");
+  const value = hf.evaluator.runAndForget(compiled.ast, n.at, compiled.dependencies);
+  return hf._exporter.exportScalarOrRange(value);
+}
 export function iterateFormulas(hf, model) {
   const calc = model.calcProperties;
   if (!calc?.iterate) return;
@@ -72,15 +122,7 @@ export function iterateFormulas(hf, model) {
       });
     }
   }
-  for (const n of nodes.values()) {
-    const stack = hf.getCellPrecedents(n.at);
-    while (stack.length) {
-      const ref = stack.pop();
-      if (ref.start) {
-        for (const dep of hf.getCellPrecedents(ref)) stack.push(dep);
-      } else if (nodes.has(id(ref))) n.deps.add(nodes.get(id(ref)));
-    }
-  }
+  connectIterationRanges(nodes, (at) => hf.getCellPrecedents(at));
   for (const group of cycleComponents(nodes)) {
     const put = (n, v) => hf.setCellContents(n.at, [[v]]);
     hf.batch(() => group.forEach((n) => put(n, literal(n.value))));
@@ -89,7 +131,7 @@ export function iterateFormulas(hf, model) {
       outer: for (let i = 0; i < (calc.iterateCount ?? 100); i++) {
         let delta = 0;
         for (const n of group) {
-          const value = hf.calculateFormula(n.formula, n.at.sheet);
+          const value = step(hf, n);
           if (!scalar(value)) break outer;
           if (n.value !== value) {
             const change =

@@ -148,7 +148,7 @@ test("VBA calls parameterized procedures with local variables, Set, With, and no
     {
       id: "m1",
       name: "Calculate",
-      code: 'Sub Dangerous()\nRange("B2") = 123\nEnd Sub\nSub Calculate()\n Application.Worksheets("sales").Range("B1:C2").Cells(2,2).Value2 = 21\n Application.EnableEvents = False\n n = 2\n Call Bump(n)\n Set dest = Range("F2")\n With dest\n .Value = Multiply(n, 4)\n End With\nEnd Sub\nPrivate Sub Worksheet_Change(ByVal Target As Range)\n Range("D2").Value = Target.Value2 + 1\nEnd Sub\nSub Bump(ByRef n As Long)\n n = n + 1\nEnd Sub\nFunction Multiply(ByVal x As Long, Optional ByVal y As Long = 2) As Long\n Multiply = x * y\nEnd Function',
+      code: 'Sub Dangerous()\nRange("B2") = 123\nEnd Sub\nSub Calculate()\n Application.Worksheets("sales").Range("B1:C2").Cells(2,2).Value2 = 21\n Application.EnableEvents = False\n n = 2\n Call Bump(n)\n Set dest = Range("F2")\n With dest\n .Value = Multiply(n, 4)\n End With\n Call Pair(value:=n, count:=n)\n Range("G2")=Multiply(y:=3, x:=n)\n Range("H2")=Multiply(x:=n)\nEnd Sub\nSub Pair(ByRef count As Long, ByRef value As Long)\n count=count+1\n value=value+count\nEnd Sub\nPrivate Sub Worksheet_Change(ByVal Target As Range)\n Range("D2").Value = Target.Value2 + 1\nEnd Sub\nSub Bump(ByRef n As Long)\n n = n + 1\nEnd Sub\nFunction Multiply(ByVal x As Long, Optional ByVal y As Long = 2) As Long\n Multiply = x * y\nEnd Function',
     },
   ];
   await open("code.html", standalone(model));
@@ -156,6 +156,8 @@ test("VBA calls parameterized procedures with local variables, Set, With, and no
   await p.click('[data-ribbon-command="view-macros"]');
   await p.click('[data-data-dialog-action="macro-run"]');
   assert.equal(await grid("F2"), "12");
+  assert.equal(await grid("G2"), "24");
+  assert.equal(await grid("H2"), "16");
   assert.equal(await grid("C2"), "21");
   assert.equal(await grid("D2"), "22");
   assert.equal(await grid("B2"), "2");
@@ -191,6 +193,14 @@ test("binary downloads have native signatures and preserve original bytes until 
     }
     assert.equal(XLSX.read(updated, { type: "buffer" }).Sheets.Sales.B2.v, 17);
     await open("check." + format, updated);
+    assert.equal(await grid("B2"), "17");
+    const replacement = format === "xls" ? "東" : "東京・大阪";
+    await edit("A2", replacement);
+    const textUpdate = await save(format);
+    assert.equal(prompts.length, count, format + " converted a native label");
+    await open("labels." + format, textUpdate);
+    assert.equal(await grid("A2"), replacement);
+    assert.equal(await grid("A3"), "B");
     assert.equal(await grid("B2"), "17");
   }
   assert.deepEqual(errors, []);
@@ -235,8 +245,8 @@ test("large sheet with a distant formula does not materialize a rectangle", asyn
 });
 
 const posts = (p) => p.locator("#cellCommentThreadPopup .comment-thread-text").allTextContents();
-async function thread(p) {
-  await p.hover('.sheet-cell[data-address="A2"] .cell-annotation-marker.is-comment');
+async function thread(p, address = "A2") {
+  await p.hover('.sheet-cell[data-address="' + address + '"] .cell-annotation-marker.is-comment');
   await p.waitForSelector("#cellCommentThreadPopup");
 }
 test("thread authors, identifiers, appended replies and resolution survive a second save", async (t) => {
@@ -250,6 +260,7 @@ test("thread authors, identifiers, appended replies and resolution survive a sec
       { author: "Yun", text: "OK" },
     ],
   };
+  model.sheets[0].cells["2:2"].comment = { replies: [{ author: "Akira", text: "Second" }] };
   await open("review.html", standalone(model));
   const bytes = await save();
   const first = await JSZip.loadAsync(bytes);
@@ -265,7 +276,21 @@ test("thread authors, identifiers, appended replies and resolution survive a sec
     await page.click(sync);
     assert.equal(await page.getAttribute(sync, "aria-pressed"), "true");
   }
+  for (const page of [p, other.p]) {
+    await thread(page, "B2");
+    await page.waitForSelector('#cellCommentThreadPopup[data-col="2"]');
+    await page.click(sync);
+    await thread(page);
+    await page.waitForSelector('#cellCommentThreadPopup[data-col="1"]');
+    assert.equal(await page.getAttribute(sync, "aria-pressed"), "true");
+  }
   await other.p.fill("#cellCommentThreadPopup textarea", "unsent");
+  await thread(p, "B2");
+  await p.waitForSelector('#cellCommentThreadPopup[data-col="2"]');
+  await p.fill("#cellCommentThreadPopup textarea", "Separate");
+  await p.click('[data-comment-thread-action="reply"]');
+  await thread(p);
+  await p.waitForSelector('#cellCommentThreadPopup[data-col="1"]');
   assert.deepEqual(await posts(p), ["Review?", "OK"]);
   await p.fill("#cellCommentThreadPopup textarea", "Thanks");
   await p.click('[data-comment-thread-action="reply"]');
@@ -275,12 +300,20 @@ test("thread authors, identifiers, appended replies and resolution survive a sec
   assert.deepEqual(await posts(other.p), ["Review?", "OK", "Thanks"]);
   assert.equal(await other.p.inputValue("#cellCommentThreadPopup textarea"), "unsent");
   await other.p.click(sync);
+  assert.equal(await other.p.getAttribute(sync, "aria-pressed"), "false");
+  await thread(other.p, "B2");
+  await other.p.waitForSelector('#cellCommentThreadPopup[data-col="2"]');
+  assert.equal(await other.p.getAttribute(sync, "aria-pressed"), "true");
+  assert.deepEqual(await posts(other.p), ["Second", "Separate"]);
   const copy = await JSZip.loadAsync(await other.save());
-  const peerComments = all(await part(copy, path), "threadedComment");
+  const forCell = (xml, address) =>
+    all(xml, "threadedComment").filter((n) => n.getAttribute("ref") === address);
+  const peerComments = forCell(await part(copy, path), "A2");
+  assert.equal(forCell(await part(copy, path), "B2").length, 2);
   assert.equal(peerComments.length, 3);
   const result = await save(),
     z = await emit("threads", result);
-  const comments = all(await part(z, path), "threadedComment");
+  const comments = forCell(await part(z, path), "A2");
   assert.equal(comments.length, 3);
   assert.equal(comments[0].getAttribute("id"), original);
   assert.equal(comments[0].getAttribute("done"), "1");
@@ -569,7 +602,7 @@ test("unsupported VBA does not advance last success or write the result as plain
   assert.deepEqual(errors, []);
 });
 test("repeated images keep separate anchors, reuse media, and survive reimport", async (t) => {
-  const { open, save, errors } = await session(t);
+  const { open, save, errors, p } = await session(t);
   const b = base(),
     png = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXgAAAABJRU5ErkJggg==",
@@ -588,7 +621,22 @@ test("repeated images keep separate anchors, reuse media, and survive reimport",
   assert.equal(out.file(/^xl\/media\/[^/]+\.png$/).length, 1);
   assert.equal(all(await part(out, "xl/drawings/drawing1.xml"), "pic").length, 20);
   await open("saved.xlsx", bytes);
-  assert.equal((await modelOf(save)).sheets[0].images.length, 20);
+  await p.evaluate(() => {
+    const previous = HTMLCanvasElement.prototype.toBlob;
+    window.imageReencodes = 0;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, ...rest) {
+      if (type === "image/webp") window.imageReencodes++;
+      return previous.call(this, callback, type, ...rest);
+    };
+  });
+  for (let i = 1; i <= 2; i++) {
+    const model = await modelOf(save);
+    const images = model.sheets[0].images;
+    assert.equal(images.length, 20);
+    assert.equal(Object.keys(model.assets.images).length, 1);
+    assert.equal(new Set(images.map((i) => i.assetId)).size, 1);
+    assert.equal(await p.evaluate(() => window.imageReencodes), i);
+  }
   assert.deepEqual(errors, []);
 });
 test("canceling a lossy format conversion produces no file and preserves formulas", async (t) => {
@@ -670,6 +718,9 @@ test("M nested expansion and grouped DAX measures refresh after an Excel round t
     "DAX",
   );
   assert.equal(await grid("E8"), "6");
+  await go(p, "D10");
+  await query(p, "EVALUATE TOPN(1,SalesData,SalesData[Qty],DESC)", "DAX");
+  assert.equal(await grid("E11"), "3");
   await open("saved.xlsx", await save());
   await edit("B3", "7");
   for (const sel of [
@@ -682,6 +733,7 @@ test("M nested expansion and grouped DAX measures refresh after an Excel round t
     () => document.querySelector('.sheet-cell[data-address="E8"] .cell-content')?.textContent === "14",
   );
   assert.equal(await grid("F3"), "7");
+  assert.equal(await grid("E11"), "7");
   assert.deepEqual(errors, []);
 });
 

@@ -2412,10 +2412,11 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 
 // One media part per byte-identical payload. Each placement still gets
 // its own anchor, crop and transforms. Keep the cache local to this save.
+import { imageWork } from "./image-work.js";
 const excelMediaIds = new WeakMap();
 async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
-  if (!excelMediaIds.has(workbook)) excelMediaIds.set(workbook,new Map());
-  const media = excelMediaIds.get(workbook);
+  if (!excelMediaIds.has(workbook)) excelMediaIds.set(workbook,{media:new Map(), rasters:new Map()});
+  const {media,rasters} = excelMediaIds.get(workbook);
   for (const image of sheet.images || []) {
     if (nativeObject(image)) continue;
     if (!image?.src) {
@@ -2424,7 +2425,7 @@ async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
     }
     let payload = null;
     try {
-      payload = await excelImagePayload(image);
+      payload = await excelImagePayload(image,rasters);
     } catch {
       payload = null;
     }
@@ -2444,11 +2445,11 @@ async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
 
 
 
-async function excelImagePayload(image) {
+async function excelImagePayload(image,rasters) {
   const src = excelImageExportSource(image);
   const direct = excelDirectImagePayload(src);
   if (direct) return direct;
-  return rasterizedImagePayload(src, image.ext?.width, image.ext?.height);
+  return imageWork(rasters,src,image.ext,()=>rasterizedImagePayload(src, image.ext?.width, image.ext?.height));
 }
 
 

@@ -19,7 +19,7 @@ names = [.. names, "timeline-again", "members", "members-again", "grouped", "cal
 names = [.. names, .. new[] { "hidden","filter","inline","empty","populated","btn","check","spark","prop","table","visibility","getpivot","threed" }.Select(n => "office-" + n)];
 names = [.. names, "office-mixed", "office-combined", "office-array-picture"];
 names = [.. names, .. new[] {"references","nested","groups","iterations","dates","external","span"}.Select(n => "engine-" + n)];
-names = [.. names,"compact","dependent","rank","running","changePct","yoy","hierarchy","numeric-slicer","mixed-calendar","chart-actions","model-snapshot","office-model"];
+names = [.. names,"compact","dependent","rank","running","runningPct","parentRowPct","parentColumnPct","index","changePct","yoy","hierarchy","numeric-slicer","mixed-calendar","open-calendar","chart-actions","model-snapshot","model-composite","office-model"];
 names = [.. names, "design-connector", "design-paragraphs", "design-hierarchy", "design-advanced", "design-diagram", "design-diagram-edited", "design-plots", "design-edited", "design-layout", "design-format", "design-picture"];
 names = [.. names, "data-sparse", "data-threads", "data-grants", "data-validation", "data-query","data-steps"];
 names = [.. names, "guard-properties", "guard-shrink", "guard-validation2", "guard-wblock", "xml-extensions", "xml-reopened"];
@@ -194,7 +194,7 @@ foreach (var path in paths)
       "integrity-space" or "integrity-hidden" or "integrity-missingOwner" or "integrity-format" =>
         sheets.Count == 1 && Nodes(sheets.Single(),"sheetData") == 1,
       "data-sparse" => sheets.Count == 2 && sheets.Any(s=>Nodes(s,"f")>0) && sheets.Any(s=>Nodes(s,"c")>=4000),
-      "data-threads" => sheets.Any(s=>s.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/threadedComment") && Nodes(p.OpenXmlPart, "threadedComment")==3)) && book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/person")),
+      "data-threads" => sheets.Any(s=>s.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/threadedComment") && Nodes(p.OpenXmlPart, "threadedComment")==5)) && book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/person")),
       "xml-extensions" or "xml-reopened" => book.CustomXmlParts.Count()==2 &&
         book.CustomXmlParts.All(p=>p.CustomXmlPropertiesPart != null) &&
         book.Parts.Any(p=>p.OpenXmlPart.RelationshipType.EndsWith("/woinfos") && Nodes(p.OpenXmlPart,"woInfos")==1),
@@ -215,12 +215,13 @@ foreach (var path in paths)
       "design-layout" => sheets.Any(s => Nodes(s,"headerFooter")==1 && Nodes(s,"rowBreaks")==1),
       "design-format" => sheets.Any(s => Nodes(s,"conditionalFormattings")==1 && Nodes(s,"negativeFillColor")==1),
       "compact" => SharesCache(1),
-      "rank" or "running" or "changePct" => SharesCache(1) && Nodes(pivots[0],"pageField")==1,
+      "open-calendar" => SharesCache(1) && Nodes(pivots[0],"filter")==1,
+      "rank" or "running" or "runningPct" or "parentRowPct" or "parentColumnPct" or "index" or "changePct" => SharesCache(1) && Nodes(pivots[0],"pageField")==1,
       "dependent" => SharesCache(1) && book.PivotTableCacheDefinitionParts.Any(c=>Nodes(c,"calculatedItem")==2),
       "hierarchy" or "numeric-slicer" => SharesCache(1) && book.SlicerCacheParts.Count()==1 && HasCache("fieldGroup"),
       "mixed-calendar" => Timeline(2),
       "chart-actions" => SharesCache(1) && HasButtons(),
-      "model-snapshot" => SharesCache(1) && sheets.Count==3,
+      "model-snapshot" or "model-composite" => SharesCache(1) && sheets.Count==3,
       "office-model" => SharesCache(1) && book.ConnectionsPart != null && book.Parts.Any(p=>p.OpenXmlPart.Uri.OriginalString=="/xl/model/item.data"),
       "office-mixed" => pivots.Count==2 && book.PivotTableCacheDefinitionParts.Count()==2 && book.ConnectionsPart != null,
       "office-combined" => sheets[0].VmlDrawingParts.Count()==1 && sheets[0].WorksheetCommentsPart != null,

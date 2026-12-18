@@ -156,7 +156,7 @@ function writeReport({ sheet, table, layout, range, output, create, chartMembers
       const cell = sheet.cells[range.top + i + ":" + (range.left + j)];
       if (!cell) continue;
       const mode = j >= labelCount ? layout.values[(j - labelCount) % layout.values.length]?.show : null;
-      if (["totalPct", "rowPct", "columnPct", "changePct", "yoy"].includes(mode)) {
+      if (["totalPct", "rowPct", "columnPct", "changePct", "yoy","parentRowPct","parentColumnPct","runningPct"].includes(mode)) {
         if (!cell.pivotPercent) cell.pivotPercent = { previous: cell.numFmt };
         cell.numFmt = "0.00%";
       } else if (
@@ -164,7 +164,7 @@ function writeReport({ sheet, table, layout, range, output, create, chartMembers
         (cell.numFmt === "0.00%" &&
           oldLayout &&
           j >= oldLabels &&
-          ["totalPct", "rowPct", "columnPct", "changePct", "yoy"].includes(
+          ["totalPct", "rowPct", "columnPct", "changePct", "yoy","parentRowPct","parentColumnPct","runningPct"].includes(
             oldLayout.values[(j - oldLabels) % oldLayout.values.length]?.show,
           ))
       ) {

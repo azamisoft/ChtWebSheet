@@ -155,16 +155,57 @@ function transform(op, args) {
         li = select([b].flat()),
         ri = [args[3]].flat().map((k) => col(right, k));
       const nested = op === "table.nestedjoin";
-      const kind = args[nested ? 5 : 4] ?? (nested ? "leftouter" : "inner");
+      const mode = args[nested ? 5 : 4] ?? (nested ? "leftouter" : "inner");
+      const kind =
+        typeof mode === "number"
+          ? [
+              "inner",
+              "leftouter",
+              "rightouter",
+              "fullouter",
+              "leftanti",
+              "rightanti",
+              "leftsemi",
+              "rightsemi",
+            ][mode]
+          : mode;
       if (
         !li.length ||
         li.length !== ri.length ||
         args.length > (nested ? 6 : 5) ||
-        !["leftouter", "inner", "leftanti", "leftsemi", "fullouter", "rightouter"].includes(kind)
+        ![
+          "leftouter",
+          "inner",
+          "leftanti",
+          "leftsemi",
+          "fullouter",
+          "rightouter",
+          "rightanti",
+          "rightsemi",
+        ].includes(kind)
       )
         reject(op);
       if (new Set(li).size !== li.length || new Set(ri).size !== ri.length) reject(op);
       const key = (r, idx) => JSON.stringify(idx.map((i) => r[i]));
+      if (kind === "rightsemi" || kind === "rightanti") {
+        // Filter by existence, not multiplicity. Retain duplicates and order on the selected side.
+        const present = new Set(rows.map((r) => key(r, li)));
+        const kept = right.rows.filter((r) => present.has(key(r, ri)) === (kind === "rightsemi"));
+        if (!nested) return dataset(right.columns, kept, right.name);
+        const matches = new Map();
+        for (const r of kept) {
+          const k = key(r, ri);
+          if (!matches.has(k)) matches.set(k, []);
+          matches.get(k).push(r);
+        }
+        return dataset(
+          [...cols, args[4]],
+          Array.from(matches.values(), (group) => [
+            ...cols.map(() => null),
+            dataset(right.columns, group, right.name),
+          ]),
+        );
+      }
       const index = new Map(),
         seen = new Set(),
         output = [];
@@ -273,6 +314,15 @@ function transform(op, args) {
     }
     case "table.selectrows":
       return keep(rows.filter((r) => b({ t, r })));
+    case "table.lastn":
+    case "table.removelastn": {
+      const count = b ?? 1;
+      if (!Number.isInteger(count) || count < 0) reject(op);
+      const first = Math.max(0, rows.length - count);
+      return keep(op === "table.lastn" ? rows.slice(first) : rows.slice(0, first));
+    }
+    case "table.reverserows":
+      return keep([...rows].reverse());
     case "table.firstn":
       return keep(rows.slice(0, numeric(b)));
     case "table.skip":
@@ -353,6 +403,72 @@ function invoke(op, args, ctx) {
     return null;
   }
   if (op === "isblank") return arg(0) == null;
+  if (op === "topn") {
+    const n = Math.trunc(numeric(arg(0))),
+      t = tab(arg(1));
+    const order = [];
+    for (let i = 2; i < args.length; i += 2) {
+      const direction = arg(i + 1) ?? 0;
+      if (![1, 0, true, false].includes(direction)) reject(op);
+      order.push({ by: args[i], sign: direction ? 1 : -1 });
+    }
+    if (!order.length || !Number.isFinite(n)) reject(op);
+    if (n <= 0) return dataset(t.columns, [], t.name);
+    const ranked = t.rows.map((r) => ({ r, keys: order.map(({ by }) => by({ ...ctx, t, r })) }));
+    // Avoid JS coercing text to a number for one pair and comparing it as
+    // text for the next. Otherwise ties at the cutoff depend on input order.
+    const rank = (value) =>
+      value == null
+        ? 0
+        : typeof value === "number"
+          ? 1
+          : typeof value === "string"
+            ? 2
+            : typeof value === "boolean"
+              ? 3
+              : reject(op);
+    const collator = new Intl.Collator(undefined, { sensitivity: "accent" });
+    const compare = (a, b) => {
+      for (let i = 0; i < order.length; i++) {
+        const x = a.keys[i],
+          y = b.keys[i];
+        if (x === y) continue;
+        const c = rank(x) - rank(y) || (typeof x === "string" ? collator.compare(x, y) : Math.sign(x - y));
+        if (c) return order[i].sign * c;
+      }
+      return 0;
+    };
+    ranked.sort(compare);
+    let end = n;
+    while (end < ranked.length && compare(ranked[end - 1], ranked[end]) === 0) end++;
+    return dataset(
+      t.columns,
+      ranked.slice(0, end).map((x) => x.r),
+      t.name,
+    );
+  }
+  if (["union", "intersect", "except"].includes(op)) {
+    const tables = args.map((fn) => tab(fn(ctx)));
+    const first = tables[0];
+    if (
+      tables.length < 2 ||
+      (op !== "union" && tables.length !== 2) ||
+      tables.some((t) => t.columns.length !== first.columns.length)
+    )
+      reject(op);
+    const rowKey = (r) => JSON.stringify(r.map((v) => (typeof v === "string" ? v.toLowerCase() : v)));
+    if (op === "union")
+      return dataset(
+        first.columns,
+        tables.flatMap((t) => t.rows),
+      );
+    const match = new Set(tables[1].rows.map(rowKey));
+    return dataset(
+      first.columns,
+      first.rows.filter((r) => match.has(rowKey(r)) === (op === "intersect")),
+      first.name,
+    );
+  }
   if (op === "selectedvalue" || op === "hasonevalue" || op === "values") {
     const list = arg(0);
     if (!Array.isArray(list)) reject(op);
@@ -613,6 +729,7 @@ function parse(text, dax) {
       return () => kind;
     }
     if (op.endsWith(".type")) return () => k;
+    if (dax && (op === "asc" || op === "desc")) return () => +(op === "asc");
     if (op === "order.descending" || op === "order.ascending")
       return () => (op === "order.descending" ? -1 : 1);
     if (s.startsWith("["))

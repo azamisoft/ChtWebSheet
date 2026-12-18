@@ -2902,17 +2902,20 @@ function standaloneStylePayloadForRecord(record) {
 
 
 
+import { imageWork } from "./image-work.js";
 async function optimizeStandaloneWorkbookImages(model) {
   if (!model?.sheets?.length) return model;
-  const imagesByKey = new Map();
+  const imagesByKey = new Map(), optimizedSources = new Map(), sizes = new Map();
   const assets = {};
   let nextIndex = 1;
   for (const sheet of model.sheets || []) {
     if (!Array.isArray(sheet.images) || !sheet.images.length) continue;
     for (const image of sheet.images) {
       if (!standaloneImageCanUseAsset(image)) continue;
-      const optimized = await optimizedStandaloneImageSource(image);
-      const parsed = parseBase64ImageDataUrl(optimized?.src || image.src);
+      const {optimized,parsed} = await imageWork(optimizedSources,image.src,image.ext,async()=>{
+        const optimized = await optimizedStandaloneImageSource(image,sizes);
+        return {optimized,parsed:parseBase64ImageDataUrl(optimized?.src || image.src)};
+      });
       if (!parsed) continue;
       const key = `${parsed.mimeType};${parsed.data}`;
       let assetId = imagesByKey.get(key);
@@ -2956,11 +2959,11 @@ function standaloneImageCanUseAsset(image) {
 
 
 
-async function optimizedStandaloneImageSource(image) {
+async function optimizedStandaloneImageSource(image, sizes) {
   const originalSrc = String(image?.src || "");
   const parsed = parseBase64ImageDataUrl(originalSrc);
   if (!parsed) return { src: originalSrc };
-  const dimensions = await imageDimensionsFromSource(originalSrc);
+  const dimensions = await imageWork(sizes,originalSrc,null,()=>imageDimensionsFromSource(originalSrc));
   const target = standaloneImageTargetSize(image, dimensions);
   const shouldRasterize = target.width < dimensions.width || target.height < dimensions.height || parsed.mimeType !== "image/webp";
   if (!shouldRasterize) return { src: originalSrc, width: dimensions.width, height: dimensions.height };

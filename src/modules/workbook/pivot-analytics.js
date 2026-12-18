@@ -8,6 +8,10 @@ export const presentations = [
   "totalPct",
   "rowPct",
   "columnPct",
+  "index",
+  "parentRowPct",
+  "parentColumnPct",
+  "runningPct",
   "running",
   "rank",
   "rankAsc",
@@ -212,11 +216,16 @@ function showSeries(list, level, spec, read, result) {
     sorted.forEach((v, i) => {
       if (!ranks.has(v)) ranks.set(v, i + 1);
     });
+    const denominator =
+      spec.show === "runningPct" ? values.reduce((sum, v) => sum + (Number.isFinite(v) ? v : 0), 0) : 1;
     let total = 0;
     peers.forEach((g, i) => {
       const value = values[i];
       if (!Number.isFinite(value)) return;
-      if (spec.show === "running") return result(g, (total += value));
+      if (spec.show === "running" || spec.show === "runningPct") {
+        total += value;
+        return result(g, denominator ? total / denominator : "#DIV/0!");
+      }
       if (ranks.size) return result(g, ranks.get(value));
       let prev = values[i - 1];
       if (spec.show === "yoy") {
@@ -278,6 +287,25 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
   const body = rg.map(() => Array(cg.length * width).fill(""));
   const ri = new Map(rg.map((g, i) => [g, i])),
     ci = new Map(cg.map((g, i) => [g, i]));
+  // Build parent groups from raw records even when subtotals are hidden.
+  // Summing visible child summaries would be wrong for averages and counts.
+  const parents = new Map();
+  function parentOf(g, axis) {
+    if (parents.has(g)) return parents.get(g);
+    const level = (g.totalLevel ?? g.labels.length) - 1;
+    if (level <= 0) return grand;
+    const index = new Map();
+    const key = (labels) => JSON.stringify(labels.slice(0, level).map(itemKey));
+    for (const item of data) {
+      const k = key(item[axis]);
+      if (!index.has(k)) index.set(k, { items: [], parentAxis: axis });
+      index.get(k).items.push(item);
+    }
+    for (const entry of axis === "row" ? rg : cg)
+      if ((entry.totalLevel ?? entry.labels.length) - 1 === level)
+        parents.set(entry, index.get(key(entry.labels)));
+    return parents.get(g);
+  }
   values.forEach((v, k) => {
     const cache = new Map();
     function read(r, c) {
@@ -285,7 +313,14 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
       if (!cache.has(r)) cache.set(r, new Map());
       const mem = cache.get(r);
       if (mem.has(c)) return mem.get(c);
-      const items = r === grand ? c.items : c === grand ? r.items : parts.get(r)?.get(c);
+      let items;
+      if (r === grand || c === grand) items = r === grand ? c.items : r.items;
+      else if (r.parentAxis || c.parentAxis) {
+        const parent = r.parentAxis ? r : c,
+          other = parent === r ? c : r;
+        parent.members ??= new Set(parent.items);
+        items = other.items.filter((item) => parent.members.has(item));
+      } else items = parts.get(r)?.get(c);
       const op = [r.op, c.op].find((x) => x && x !== "auto") || v.op;
       const byField = (index) =>
         aggregate(
@@ -307,7 +342,28 @@ export function analyze(l, records, label, totals, labels, valueNames, uniqueNam
     }
     const write = (r, c, x) => (body[ri.get(r)][ci.get(c) * width + k] = x);
     const show = v.show || "normal";
-    if (["totalPct", "rowPct", "columnPct", "normal"].includes(show)) {
+    if (["parentRowPct", "parentColumnPct", "index"].includes(show)) {
+      for (const r of rg)
+        for (const c of cg) {
+          const value = read(r, c);
+          if (!Number.isFinite(value)) {
+            write(r, c, value);
+            continue;
+          }
+          const index = show === "index";
+          const factor = index ? read(grand, grand) : 1;
+          const den = index
+            ? read(r, grand) * read(grand, c)
+            : show === "parentRowPct"
+              ? read(parentOf(r, "row"), c)
+              : read(r, parentOf(c, "col"));
+          write(
+            r,
+            c,
+            Number.isFinite(factor) && Number.isFinite(den) && den ? (value * factor) / den : "#DIV/0!",
+          );
+        }
+    } else if (["totalPct", "rowPct", "columnPct", "normal"].includes(show)) {
       for (const r of rg)
         for (const c of cg) {
           const x = read(r, c);

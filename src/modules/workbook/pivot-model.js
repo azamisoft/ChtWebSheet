@@ -52,14 +52,25 @@ export function projectModel(model, spec, headers, records, cell) {
   const byName = new Map(refs.map((ref) => [ref.name, ref]));
   const fields = new Map([[spec.sourceTable, { offset: 0, labels: [...headers] }]]);
   const edges = [];
-  const todo = spec.modelEdges || links;
+  // Stage projected columns separately so an invalid downstream lookup
+  // never leaves a partly joined fact table behind.
+  const baseWidth = headers.length,
+    labelsOut = [],
+    extra = records.map(() => []);
+  const grouped = new Map();
+  for (const edge of spec.modelEdges || links) {
+    const key = JSON.stringify([edge.source, edge.target]);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(edge);
+  }
   // Saved projections pin field order across reloads and relationship edits.
   for (const source of fields.keys()) {
-    for (const e of todo) {
+    for (const pairs of grouped.values()) {
+      const e = pairs[0];
       if (e.source !== source) continue;
-      const { target, sourceColumn, targetColumn } = e;
+      const { target } = e;
       const ref = byName.get(target);
-      if (!ref || fields.has(target) || !links.some((r) => sameLink(e, r))) return null;
+      if (!ref || fields.has(target) || !pairs.every((p) => links.some((r) => sameLink(p, r)))) return null;
       const { sheet, t } = ref;
       const r = tableDataRange(t);
       if (!bounded(r, sheet)) return null;
@@ -68,7 +79,7 @@ export function projectModel(model, spec, headers, records, cell) {
       if (
         labels.some((h) => !h) ||
         new Set(labels.map(itemKey)).size !== labels.length ||
-        headers.length + labels.length > 16384
+        baseWidth + labelsOut.length + labels.length > 16384
       )
         return null;
       const pinned = e.labels || labels;
@@ -76,29 +87,54 @@ export function projectModel(model, spec, headers, records, cell) {
       const mapping = pinned.map((h) => indexes.get(itemKey(h)));
       if (mapping.includes(undefined) || new Set(mapping).size !== mapping.length) return null;
       const parent = fields.get(source);
-      const src = parent.labels.findIndex((h) => itemKey(h) === itemKey(sourceColumn)),
-        dst = indexes.get(itemKey(targetColumn)) ?? -1;
-      if (src < 0 || dst < 0) return null;
+      const from = pairs.map((p) => parent.labels.findIndex((h) => itemKey(h) === itemKey(p.sourceColumn)));
+      const to = pairs.map((p) => indexes.get(itemKey(p.targetColumn)));
+      if (
+        from.some((i) => i < 0) ||
+        to.includes(undefined) ||
+        new Set(from).size !== pairs.length ||
+        new Set(to).size !== pairs.length
+      )
+        return null;
+      const tuple = (values) =>
+        values.some((v) => v == null || v === "") ? null : JSON.stringify(values.map(itemKey));
       const index = new Map();
       for (let i = r.top + 1; i <= r.bottom; i++) {
-        const key = cell(sheet, i, r.left + dst);
-        if (key == null || key === "") continue;
-        if (index.has(itemKey(key))) return null;
-        index.set(itemKey(key), i);
+        const k = tuple(to.map((c) => cell(sheet, i, r.left + c)));
+        if (k == null) continue;
+        if (index.has(k)) return null;
+        index.set(k, i);
       }
-      fields.set(target, { labels: pinned, offset: headers.length });
-      edges.push({ source, target, sourceColumn, targetColumn, labels: pinned });
-      for (const label of pinned) headers.push(target + "." + label);
-      for (const row of records) {
-        const i = index.get(itemKey(row[parent.offset + src]));
-        for (const c of mapping) row.push(i === undefined ? null : (cell(sheet, i, r.left + c) ?? null));
+      fields.set(target, { labels: pinned, offset: baseWidth + labelsOut.length });
+      // Additional key pairs share one projection. Keeping each pair as an
+      // edge makes round-trip connection identity and field offsets stable.
+      pairs.forEach(({ sourceColumn, targetColumn }, i) =>
+        edges.push({
+          source,
+          target,
+          sourceColumn,
+          targetColumn,
+          labels: i === 0 ? pinned : [],
+        }),
+      );
+      for (const label of pinned) labelsOut.push(target + "." + label);
+      for (const [j, row] of records.entries()) {
+        const key = tuple(
+          from.map((c) => {
+            const at = parent.offset + c;
+            return at < baseWidth ? row[at] : extra[j][at - baseWidth];
+          }),
+        );
+        const i = index.get(key);
+        for (const c of mapping) extra[j].push(i === undefined ? null : (cell(sheet, i, r.left + c) ?? null));
       }
     }
   }
   if (spec.modelEdges && edges.length !== spec.modelEdges.length) return null;
+  headers.push(...labelsOut);
+  for (const [j, row] of records.entries()) row.push(...extra[j]);
   return edges;
 }
-
 // Each exported native cache needs a rectangular source. Use a separate,
 // explicitly named snapshot. Reuse identical snapshots, never overwrite
 // an existing user sheet, and preserve the live joins separately in CWS.

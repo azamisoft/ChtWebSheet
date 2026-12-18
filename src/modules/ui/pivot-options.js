@@ -29,6 +29,10 @@ export const optionsText = {
   end: ["終了日", "End date", "结束日期"],
   noDate: ["日付フィールドがありません", "No dates in this source", "数据源中没有日期"],
   normal: ["標準", "Normal", "常规"],
+  index: ["指数", "Index", "指数"],
+  parentRowPct: ["親行集計に対する比率", "% of parent row total", "父行汇总百分比"],
+  parentColumnPct: ["親列集計に対する比率", "% of parent column total", "父列汇总百分比"],
+  runningPct: ["累計比率", "% running total", "累计百分比"],
   totalPct: ["総計に対する比率", "% of grand total", "总计百分比"],
   rowPct: ["行集計に対する比率", "% of row total", "行总计百分比"],
   columnPct: ["列集計に対する比率", "% of column total", "列总计百分比"],
@@ -233,10 +237,10 @@ export function renderOptions(ctx) {
     const strip = el(block, "div", null, "pivot-strip");
     for (const [key, range] of ranges) {
       const b = btn(strip, key, (e) => {
-        if (e.shiftKey && t.start)
+        if (e.shiftKey && (t.start || t.end))
           set({
-            start: range.start < t.start ? range.start : t.start,
-            end: range.end > t.end ? range.end : t.end,
+            start: !t.start || range.start < t.start ? range.start : t.start,
+            end: !t.end || range.end > t.end ? range.end : t.end,
           });
         else set(range);
       });
@@ -334,7 +338,7 @@ export function renderOptions(ctx) {
     options(line, "show-" + i, presentations, v.show || "normal", (show) =>
       apply((n) => (n.values[i].show = show)),
     );
-    if (["running", "rank", "rankAsc", "difference", "changePct", "yoy"].includes(v.show))
+    if (["running", "runningPct", "rank", "rankAsc", "difference", "changePct", "yoy"].includes(v.show))
       options(
         line,
         "base-" + i,

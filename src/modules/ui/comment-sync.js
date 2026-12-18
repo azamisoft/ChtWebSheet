@@ -1,7 +1,7 @@
 // Explicit, tab-local opt-in for an existing Excel discussion. Only newly
 // posted replies and state changes are shared. Never send a sheet or an ACL.
 import { guid, discussionId } from "../workbook/discussion-id.js";
-let active;
+const rooms = new Map();
 export function syncLabel(key) {
   const lang = document.documentElement.lang;
   const labels = {
@@ -24,22 +24,30 @@ function channelKey(sheet, row, col, root) {
 export function discussionState(model, sheet, row, col, root) {
   const key = channelKey(sheet, row, col, root);
   if (!key) return null;
-  return active?.model.deref() === model && active.key === key;
+  const room = rooms.get(key);
+  return room?.model.deref() === model && room.sheet.deref() === sheet;
 }
-function close() {
-  active?.channel.close();
-  active = undefined;
+function close(room) {
+  if (rooms.get(room.key) !== room) return;
+  rooms.delete(room.key);
+  room.channel.close();
+}
+function closeAll() {
+  for (const room of rooms.values()) close(room);
 }
 export function toggleDiscussion(model, sheet, row, col, root, receive) {
-  const enabled = discussionState(model, sheet, row, col, root);
-  close();
-  if (enabled !== false) return;
   const key = channelKey(sheet, row, col, root);
+  if (!key) return;
+  for (const room of rooms.values()) {
+    if (room.model.deref() !== model || !room.sheet.deref()) close(room);
+  }
+  if (rooms.has(key)) return close(rooms.get(key));
   const channel = new BroadcastChannel(key);
-  const room = (active = { model: new WeakRef(model), key, channel, latest: "", clock: 0 });
+  const room = { model: new WeakRef(model), sheet: new WeakRef(sheet), key, channel, latest: "", clock: 0 };
+  rooms.set(key, room);
   channel.onmessage = ({ data }) => {
-    if (room !== active) return;
-    if (!room.model.deref()) return close();
+    if (rooms.get(key) !== room) return;
+    if (!room.model.deref() || !room.sheet.deref()) return close(room);
     const { id, seq, resolved, reply } = data || {};
     if (!discussionId(id) || typeof resolved !== "boolean" || !Number.isSafeInteger(seq) || seq <= 0) return;
     if (
@@ -56,16 +64,19 @@ export function toggleDiscussion(model, sheet, row, col, root, receive) {
     const incoming = reply
       ? { id, author: reply.author, text: reply.text, createdAt: reply.createdAt, parentId: root }
       : null;
-    if (!receive(row, col, root, incoming, newer ? resolved : undefined)) return close();
+    if (!receive(row, col, root, incoming, newer ? resolved : undefined, room.sheet.deref()))
+      return close(room);
     room.clock = Math.max(room.clock, seq);
     if (newer) room.latest = stamp;
   };
 }
 export function publishDiscussion(model, sheet, row, col, comment, reply) {
-  if (!active || !discussionState(model, sheet, row, col, comment.replies[0]?.id)) return;
+  const root = comment.replies[0]?.id;
+  if (!discussionState(model, sheet, row, col, root)) return;
+  const active = rooms.get(channelKey(sheet, row, col, root));
   const id = reply?.id || guid();
   const seq = ++active.clock;
   active.latest = String(seq).padStart(16, "0") + id;
   active.channel.postMessage({ id, seq, resolved: !!comment.resolved, reply });
 }
-if (typeof window !== "undefined") window.addEventListener("pagehide", close);
+if (typeof window !== "undefined") window.addEventListener("pagehide", closeAll);

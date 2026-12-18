@@ -135,6 +135,14 @@ async function book(t, structured = false, dates = false) {
       cell.numFmt = "yyyy-mm-dd";
     });
   }
+  if (structured === "composite")
+    s.addTable({
+      name: "Areas",
+      ref: "G1",
+      headerRow: true,
+      columns: [{ name: "Region" }, { name: "Cost" }, { name: "Area" }],
+      rows: records.map(([region, , , cost]) => [region, cost, [11, 30].includes(cost) ? "West" : "East"]),
+    });
   if (structured === "related")
     s.addTable({
       name: "Areas",
@@ -148,7 +156,11 @@ async function book(t, structured = false, dates = false) {
       ],
     });
   await open("sales.xlsx", await w.xlsx.writeBuffer());
-  if (structured === "related") {
+  for (const key of structured === "composite"
+    ? ["Region", "Cost"]
+    : structured === "related"
+      ? ["Region"]
+      : []) {
     await p.click('[data-ribbon-tab="data"]');
     await p.click('[data-ribbon-command="data-relationships"]');
     await p.click('[data-data-dialog-action="relationship-new"]');
@@ -157,7 +169,7 @@ async function book(t, structured = false, dates = false) {
       ["target", 1],
     ]) {
       await p.locator('[data-data-field="' + side + 'TableKey"]').selectOption({ index });
-      await p.locator('[data-data-field="' + side + 'Column"]').selectOption("Region");
+      await p.locator('[data-data-field="' + side + 'Column"]').selectOption(key);
     }
     await p.click('[data-data-dialog-action="relationship-ok"]');
     await p.click('[data-data-dialog="relationships"] [data-data-dialog-action="cancel"]');
@@ -699,6 +711,10 @@ test("P1B page filters, outline and value display modes survive native round tri
   for (const [mode, re, result] of [
     ["rank", /pivotShowAs="rankDescending"/, 1],
     ["running", /showDataAs="runTotal"/, 40],
+    ["runningPct", /pivotShowAs="percentOfRunningTotal"/, "100.00%"],
+    ["parentRowPct", /pivotShowAs="percentOfParentRow"/, "75.00%"],
+    ["parentColumnPct", /pivotShowAs="percentOfParentCol"/, "100.00%"],
+    ["index", /showDataAs="index"/, 1],
     ["changePct", /showDataAs="percentDiff"/, "200.00%"],
   ]) {
     await tool("show");
@@ -927,5 +943,66 @@ test("Refreshing linked slicers drops retired members without widening the other
     await check({ A2: "North", C2: 30, A3: "" });
     assert.equal(await panel.locator('[data-slicer="0"] [aria-pressed=true]').textContent(), "North");
   }
+  assert.deepEqual(errors, []);
+});
+
+test("Parent percentages use original measures even without visible subtotals", () => {
+  const input = [
+    ["A", 10, "Jan", 1],
+    ["A", 30, "Jan", 2],
+    ["A", 40, "Feb", 3],
+    ["B", 80, "Jan", 4],
+  ];
+  const compute = (rows, columns, show) =>
+    reportMatrix(
+      { ...base, rows, columns, values: [{ field: 1, op: "AVERAGE", show }] },
+      fields,
+      input,
+      (k) => k,
+    );
+  const row = compute([0, 2], [], "parentRowPct");
+  const col = compute([], [0, 2], "parentColumnPct");
+  assert.deepEqual(
+    row.slice(1).map((r) => r.at(-1)),
+    [1.5, 0.75, 1],
+  );
+  assert.deepEqual(col[1].slice(-3), [1.5, 0.75, 1]);
+});
+
+test("Open timeline bounds survive native reopen and extend to new dates on refresh", async (t) => {
+  const { panel, tool, option, save, open, tab, edit, check, errors } = await book(t, false, "mixed");
+  const d = await tool("timeline");
+  await option("timeline").selectOption("2");
+  await d.getByText("+", { exact: true }).click();
+  const bound = (key) => d.locator('[data-pivot-input="' + key + '"]');
+  await bound("start").fill("2025-01-01");
+  await d.getByText("適用", { exact: true }).click();
+  await tab(0);
+  const bytes = await save();
+  await nativeDefinition("open-calendar", bytes);
+  await open("open-calendar.xlsx", bytes);
+  await edit("C3", "2026-05-01");
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await tool("timeline");
+  assert.equal(await bound("end").inputValue(), "");
+  await check({ A2: "North", C2: 20, A3: "South", C3: 80 });
+  assert.deepEqual(errors, []);
+});
+
+test("A two-key pivot relationship reloads as one dimension and refreshes on the full key", async (t) => {
+  const { panel, add, edit, tab, check, save, open, errors } = await book(t, "composite");
+  assert.equal(await panel.locator('.pivot-fields [data-field="6"]').textContent(), "Areas.Area");
+  await add(6, "rows");
+  await panel.locator("[data-pivot-zone=rows] .pivot-remove").first().click();
+  await check({ A2: "East", C2: 90, A3: "West", C3: 60 });
+  await tab(0);
+  const bytes = await save();
+  await nativeDefinition("model-composite", bytes);
+  await open("joined.xlsx", bytes);
+  await edit("I4", "East");
+  await tab(1);
+  await panel.locator("[data-pivot-refresh]").click();
+  await check({ C2: 110, C3: 40 });
   assert.deepEqual(errors, []);
 });

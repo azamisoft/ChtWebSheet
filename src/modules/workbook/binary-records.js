@@ -1,5 +1,15 @@
-// In-place scalar edits keep formula token arrays, drawings, OLE streams,
-// names and other unmodelled records. Never resize or insert a BIFF record.
+// Patch only recognized scalar records. Keep all formula tokens and opaque streams.
+import { compoundWriter } from "./compound-stream.js";
+import {
+  binarySheets,
+  legacyString,
+  legacyTable,
+  putLegacyString,
+  records,
+  inlineString,
+  patchShared,
+  rewrite,
+} from "./binary-text.js";
 import JSZip from "jszip";
 const view = (a) => new DataView(a.buffer, a.byteOffset, a.byteLength);
 function setCell(d, edits, row, col, type, offset, size) {
@@ -35,21 +45,18 @@ function patchLegacy(lib, bytes, changes) {
   const stream = lib.CFB.find(cfb, "/Workbook") || lib.CFB.find(cfb, "/Book");
   if (!stream) return;
   const raw = new Uint8Array(stream.content);
-  // Only modify a contiguous unambiguous stream. Fragmented compound files
-  // require a general writer and retain the regular loss warning.
-  let start = -1;
-  for (let i = 0; i <= bytes.length - raw.length; i += 64) {
-    if (bytes[i] !== raw[0] || !raw.every((n, j) => n === bytes[i + j])) continue;
-    if (start >= 0) return;
-    start = i;
-  }
-  if (start < 0) return;
-  const d = view(bytes.subarray(start, start + raw.length)),
-    sheets = [];
+  const write = compoundWriter(bytes, cfb, stream, raw);
+  if (!write) return;
+  const d = view(raw),
+    sheets = [],
+    uses = new Map();
+  let strings;
   for (let pos = 0; pos + 4 <= raw.length; ) {
     const id = d.getUint16(pos, true),
       len = d.getUint16(pos + 2, true);
     pos += 4;
+    if (pos + len > raw.length) return;
+    if (id === 0xfc) strings = legacyTable(d, pos, len);
     if (id === 0x2f) return; // FILEPASS
     if (id === 0x85) sheets.push(d.getUint32(pos, true));
     if (id === 10) break;
@@ -57,11 +64,25 @@ function patchLegacy(lib, bytes, changes) {
   }
   if (sheets.length !== changes.length) return;
   for (const [i, pending] of changes.entries()) {
-    for (let pos = sheets[i]; pending.size && pos + 4 <= raw.length; ) {
+    for (let pos = sheets[i]; pos + 4 <= raw.length; ) {
       const id = d.getUint16(pos, true),
         len = d.getUint16(pos + 2, true);
       pos += 4;
       if (id === 10) break;
+      if (pos + len > raw.length) return;
+      if (id === 0xfd || id === 0x204) {
+        const key = d.getUint16(pos, true) + 1 + ":" + (d.getUint16(pos + 2, true) + 1);
+        const edit = pending.get(key);
+        if (id === 0xfd && len === 10) {
+          const index = d.getUint32(pos + 6, true);
+          if (!uses.has(index)) uses.set(index, []);
+          uses.get(index).push({ offset: pos + 6, edit });
+          if (edit) pending.delete(key);
+        } else if (id === 0x204 && edit) {
+          if (!putLegacyString(d, legacyString(d, pos + 6, pos + len), edit)) return;
+          pending.delete(key);
+        }
+      }
       if ([0x203, 0x27e, 0xbd, 0x205].includes(id)) {
         const row = d.getUint16(pos, true),
           col = d.getUint16(pos + 2, true);
@@ -75,52 +96,103 @@ function patchLegacy(lib, bytes, changes) {
     }
     if (pending.size) return;
   }
-  return bytes;
+  // A shared label may belong to multiple cells and worksheets.
+  // Redirect to an existing value first, then update unshared slots.
+  const byValue = new Map(strings?.map((s, i) => [s.value, i]));
+  const reserved = new Set(),
+    replacements = [];
+  for (const [index, refs] of uses) {
+    for (const { offset, edit } of refs) {
+      if (!edit) {
+        reserved.add(index);
+        continue;
+      }
+      if (strings?.[index]?.value !== edit.before) return;
+      const target = byValue.get(edit.after);
+      if (target !== undefined) {
+        d.setUint32(offset, target, true);
+        reserved.add(target);
+      } else replacements.push({ index, edit });
+    }
+  }
+  const applied = new Map();
+  for (const { index, edit } of replacements) {
+    if (reserved.has(index) || (applied.has(index) && applied.get(index) !== edit.after)) return;
+    if (!putLegacyString(d, strings[index], edit)) return;
+    applied.set(index, edit.after);
+  }
+  return write();
 }
-async function patchModern(bytes, changes) {
+
+async function patchModern(bytes, changes, model) {
   const z = await JSZip.loadAsync(bytes);
-  if (Object.keys(z.files).some((f) => /^_xmlsignatures\//i.test(f))) return;
+  const names = Object.keys(z.files);
+  if (names.some((f) => /^_xmlsignatures\//i.test(f))) return;
+  const paths = await binarySheets(z, model);
+  if (!paths || paths.length !== changes.length) return;
+  const indexed = names.some((f) => /binaryIndex/i.test(f));
+  const uses = [],
+    sheets = [];
   for (const [i, pending] of changes.entries()) {
-    if (!pending.size) continue;
-    const path = "xl/worksheets/sheet" + (i + 1) + ".bin";
-    const data = await z.file(path).async("uint8array"),
-      d = view(data);
+    const path = paths[i];
+    const part = z.file(path);
+    if (!part) {
+      if (pending.size) return;
+      continue;
+    }
+    const data = await part.async("uint8array"),
+      edits = [];
     let row = -1,
       col = -1,
-      pos = 0;
-    function variable(limit) {
-      let n = 0;
-      for (let shift = 0; shift < limit; shift += 7) {
-        const b = d.getUint8(pos++);
-        n |= (b & 127) << shift;
-        if (!(b & 128)) return n;
-      }
-      throw Error("Invalid record");
-    }
-    while (pos < data.length && pending.size) {
-      const id = variable(14),
-        size = variable(28);
+      changed = false;
+    for (const record of records(data)) {
+      const { id, d, pos, size } = record;
       if (id === 0) {
         row = d.getUint32(pos, true);
         col = -1;
-      } else if (id >= 1 && id <= 18) {
-        const short = id >= 12,
-          skip = short ? 4 : 8;
-        col = short ? col + 1 : d.getUint32(pos, true);
-        setCell(d, pending, row, col, short ? id - 11 : id, pos + skip, size - skip);
+        continue;
       }
-      pos += size;
+      if (id < 1 || id > 18) continue;
+      const short = id >= 12,
+        skip = short ? 4 : 8,
+        type = short ? id - 11 : id;
+      col = short ? col + 1 : d.getUint32(pos, true);
+      const addr = row + 1 + ":" + (col + 1),
+        edit = pending.get(addr);
+      const offset = pos + skip;
+      if (type === 7 && size === skip + 4) {
+        uses.push({ index: d.getUint32(offset, true), edit, d, offset });
+        if (edit) pending.delete(addr);
+      } else if (type === 6 && edit) {
+        const next = inlineString(data, record, skip, edit);
+        if (!next || (indexed && next.length !== record.end - record.start)) return;
+        edits.push({ ...record, bytes: next });
+        pending.delete(addr);
+      } else if (edit) setCell(d, pending, row, col, type, offset, size - skip);
+      changed ||= !!edit;
     }
     if (pending.size) return;
-    z.file(path, data);
+    if (changed) sheets.push({ path, data, edits });
   }
+  if (uses.some((u) => u.edit) && !(await patchShared(z, uses))) return;
+  for (const { path, data, edits } of sheets) z.file(path, edits.length ? rewrite(data, edits) : data);
   return z.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 export async function patchBinary(lib, file, format, model, changes) {
+  for (const edits of changes)
+    for (const { before, after } of edits.values()) {
+      if (
+        typeof after !== typeof before ||
+        (typeof after === "number" && !Number.isFinite(after)) ||
+        (typeof after === "string" && (after.length > 32767 || after.includes("\0")))
+      )
+        return;
+    }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const pending = changes.map((m) => new Map(m));
-  const result = format === "xls" ? patchLegacy(lib, bytes, pending) : await patchModern(bytes, pending);
+  const result =
+    format === "xls" ? patchLegacy(lib, bytes, pending) : await patchModern(bytes, pending, model);
   if (!result) return;
   // Sheet part numbers need not follow visible sheet order. Verify every edit
   // against the decoded workbook before accepting any patched package.

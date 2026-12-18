@@ -13,7 +13,8 @@ const workbook=new ExcelJS.Workbook();const sheet=workbook.addWorksheet('Invento
 const instrumentation=`
   window.partialTest={
     setup:()=>{Object.assign(aiState(),{user:{id:99117,displayName:'テスト利用者',isDeveloper:false},open:true,tab:'chat',activeSessionId:'99117',sessionsLoaded:true,historyLoaded:true,aiStatus:'ready',panelWidth:370,panelHeight:620});renderCwsAiPanel();},
-    create:async()=>{
+    // Run the fixture under the same exclusive lock as a real task.
+    create:()=>cwsAiWithTabExclusion(async()=>{
       const baseline=runtime.operations.captureTaskWorkbook();
       const record={key:cwsAiRecoveryKey(),operationId:'partial-'+Date.now(),sessionId:cwsAiActiveSessionId(),baseline,requestMessage:'領収書一覧を作成',requestHash:'fixture',workbookKey:'fixture'};
       const ops=[{type:'setCell',sheetName:'Inventory',cell:'A1',value:'変更後'}];
@@ -21,7 +22,7 @@ const instrumentation=`
       const message={id:record.operationId,operationId:record.operationId,role:'assistant',text:'作業は未完了です。',ops,previewId:result.previewId,previewVisible:true,taskStatus:'incomplete',pending:false,operationFinalized:true,opValidation:{valid:false,message:'税額の再確認が必要です。'},visualIssues:[{sheetName:'領収書',reason:'重複候補が1件あります。'}]};
       aiState().messages.push(message);
       await cwsAiOfferPartialResult(message,record);renderCwsAiPanel();return record.operationId;
-    },
+    }),
     debug:()=>({session:cwsAiActiveSessionId(),recordSession:cwsAiRecoveryCache.record?.sessionId,key:cwsAiRecoveryKey(),recordKey:cwsAiRecoveryCache.record?.key,compare:cwsAiPartialState.comparison ? {shown:cwsAiPartialState.comparison.shown,released:cwsAiPartialState.comparison.released,ending:!!cwsAiPartialState.comparison.ending}:null,error:aiState().statusMessage,decisionError:cwsAiRecoveryCache.record?.userDecision?.error}),
     read:()=>({value:runtime.operations.captureTaskWorkbook().sheets[0].cells['1:1']?.raw,record:cwsAiRecoveryCache.record?.userDecision,status:aiState().messages.at(-1)?.taskStatus,done:aiState().messages.at(-1)?.activityDone}),
     reloadDecision:async()=>{aiState().messages=[];cwsAiRecoveryCache={key:'',record:null};renderCwsAiPanel();},
@@ -29,7 +30,7 @@ const instrumentation=`
     recover:async()=>{await cwsAiRecoveryDb('readonly',store=>store.get(cwsAiRecoveryKey()));renderCwsAiPanel();},
   };
 `;
-const bundle=await rolldown({input:'cws-agent/src/agent.js',plugins:[{name:'acceptance-hooks',transform(code,id){if(id.endsWith('/src/modules/history-and-task-state.js'))return {code:code.replace(/async function refreshCwsAiUser\(([^)]*)\) \{/, 'async function refreshCwsAiUser($1) { return;'),map:null};if(!id.endsWith('/src/agent-core.js'))return;return {code:"import {cwsAiOfferPartialResult} from './modules/partial-results.js';\nimport {cwsAiActiveSessionId} from './modules/panel-and-sessions.js';\n"+code.replace('registerCwsAgent();',instrumentation+'\nregisterCwsAgent();'),map:null};}}]});
+const bundle=await rolldown({input:'cws-agent/src/agent.js',plugins:[{name:'acceptance-hooks',transform(code,id){if(id.endsWith('/src/modules/history-and-task-state.js'))return {code:code.replace(/async function refreshCwsAiUser\(([^)]*)\) \{/, 'async function refreshCwsAiUser($1) { return;'),map:null};if(!id.endsWith('/src/agent-core.js'))return;return {code:"import {cwsAiWithTabExclusion} from './modules/tab-exclusion.js';\nimport {cwsAiOfferPartialResult} from './modules/partial-results.js';\nimport {cwsAiActiveSessionId} from './modules/panel-and-sessions.js';\n"+code.replace('registerCwsAgent();',instrumentation+'\nregisterCwsAgent();'),map:null};}}]});
 const {output}=await bundle.generate({format:'iife'});const injected=output[0].code;await bundle.close();
 const browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1280,height:820}});const page=await context.newPage();const errors=[];let inference=0;page.setDefaultTimeout(8000);
 page.on('pageerror',e=>errors.push(e.message));

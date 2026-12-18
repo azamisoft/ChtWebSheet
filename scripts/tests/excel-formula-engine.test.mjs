@@ -198,6 +198,7 @@ test("Iterative dependencies across sheets converge, recompute and report diverg
   s.getCell("A1").value = 12;
   formulas(s, { B1: "(Other!A1+A1)/2", C1: "ROUND(B1*2,2)", D1: "(D1+10)/2", E1: "ROUND(D1,6)" });
   formulas(w.addWorksheet("Other"), { A1: "Sales!B1/2" });
+  formulas(s, { F5: "(F5+ROW()*10+COLUMN())/2", G5: "ROUND(F5,6)", F6: 'IF(F6="ROW()","ROW()","ROW()")' });
   const ui = await session(t);
   await ui.open(
     "cycles.xlsx",
@@ -205,9 +206,9 @@ test("Iterative dependencies across sheets converge, recompute and report diverg
       x.replace("<calcPr ", '<calcPr iterate="1" iterateCount="80" iterateDelta="0.000000000001" '),
     ),
   );
-  await check(ui, { C1: 16, E1: 10 });
+  await check(ui, { C1: 16, E1: 10, G5: 56, F6: "ROW()" });
   await ui.edit("A1", "24");
-  const z = await roundtrip(ui, { C1: 32, E1: 10 }, "iterations");
+  const z = await roundtrip(ui, { C1: 32, E1: 10, G5: 56, F6: "ROW()" }, "iterations");
   assert.match(await z.file("xl/workbook.xml").async("text"), /iterate="1"/);
   await ui.edit("D1", "=D1+1");
   await check(ui, { D1: "#NUM!" });
@@ -301,11 +302,18 @@ test("External workbook cache, range and explicit local refresh preserve relatio
   );
   const ui = await session(t);
   await ui.open("links.xlsx", await b.generateAsync({ type: "nodebuffer" }));
-  const saved = await roundtrip(ui, { A1: 4, A2: 11, A3: "#REF!", A4: "[1]Missing!A1", A5: "#DIV/0!", A6: 55 });
+  const saved = await roundtrip(ui, {
+    A1: 4,
+    A2: 11,
+    A3: "#REF!",
+    A4: "[1]Missing!A1",
+    A5: "#DIV/0!",
+    A6: 55,
+  });
   for (const p of [path, rpath])
     assert.equal(await saved.file(p).async("text"), await b.file(p).async("text"));
   const prices = new ExcelJS.Workbook();
-  prices.addWorksheet("Price List").addRows([[9], [2], [{error:"#N/A"}]]);
+  prices.addWorksheet("Price List").addRows([[9], [2], [{ error: "#N/A" }]]);
   const p = ui.p;
   await p.click('[data-ribbon-tab="data"]');
   await p.click('[data-ribbon-command="data-refresh-menu"]');

@@ -6,6 +6,7 @@ const ext = (uri, node) =>
 export const repeatLabels = () =>
   ext("2946ED86-A175-432A-8AC1-64E0C546D7DE", '<x14:pivotField fillDownLabels="1"/>');
 const display = {
+  index: "index",
   totalPct: "percentOfTotal",
   rowPct: "percentOfRow",
   columnPct: "percentOfCol",
@@ -13,12 +14,18 @@ const display = {
   changePct: "percentDiff",
   running: "runTotal",
 };
-const ranks = { rank: "rankDescending", rankAsc: "rankAscending" };
+const extended = {
+  rank: "rankDescending",
+  rankAsc: "rankAscending",
+  runningPct: "percentOfRunningTotal",
+  parentRowPct: "percentOfParentRow",
+  parentColumnPct: "percentOfParentCol",
+};
 const previous = 1048828;
 export function dataPresentation(value, layout, native) {
   const { show } = value;
   if (!show || show === "normal") return "/>";
-  const relative = ["difference", "changePct", "running", "rank", "rankAsc"].includes(show);
+  const relative = ["difference", "changePct", "running", "runningPct", "rank", "rankAsc"].includes(show);
   const id = value.base ?? layout.rows.at(-1) ?? layout.columns.at(-1);
   const base = [...native.rows, ...native.columnsAxis].findLast((i) => native.columns[i].source === id);
   const attrs =
@@ -28,9 +35,9 @@ export function dataPresentation(value, layout, native) {
     (show.endsWith("Pct") ? ' numFmtId="10"' : "");
   return (
     attrs +
-    (ranks[show]
+    (extended[show]
       ? ">" +
-        ext("E15A36E0-9728-4E99-A89B-3F7291B0FE68", '<x14:dataField pivotShowAs="' + ranks[show] + '"/>') +
+        ext("E15A36E0-9728-4E99-A89B-3F7291B0FE68", '<x14:dataField pivotShowAs="' + extended[show] + '"/>') +
         "</dataField>"
       : "/>")
   );
@@ -39,8 +46,8 @@ export function readPresentation(node) {
   const raw = node.getAttribute("showDataAs");
   const rank = node.getElementsByTagNameNS(x14, "dataField")[0]?.getAttribute("pivotShowAs");
   if (!rank && (!raw || raw === "normal")) return {};
-  const show = Object.keys(rank ? ranks : display).find((k) =>
-    rank ? ranks[k] === rank : display[k] === raw,
+  const show = Object.keys(rank ? extended : display).find((k) =>
+    rank ? extended[k] === rank : display[k] === raw,
   );
   if (
     !show ||
@@ -49,7 +56,7 @@ export function readPresentation(node) {
     throw Error("Unsupported reference member");
   return {
     show,
-    ...(["difference", "changePct", "running", "rank", "rankAsc"].includes(show)
+    ...(["difference", "changePct", "running", "runningPct", "rank", "rankAsc"].includes(show)
       ? { base: Number(node.getAttribute("baseField")) }
       : {}),
   };

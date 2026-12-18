@@ -1030,18 +1030,21 @@ function annotationPopupPosition(sheet, row, col) {
 function mayComment(sheet) {
   return ensureSheetProtectionPermission(sheet,"allowEditObjects","保護されたシートではコメントを変更できません。");
 }
-function receiveDiscussion(row,col,root,reply,resolved){
-  const sheet=state.model && activeSheet(),cell=sheet?.cells[cellKey(row,col)];
+function receiveDiscussion(row,col,root,reply,resolved,sheet){
+  const sheetIndex=state.model?.sheets?.indexOf(sheet) ?? -1;
+  if(sheetIndex < 0) return false;
+  const cell=sheet?.cells[cellKey(row,col)];
   if (!cell?.comment || !discussionState(state.model,sheet,row,col,root) || !mayComment(sheet))return false;
   const replies=normalizeCommentReplies(cell.comment);
   if(replies[0]?.id!==root)return false;
   if(reply && replies.some(r=>r.id===reply.id))return true;
-  const point={sheetIndex:state.activeSheetIndex,row,col},range=normalizeRange(point,point);
+  const point={sheetIndex,row,col},range=normalizeRange(point,point);
   const before=captureCellsForHistory(sheet,range);
   if(reply)replies.push(reply);
   cell.comment={replies,resolved:resolved??cell.comment.resolved,updatedAt:new Date().toISOString()};
-  pushHistory({sheetIndex:state.activeSheetIndex,before,after:captureCellsForHistory(sheet,range),
+  pushHistory({sheetIndex,before,after:captureCellsForHistory(sheet,range),
     selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメント同期"});
+  if (sheetIndex!==state.activeSheetIndex) return true;
   const popup=document.querySelector("#cellCommentThreadPopup");
   if(popup && +popup.dataset.row===row && +popup.dataset.col===col){
     const draft=popup.querySelector("textarea").value;
