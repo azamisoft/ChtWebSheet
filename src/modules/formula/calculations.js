@@ -313,8 +313,10 @@ function webSheetFormulaWildcardRegex(pattern) {
 // Criteria allow decimal and properly grouped numeric text. A separator
 // inside a code ("1,2") must never silently turn it into a different key.
 function criterionNumber(text) {
+  const percent = text.endsWith("%");
+  if (percent) text = text.slice(0, -1);
   if (!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(text)) return null;
-  const n = Number(text.replaceAll(",", ""));
+  const n = Number(text.replaceAll(",", "")) / (percent ? 100 : 1);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -329,7 +331,8 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const targetText = match ? match[2] : text;
   const hasWildcard = (operator === "=" || operator === "<>") && /[*?]|~~/u.test(targetText);
   const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
-  const numericTarget = criterionNumber(targetText);
+  // Only ignore spacing after the operator for a valid numeric operand.
+  const numericTarget = criterionNumber(match ? targetText.trimStart() : targetText);
   return (value) => {
     if (value instanceof CellError) {
       const equal = errorCode(value) === targetText.toUpperCase();
@@ -4367,7 +4370,24 @@ function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0
 
 
 
+// Use the same axis for spill allocation and evaluation. An invalid
+// result must not reserve neighboring cells or mask #VALUE! with #SPILL!.
+function xlookupAxis(lookup, result) {
+  if (!lookup || !result?.width || !result.height) return null;
+  if (lookup.width === 1 && lookup.height === result.height) return "rows";
+  if (lookup.height === 1 && lookup.width === result.width) return "columns";
+  return null;
+}
+
 function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
+  const lookupData = webSheetFormulaMatrix(lookupArray);
+  const returnData = webSheetFormulaMatrix(returnArray);
+  const lookupDims = webSheetFormulaMatrixDimensions(lookupData);
+  const returnDims = webSheetFormulaMatrixDimensions(returnData);
+  // The lookup axis must align even for a missing key or an early match.
+  // The other axis is free to spill multiple columns (or rows).
+  const axis = xlookupAxis(lookupDims, returnDims);
+  if (!axis) return [[webSheetFormulaError(ErrorType.VALUE)]];
   const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
   if (match.error) return [[match.error]];
   if (match.index < 0) {
@@ -4375,24 +4395,8 @@ function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifN
     return [[ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL ? webSheetFormulaError(ErrorType.NA) : ifNotFound]];
   }
 
-  const lookupData = webSheetFormulaMatrix(lookupArray);
-  const returnData = webSheetFormulaMatrix(returnArray);
-  const lookupDims = webSheetFormulaMatrixDimensions(lookupData);
-  const returnDims = webSheetFormulaMatrixDimensions(returnData);
-  if (!returnDims.height || !returnDims.width) return [[webSheetFormulaError(ErrorType.VALUE)]];
-
-  if (lookupDims.height === 1 && lookupDims.width > 1) {
-    if (returnDims.height === 1) return [[returnData[0]?.[match.index] ?? webSheetFormulaError(ErrorType.NA)]];
-    return returnData.map((row) => [row[match.index] ?? ""]);
-  }
-
-  if (returnDims.height > match.index) {
-    const row = returnData[match.index] || [];
-    return [row.length ? row : [""]];
-  }
-
-  const flattened = webSheetFormulaFlattenValues(returnArray).map(webSheetFormulaRawValue);
-  return [[flattened[match.index] ?? webSheetFormulaError(ErrorType.NA)]];
+  if (axis === "columns") return returnData.map((row) => [row[match.index] ?? ""]);
+  return [returnData[match.index]];
 }
 
 
@@ -5092,6 +5096,7 @@ export {
   webSheetFormulaXirr,
   webSheetFormulaXlookupMatrix,
   webSheetFormulaXlookupResult,
+  xlookupAxis,
   webSheetFormulaXnpv,
   webSheetFormulaYearFrac,
   webSheetFormulaYieldDisc,

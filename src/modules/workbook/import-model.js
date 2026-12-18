@@ -1995,7 +1995,7 @@ function normalizePersistedWorkbookModel(model) {
     materializeSheetStyleTable(sheet);
     normalizeSheetStyleRanges(sheet);
     ensureSheetSize(sheet, targetRows, targetCols);
-    normalizePersistedSheetDateCells(sheet);
+    normalizePersistedSheetDateCells(sheet, sourceVersion < 9);
     compactSheetDefaultCellCss(sheet);
     internSheetCellStyles(sheet);
   });
@@ -2677,8 +2677,22 @@ function normalizedPaneActivePane(value, rows = 0, columns = 0) {
 
 
 
-function normalizePersistedSheetDateCells(sheet) {
-  Object.values(sheet?.cells || {}).forEach(normalizePersistedCellDateValues);
+function normalizePersistedSheetDateCells(sheet, legacy = false) {
+  for (const cell of Object.values(sheet?.cells || {})) {
+    // A date mask alone cannot distinguish a literal string from an old
+    // serialized Date. Even a newer snapshot can contain a contaminated
+    // ISO value paired with Date.toString() for the same instant.
+    if (legacy || cell?.raw instanceof Date || cell?.cached instanceof Date) {
+      normalizePersistedCellDateValues(cell);
+      continue;
+    }
+    if (!cell || cell.formula || !isDateFormat(cell.numFmt) || !isJsDateDisplayString(cell.cached)) continue;
+    if (typeof cell.raw !== "string" || !isIsoDateTimeString(cell.raw)) continue;
+    const time = Date.parse(cell.raw);
+    if (Number.isFinite(time) && Math.floor(time / 1000) === Math.floor(Date.parse(cell.cached) / 1000)) {
+      normalizePersistedCellDateValues(cell);
+    }
+  }
 }
 
 
@@ -2754,22 +2768,20 @@ function parsePersistedDateString(text) {
     const date = new Date(source);
     return Number.isNaN(date.getTime()) ? null : date;
   }
-  const japaneseDate = source.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  const japaneseDate = source.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?/);
   if (japaneseDate) {
-    const [, year, month, day, hour = "0", minute = "0", second = "0"] = japaneseDate;
-    return localDateFromPersistedParts(year, month, day, hour, minute, second);
+    return localDateFromPersistedParts(...japaneseDate.slice(1));
   }
-  const slashDate = source.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?)?$/);
+  const slashDate = source.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
   if (slashDate) {
-    const [, year, month, day, hour = "0", minute = "0", second = "0"] = slashDate;
-    return localDateFromPersistedParts(year, month, day, hour, minute, second);
+    return localDateFromPersistedParts(...slashDate.slice(1));
   }
   return null;
 }
 
 
 
-function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0", second = "0") {
+function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0", second = "0", fraction = "") {
   const y = Number(year);
   const m = Number(month);
   const d = Number(day);
@@ -2795,7 +2807,7 @@ function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0",
   ) {
     return null;
   }
-  const date = new Date(y, m - 1, d, h, min, sec);
+  const date = new Date(y, m - 1, d, h, min, sec, Number(fraction.padEnd(3, "0")));
   if (
     date.getFullYear() !== y ||
     date.getMonth() !== m - 1 ||
@@ -3035,7 +3047,6 @@ function currentWorkbookSnapshot() {
     return { ...state.cwsAgentPersistenceSnapshot, savedAt: new Date().toISOString() };
   }
   const host = $sheetHost[0];
-  normalizeWorkbookDateCellsForPersistence(state.model);
   return {
     version: PERSISTENCE_SNAPSHOT_VERSION,
     savedAt: new Date().toISOString(),
@@ -3052,12 +3063,6 @@ function currentWorkbookSnapshot() {
       left: host?.scrollLeft || 0,
     },
   };
-}
-
-
-
-function normalizeWorkbookDateCellsForPersistence(model) {
-  (model?.sheets || []).forEach(normalizePersistedSheetDateCells);
 }
 
 
@@ -3639,7 +3644,6 @@ export {
   normalizeWorkbookAssets,
   normalizeWorkbookCalcProperties,
   normalizeWorkbookCustomView,
-  normalizeWorkbookDateCellsForPersistence,
   normalizeWorkbookImageAsset,
   normalizeWorkbookProperties,
   normalizeWorkbookViewModel,

@@ -360,6 +360,11 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
       columnName, mac, spillFor, errorCode,
+      expectedCache(sheet, cell) {
+        // Manual calculation may intentionally retain an older result.
+        if (model.calcProperties?.calcMode === "manual" || cell.dataTableFormula) return;
+        return liveFormulaResult(sheet, getSheetId(sheet.name), cell, {});
+      },
       expectedSerial(cell) {
         if (!isDateFormat(cell.numFmt)) return;
         return mac && isCalendarFormat(cell.numFmt) ? excelSerial1900To1904(cell.raw) : cell.raw;

@@ -117,6 +117,21 @@ foreach (var (key, first, count) in new (string, int, int)[] {
     ("serial1900",1,3), ("serial1904",1,3), ("duration1900",1,1), ("duration1904",1,1),
     ("stamp",0,2), ("arrays",0,3), ("modern",0,2), ("formats",0,2), ("runstyle",0,2), ("guard0",1,2),
 }) names = [.. names, .. Enumerable.Range(first,count).Select(i => $"serials-{key}-{i}")];
+// Typed-value diagnostics. All output formula cells must have a typed cache.
+foreach (var (key, count, phases) in new (string, int, int)[] {
+    ("ratios",16,2), ("criteriaList",15,2), ("partialKeys",13,2),
+    ("dimensions",16,1), ("datetime",19,1), ("clock",14,1), ("pct",10,1),
+    ("styles1900",18,2), ("styles1904",18,2), ("paste1900",18,1), ("paste1904",18,1),
+    ("values1900",29,1), ("values1904",29,1), ("verify-all",39,1),
+    ("verify-values",37,1), ("verify-valuesNumberFormats",37,1),
+}) {
+    for (int i = 0; i < phases; i++) {
+        var keyName = $"typed-{key}-{i}";
+        semanticFormulas.Add(keyName, count);
+        names = [.. names, keyName];
+    }
+}
+names = [.. names, "typed-formats-0", "typed-formats-1"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -204,7 +219,7 @@ foreach (var path in paths)
           .Where(c=>c.CellFormula != null).All(c=>c.CellValue != null && !c.CellFormula!.Text.Contains("CWS",StringComparison.OrdinalIgnoreCase)),
       var name when name.StartsWith("serials-arrays-") => Nodes(sheets[0],"f")==14 &&
         sheets[0].Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().Count(c=>c.CellMetaIndex!=null)==7,
-      var name when name.StartsWith("serials-formats-") || name.StartsWith("serials-runstyle-") =>
+      var name when name.StartsWith("typed-formats-") || name.StartsWith("serials-formats-") || name.StartsWith("serials-runstyle-") =>
         book.SharedStringTablePart is {} strings && Nodes(strings,"strike")>0 && Nodes(strings,"vertAlign")>=2,
       var name when name.StartsWith("serials-guard0-") => Nodes(sheets[0],"sheetProtection")==1,
       var name when name.StartsWith("serials-") => Nodes(sheets[0],"f")>0,

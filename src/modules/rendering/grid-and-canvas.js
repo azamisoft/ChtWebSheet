@@ -1,3 +1,4 @@
+import { setNumberFormat as applyCellNumberFormat } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { sparklineForDisplay } from "../workbook/excel-cell-objects.js";
@@ -643,7 +644,7 @@ function applyCellFormat(sheet, row, col, format = {}) {
   cell.hasFill = Boolean(format.hasFill);
   cell.hasFontColor = Boolean(format.hasFontColor);
   cell.borders = cloneCellBorders(format.borders || {});
-  cell.numFmt = format.numFmt || "";
+  applyCellNumberFormat(cell, format.numFmt);
   if (format.protection) cell.protection = cloneJsonLikeValue(format.protection);
   else delete cell.protection;
   if (cssPatchResetsCellRichText(cell.css || {})) delete cell.richText;
@@ -843,36 +844,6 @@ function applyNumberFormatToSelection(numFmt, label) {
   renderSheet();
   updateFormulaBarForSelection();
   setStatus(`${labelText} に表示形式を適用しました：${label}`);
-}
-
-
-
-function applyCellNumberFormat(cell, numFmt) {
-  if (!cell) return;
-  const nextNumFmt = String(numFmt || "");
-  const previousNumFmt = String(cell.numFmt || "");
-  if (isDateFormat(nextNumFmt)) {
-    normalizeCellDateValueForNumberFormat(cell, nextNumFmt);
-  }
-  cell.numFmt = nextNumFmt;
-  if (nextNumFmt !== previousNumFmt && cellCanRecomputeDisplayText(cell)) {
-    cell.display = "";
-  }
-}
-
-
-
-function normalizeCellDateValueForNumberFormat(cell, numFmt) {
-  if (!cell || !isDateFormat(numFmt)) return;
-  const serial =
-    dateSerialFromValueForNumberFormat(cell.raw, numFmt) ??
-    dateSerialFromValueForNumberFormat(cell.cached, numFmt) ??
-    dateSerialFromValueForNumberFormat(cell.display, numFmt);
-  if (serial == null) return;
-  if (cell.formula) cell.cached = serial;
-  else cell.raw = serial;
-  if (cell.cached != null && !cell.formula) cell.cached = serial;
-  if (cell.display) cell.display = "";
 }
 
 
@@ -3701,7 +3672,6 @@ export {
   mergeSelection,
   mergeSelectionForSheetGroup,
   mergeSheetRange,
-  normalizeCellDateValueForNumberFormat,
   normalizeRichTextLineEndings,
   numberFormatForRibbon,
   numberFormatWithDecimals,

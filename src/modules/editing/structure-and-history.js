@@ -1,3 +1,4 @@
+import { workbookLiteral, setNumberFormat } from "../workbook/typed-values.js";
 import { inheritedCell } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import { shiftQueryOutputs } from "../data/query-output.js";
@@ -69,7 +70,6 @@ import {
   affectedSheetIndexesForGroupedRanges,
   coerceUserInput,
   expandRangeForMerges,
-  getDisplayForCell,
   invalidateFormulaSpillAnchorCache,
   invalidateSheetUsedRangeCache,
   materializeSelectionRange,
@@ -260,34 +260,26 @@ function pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, so
     return;
   }
   pasteClipboardCellFormat(sheet, row, col, sourceCell);
-  const value = pasteDisplayValueFromClipboardCell(clipboard, sourceCell, sourceOffset.row, sourceOffset.col);
+  const value = pasteScalarFromClipboardCell(sourceCell);
   const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation);
-  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value);
+  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value, { literal: true, workbookValue: true });
 }
 
 
 
 function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special) {
-  let content = null;
-  if (special.mode === "values" || special.mode === "valuesNumberFormats") {
-    content = pasteDisplayValueFromClipboardCell(clipboard, sourceCell, sourceOffset.row, sourceOffset.col);
-  } else {
-    content = pasteValueFromClipboardCell(sourceCell, {
-      clipboard,
-      targetRow: row,
-      targetCol: col,
-      sourceOffset,
-    });
-  }
-  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation);
-  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
-    literal: !storedFormula(sourceCell) || ["values", "valuesNumberFormats"].includes(special.mode),
+  const valuesOnly = special.mode === "values" || special.mode === "valuesNumberFormats";
+  const content = valuesOnly ? pasteScalarFromClipboardCell(sourceCell) : pasteValueFromClipboardCell(sourceCell, {
+    clipboard, targetRow: row, targetCol: col, sourceOffset,
   });
-  if (["formulas", "formulasNumberFormats", "valuesNumberFormats"].includes(special.mode) && sourceCell?.numFmt) {
-    const targetCell = ensureCellModel(sheet, row, col);
-    targetCell.numFmt = sourceCell.numFmt;
-    storeCellModelForSheet(sheet, cellKey(row, col), targetCell);
+  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation);
+  if (["formulasNumberFormats", "valuesNumberFormats"].includes(special.mode)) {
+    setNumberFormat(ensureCellModel(sheet, row, col), sourceCell?.numFmt);
   }
+  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
+    literal: computed.ok || valuesOnly || !storedFormula(sourceCell),
+    workbookValue: true,
+  });
 }
 
 
@@ -297,13 +289,13 @@ function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation) {
   const sourceNumber = pasteSpecialNumericValue(sourceValue);
   if (!Number.isFinite(sourceNumber)) return { ok: false, value: sourceValue };
   const targetCell = sheet.cells[cellKey(row, col)];
-  const targetNumber = pasteSpecialNumericValue(targetCell?.raw ?? targetCell?.cached ?? targetCell?.display ?? 0);
+  const targetNumber = pasteSpecialNumericValue(targetCell?.formula ? targetCell.cached : workbookLiteral(targetCell) ?? 0);
   const base = Number.isFinite(targetNumber) ? targetNumber : 0;
   if (operation === "add") return { ok: true, value: base + sourceNumber };
   if (operation === "subtract") return { ok: true, value: base - sourceNumber };
   if (operation === "multiply") return { ok: true, value: base * sourceNumber };
   if (operation === "divide") {
-    if (sourceNumber === 0) return { ok: true, value: "#DIV/0!" };
+    if (sourceNumber === 0) return { ok: true, value: { error: "#DIV/0!" } };
     return { ok: true, value: base / sourceNumber };
   }
   return { ok: false, value: sourceValue };
@@ -360,24 +352,11 @@ function pasteClipboardColumnWidths(sheet, clipboard, startCol, targetColCount, 
 
 
 
-function pasteDisplayValueFromClipboardCell(clipboard, sourceCell, rowOffset, colOffset) {
-  const sourceSheet = state.model?.sheets?.[clipboard.sourceSheetIndex];
-  if (sourceSheet && clipboard.sourceRange) {
-    const display = getDisplayForCell(
-      sourceSheet,
-      getSheetId(sourceSheet.name),
-      clipboard.sourceRange.top + rowOffset - 1,
-      clipboard.sourceRange.left + colOffset - 1,
-    );
-    if (display != null && display !== "") return display;
-  }
-  if (!sourceCell) return null;
-  if (storedFormula(sourceCell)) {
-    if (sourceCell.cached != null && sourceCell.cached !== sourceCell.formula) return sourceCell.cached;
-    if (sourceCell.display != null && sourceCell.display !== sourceCell.formula) return sourceCell.display;
-    return null;
-  }
-  return pasteValueFromClipboardCell(sourceCell);
+function pasteScalarFromClipboardCell(cell) {
+  if (!cell) return null;
+  if (Object.hasOwn(cell, "pasteScalar")) return cell.pasteScalar;
+  if (storedFormula(cell)) return cell.cached === cell.formula ? null : cell.cached ?? null;
+  return workbookLiteral(cell) ?? cell.cached ?? null;
 }
 
 
@@ -388,7 +367,7 @@ function pasteClipboardCellFormat(sheet, row, col, sourceCell) {
   target.hasFill = Boolean(sourceCell?.hasFill);
   target.hasFontColor = Boolean(sourceCell?.hasFontColor);
   target.borders = mutableBordersObject(cloneJsonLikeValue(sourceCell?.borders) || {});
-  target.numFmt = sourceCell?.numFmt || "";
+  setNumberFormat(target, sourceCell?.numFmt);
   for (const key of ["excelNative", "excelDecoration", "excelTextAlignment", "excelFontName"]) {
     if (sourceCell?.[key]) target[key] = cloneJsonLikeValue(sourceCell[key]);
     else delete target[key];
@@ -684,7 +663,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
           targetRow: row,
           targetCol: col,
           sourceOffset,
-        }), { literal: !storedFormula(sourceCell) });
+        }), { literal: !storedFormula(sourceCell), workbookValue: true });
         changed += 1;
       }
     }
@@ -739,10 +718,7 @@ function pasteValueFromClipboardCell(sourceCell, context = {}) {
   if (!sourceCell) return null;
   const formula = shiftedClipboardFormulaForTarget(sourceCell, context);
   if (formula) return formula;
-  if (sourceCell.raw != null) return sourceCell.raw;
-  if (sourceCell.cached != null) return sourceCell.cached;
-  if (sourceCell.display != null && sourceCell.display !== "") return sourceCell.display;
-  return null;
+  return pasteScalarFromClipboardCell(sourceCell);
 }
 
 
@@ -3653,7 +3629,7 @@ export {
   pasteClipboardCellFormat,
   pasteClipboardCellValidation,
   pasteClipboardColumnWidths,
-  pasteDisplayValueFromClipboardCell,
+  pasteScalarFromClipboardCell,
   pasteInternalClipboardAtRange,
   pasteInternalClipboardLinkAtRange,
   pasteInternalClipboardValuesAtRange,

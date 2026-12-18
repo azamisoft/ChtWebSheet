@@ -1017,6 +1017,8 @@ function daysIgnoringYears(start, end) {
 
 function cellDisplayText(cell) {
   if (!cell) return "";
+  // An explicit text cell is never a serial or a number, even with a date mask.
+  if (!cell.formula && typeof cell.raw === "string" && cell.numFmt && cell.numFmt !== ";;;") return cell.raw;
   // ExcelJS cell.text is a stringification, not the formatted Excel value.
   // A cached string from an older CWS file must not win over a numeric format.
   if (!cell.formula && typeof cell.raw === "number" && cell.numFmt) {
@@ -1610,6 +1612,7 @@ function formatFormulaNumber(value, numFmt) {
 }
 
 function displayWorkbookNumber(value, numFmt) {
+  if (typeof value === "string") return numFmt === ";;;" ? "" : value;
   const macDate = typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(numFmt);
   return displayValue(macDate ? excelSerial1904To1900(value) : value, numFmt);
 }
@@ -1632,9 +1635,13 @@ function displayValue(value, numFmt = "") {
     if (isElapsedTimeFormat(primaryFormat)) return formatElapsedTimeForFormat(value, primaryFormat);
     if (isDateFormat(primaryFormat)) {
       // Neither January day zero nor Excel's leap day exists in JS Date.
-      const day = Math.floor(value);
-      const adjusted = day === 0 ? value + 2 : day > 0 && day < 60 ? value + 1 : value;
-      return formatDateForFormat(excelSerialToDate(adjusted), primaryFormat, day === 60, day === 0);
+      const time = roundedClock(value, primaryFormat);
+      const day = Math.floor(time.seconds / 86400);
+      const adjusted = day === 0 ? day + 2 : day > 0 && day < 60 ? day + 1 : day;
+      const date = excelSerialToDate(adjusted);
+      const seconds = time.seconds - day * 86400;
+      date.setHours(Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, time.ms);
+      return formatDateForFormat(date, primaryFormat, day === 60, day === 0);
     }
     // Use the full sectioned format (including literals, zero padding and
     // negative/zero sections). Keep the local calendar and elapsed-time code.
@@ -1689,6 +1696,22 @@ function isElapsedTimeFormat(numFmt) {
 
 
 
+// Round once in the requested unit before splitting days, clock fields and
+// fractions. Compensate only for the precision of the source serial at ties.
+function roundedClock(serial, format) {
+  const tokens = format.replace(/"[^"]*"|\\./g, " ");
+  const seconds = tokens.match(/(?:\[s+\]|ss?)(?:\.(0{1,3}))?/i);
+  const scale = 10 ** (seconds?.[1]?.length ?? 0);
+  const ticks = serial * 86400 * scale;
+  const rounded = seconds ? Math.round(ticks + Math.abs(ticks) * Number.EPSILON) : Math.floor(ticks);
+  const whole = Math.floor(rounded / scale);
+  return { seconds: whole, ms: (rounded - whole * scale) * (1000 / scale) };
+}
+
+function secondFraction(ms, token) {
+  return "." + String(ms).padStart(3, "0").slice(0, token.length - 1);
+}
+
 function formatElapsedTimeForFormat(value, numFmt = "") {
   const number = Number(value);
   if (!Number.isFinite(number)) return String(value);
@@ -1699,8 +1722,9 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
   const plainFormat = format.replace(/"[^"]*"/g, "").replace(/\\./g, " ");
   const hasSeconds = /\[(?:s+)\]|s{1,2}/i.test(plainFormat);
   const hasMinutes = /\[(?:m+)\]|m{1,2}/i.test(plainFormat);
+  const time = roundedClock(Math.abs(number), format);
   const totalSeconds = hasSeconds
-    ? Math.round(absoluteSeconds)
+    ? time.seconds
     : hasMinutes
       ? Math.round(absoluteSeconds / 60) * 60
       : Math.round(absoluteSeconds / 3600) * 3600;
@@ -1711,9 +1735,10 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
   const clockMinute = minutes % 60;
   const clockSecond = seconds % 60;
   const pad2 = (item) => String(item).padStart(2, "0");
-  const rendered = format.replace(/"([^"]*)"|\\(.)|\[(h+|m+|s+)\]|hh|ss|mm|h|s|m/gi, (match, quoted, escaped, elapsed) => {
+  const rendered = format.replace(/"([^"]*)"|\\(.)|\[(h+|m+|s+)\]|hh|ss|mm|h|s|m|(?<=s|\[s+\])\.0{1,3}/gi, (match, quoted, escaped, elapsed) => {
     if (quoted != null) return quoted;
     if (escaped != null) return escaped;
+    if (match.startsWith(".")) return secondFraction(time.ms, match);
     if (elapsed) {
       const unit = elapsed[0].toLowerCase();
       return String(unit === "h" ? hours : unit === "m" ? minutes : seconds);
@@ -1778,9 +1803,10 @@ function formatDateForFormat(date, numFmt = "", phantomLeapDay = false, zeroDay 
     "A/P": hour24 < 12 ? "A" : "P",
     "a/p": hour24 < 12 ? "a" : "p",
   };
-  return format.replace(/"([^"]*)"|\\(.)|AM\/PM|A\/P|yyyy|mmmm|dddd|mmm|ddd|yy|hh|ss|mm|dd|h|s|m|d/gi, (match, quoted, escaped, offset) => {
+  return format.replace(/"([^"]*)"|\\(.)|AM\/PM|A\/P|yyyy|mmmm|dddd|mmm|ddd|yy|hh|ss|mm|dd|h|s|m|d|(?<=s)\.0{1,3}/gi, (match, quoted, escaped, offset) => {
     if (quoted != null) return quoted;
     if (escaped != null) return escaped;
+    if (match.startsWith(".")) return secondFraction(date.getMilliseconds(), match);
     const key = match.toLowerCase();
     if (key === "m" || key === "mm") {
       return key === "mm" && dateFormatTokenIsMinute(tokenContext, offset, match.length)

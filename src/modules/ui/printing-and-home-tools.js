@@ -1,3 +1,4 @@
+import { setNumberFormat } from "../workbook/typed-values.js";
 import { storedFormula } from "../workbook/cell-content.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2427,7 +2428,7 @@ function copyWorksheetFillCell(targetSheet, row, col, sourceCell, mode) {
     next.hasFill = Boolean(sourceCell.hasFill);
     next.hasFontColor = Boolean(sourceCell.hasFontColor);
     next.borders = sourceCell.borders || {};
-    next.numFmt = sourceCell.numFmt || "";
+    setNumberFormat(next, sourceCell.numFmt);
     next.protection = cloneJsonLikeValue(sourceCell.protection);
   }
   next.row = row;
@@ -2799,7 +2800,7 @@ function clearCellModelForHome(sheet, key, mode) {
     cell.hasFill = false;
     cell.hasFontColor = false;
     cell.borders = {};
-    cell.numFmt = "";
+    setNumberFormat(cell, "");
     delete cell.richText;
   } else if (mode === "comments") {
     cell.comment = null;

@@ -241,6 +241,7 @@ import {
   webSheetFormulaWorkday,
   webSheetFormulaXirr,
   webSheetFormulaXlookupResult,
+  xlookupAxis,
   webSheetFormulaXnpv,
   webSheetFormulaYearFrac,
   webSheetFormulaYieldDisc,
@@ -2095,12 +2096,9 @@ function createWebSheetFormulaPluginClass() {
     if (keys && (keys.width > 1 || keys.height > 1)) return new ArraySize(keys.width, keys.height);
     const lookup = this.arraySizeForAst(ast.args?.[1], state);
     const result = this.arraySizeForAst(ast.args?.[2], state);
-    if (!lookup || !result) return new ArraySize(1, 1);
-    if (lookup.height === 1 && lookup.width > 1 && result.height > 1) return new ArraySize(1, Math.max(1, result.height));
-    if (lookup.width === 1 && lookup.height > 1 && result.width > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (result.width > 1 && result.height > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (result.width > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (lookup.height === 1 && result.height > 1) return new ArraySize(1, Math.max(1, result.height));
+    const axis = xlookupAxis(lookup, result);
+    if (axis === "rows") return new ArraySize(result.width, 1);
+    if (axis === "columns") return new ArraySize(1, result.height);
     return new ArraySize(1, 1);
   }
 

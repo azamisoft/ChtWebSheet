@@ -1224,7 +1224,7 @@ function rowHeightToPixels(height, scale = 1) {
 
 
 function dateToExcelSerial(date) {
-  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds());
+  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
   return utc / 86400000 + 25569;
 }
 
@@ -1266,6 +1266,7 @@ function excelSerialToDate(serial) {
     date.getUTCHours(),
     date.getUTCMinutes(),
     date.getUTCSeconds(),
+    date.getUTCMilliseconds(),
   );
 }
 

@@ -1,3 +1,4 @@
+import { setNumberFormat } from "./typed-values.js";
 import { assertWritable, WriteDenied } from "./write-policy.js";
 import { restoreSheetsFromHistory, retainRangeLocks } from "../editing/structure-and-history.js";
 import {procedureModule, callProcedure} from "./vba-procedures.js";
@@ -3168,7 +3169,7 @@ function applyVbaRangePropertyAssignment(target, value, context) {
         break;
       case "numberformat":
       case "numberformatlocal":
-        cell.numFmt = String(value ?? "");
+        setNumberFormat(cell, value);
         break;
       case "horizontalalignment": {
         const alignment = vbaHorizontalAlignment(value);

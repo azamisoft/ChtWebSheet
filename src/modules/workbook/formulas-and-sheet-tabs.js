@@ -1,3 +1,4 @@
+import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
 import { compileReferenceCall, dynamicRanges, engineLiterals, referenceCall, singleReference } from "../formula/reference-compiler.js";
@@ -100,9 +101,6 @@ import {
   decodeRange,
   escapeAttr,
   escapeHtml,
-  excelSerial1900To1904,
-  isCalendarFormat,
-  workbookUses1904DateSystem,
   rowHeightToPixels,
   setStatus,
   showAppAlert,
@@ -749,10 +747,7 @@ function formulaCellRawValue(cell) {
 
 function formulaEngineValueForCell(cell, value) {
   // Supply worksheet serials directly, avoiding JS Date timezone and precision loss.
-  if (typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(cell?.numFmt)) {
-    return excelSerial1900To1904(value);
-  }
-  return value;
+  return workbookLiteral(cell, value);
 }
 
 

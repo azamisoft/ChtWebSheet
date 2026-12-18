@@ -1,3 +1,4 @@
+import { setNumberFormat } from "../workbook/typed-values.js";
 import { shiftIgnoredErrors } from "../workbook/excel-metadata.js";
 import {shiftPivotSources} from "../workbook/pivot-dependencies.js";
 import {shiftPermissionAreas} from "../workbook/excel-permissions.js";
@@ -1452,7 +1453,7 @@ function applyAutoFillCellFormatting(targetCell, formatCell) {
   targetCell.hasFill = Boolean(formatCell?.hasFill);
   targetCell.hasFontColor = Boolean(formatCell?.hasFontColor);
   targetCell.borders = cloneJsonLikeValue(formatCell?.borders) || {};
-  targetCell.numFmt = formatCell?.numFmt || "";
+  setNumberFormat(targetCell, formatCell?.numFmt);
 }
 
 

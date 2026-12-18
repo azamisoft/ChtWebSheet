@@ -1,3 +1,4 @@
+import { setNumberFormat } from "./typed-values.js";
 import { hiddenFormula } from "./excel-style-state.js";
 import { roundDecimal } from "../formula/display-precision.js";
 import { assertWritable } from "./write-policy.js";
@@ -811,7 +812,7 @@ function clearVbaRangeTarget(target, method, context) {
       model.borders = {};
       model.hasFill = false;
       model.hasFontColor = false;
-      model.numFmt = "";
+      setNumberFormat(model, "");
     } else {
       model.raw = null;
       model.formula = null;

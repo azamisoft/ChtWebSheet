@@ -1,3 +1,5 @@
+import { errorCode } from "../formula/excel-values.js";
+import { workbookLiteral, modelLiteral } from "../workbook/typed-values.js";
 import {hiddenFormula} from "../workbook/excel-style-state.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -525,14 +527,23 @@ async function asyncClipboardRichHtmlClipboard() {
 
 
 function scheduleInternalPasteFallback() {
-  if (!state.internalClipboard) return;
-  const token = {};
+  const clipboard = state.internalClipboard;
+  const range = activeSelectionRange();
+  if (!clipboard || !range) return;
+  // A browser can omit the native paste event. Never retarget the delayed
+  // fallback to a later click, another sheet or a newly copied range.
+  const token = { sheet: activeSheet(), selection: state.selectionRange, range: { ...range } };
   state.pendingPasteFallback = token;
   setTimeout(() => {
     if (state.pendingPasteFallback !== token) return;
     state.pendingPasteFallback = null;
-    if (state.internalClipboard && activeSelectionRange()) {
-      void pasteFromClipboard({ allowAsyncClipboard: false });
+    if (clipboard !== state.internalClipboard || token.sheet !== activeSheet()) return;
+    const { selected, selectionStart, selectionRange, selectionRanges } = state;
+    pasteInternalClipboardAtRange(token.range);
+    if (selectionRange !== token.selection && selectionRange && !isTextEditingTarget(document.activeElement)) {
+      Object.assign(state, { selected, selectionStart, selectionRange, selectionRanges });
+      updateSelectionUi();
+      updateFormulaBarForSelection();
     }
   }, 80);
 }
@@ -3319,13 +3330,24 @@ function captureRangeForClipboard(range, text, options = {}) {
     if (!sourceCell || !isCellInRange(range, sourceCell.row, sourceCell.col)) return;
     const cell = cloneCellForClipboard(sourceCell);
     if (!cell) return;
+    // Freeze typed results before an overlapping paste can change any precedent.
+    // Keep the number in workbook units so a different target format is safe.
+    if (sourceCell.formula) {
+      const id = getSheetId(sheet.name);
+      const value = state.model?.calcProperties?.calcMode === "manual" && sourceCell.cached != null
+        ? sourceCell.cached
+        : formulaScalarValueForCell(sheet, id, sourceCell.row, sourceCell.col);
+      const error = errorCode(value);
+      cell.pasteScalar = error ? { error } : value ?? null;
+    } else if (typeof cell.raw === "number") {
+      cell.pasteScalar = workbookLiteral(cell);
+    }
     if (hiddenFormula(sheet,sourceCell.row,sourceCell.col)) {
       // Carry only the visible result across the clipboard boundary.
-      const id = getSheetId(sheet.name);
-      const value = formulaScalarValueForCell(sheet, id, sourceCell.row, sourceCell.col);
-      cell.display = getDisplayForCell(sheet, id, sourceCell.row, sourceCell.col) ?? "";
-      cell.raw = ["number","boolean","string"].includes(typeof value) ? value : cell.display;
-      cell.formula=cell.cached=null;
+      cell.display = getDisplayForCell(sheet, getSheetId(sheet.name), sourceCell.row, sourceCell.col) ?? "";
+      cell.raw = cell.pasteScalar?.error ?? modelLiteral(cell.pasteScalar, cell.numFmt);
+      cell.cached = cell.pasteScalar?.error ? cell.pasteScalar : null;
+      cell.formula = null;
       delete cell.dataTableFormula;
     }
     cell.row = sourceCell.row - range.top + 1;

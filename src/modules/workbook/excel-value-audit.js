@@ -1,3 +1,4 @@
+import { storedScalar } from "./cell-content.js";
 import { child, children, descendants, xml } from "./excel-xml.js";
 
 // Read only cells we care about. Source sheetData can contain millions of
@@ -77,14 +78,25 @@ function runsMatch(runs, si) {
   });
 }
 
+function stringValue(si) {
+  // Phonetic guides (<rPh>) are not part of the cell text.
+  if (!si) return;
+  return (
+    child(si, "t")?.textContent ??
+    children(si, "r")
+      .map((r) => child(r, "t")?.textContent ?? "")
+      .join("")
+  );
+}
+
 function valueMatches(node, expected, strings) {
   const type = node.getAttribute("t") || "n";
   const value = child(node, "v")?.textContent;
   if (typeof expected === "number") return type === "n" && !!value?.trim() && Number(value) === expected;
   if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
   if (typeof expected === "string") {
-    if (type === "s") return value != null && normalized(strings[+value]?.textContent) === normalized(expected);
-    if (type === "inlineStr") return normalized(child(node, "is")?.textContent) === normalized(expected);
+    if (type === "s") return value != null && normalized(stringValue(strings[+value])) === normalized(expected);
+    if (type === "inlineStr") return normalized(stringValue(child(node, "is"))) === normalized(expected);
     return type === "str" && value != null && normalized(value) === normalized(expected);
   }
   return !!expected?.error && type === "e" && value === expected.error;
@@ -105,10 +117,13 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       for (const cell of Object.values(sheet.cells || {})) {
         if (!cell.formula && typeof cell.raw === "number") {
           const serial = unchangedSerial(cell, mac) ?? expectedSerial(cell);
-          if (serial != null) {
-            dates = true;
-            expected.set(columnName(cell.col) + cell.row, { serial });
-          }
+          if (serial != null) dates = true;
+          if (!cell.hyperlink)
+            expected.set(columnName(cell.col) + cell.row, { number: serial ?? cell.raw, date: serial != null });
+        } else if (!cell.formula && !cell.hyperlink && cell.raw != null && cell.raw !== "") {
+          const value = storedScalar(cell);
+          if (typeof value === "string") needStrings = true;
+          expected.set(columnName(cell.col) + cell.row, { value, kind: "literal" });
         }
         if (!cell.formula && cell.richText?.length) {
           const runs = cell.richText.filter((run) => run?.text);
@@ -120,8 +135,10 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (!cell.formula) continue;
         const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
         if (!matrix) {
-          if (cell.excelArray?.formula === cell.formula)
-            loss(columnName(cell.col) + cell.row, "array " + cell.excelArray.ref);
+          const key = columnName(cell.col) + cell.row;
+          if (cell.excelArray?.formula === cell.formula) loss(key, "array " + cell.excelArray.ref);
+          const value = api.expectedCache?.(sheet, cell);
+          if (value !== undefined) expected.set(key, { value, kind: "formula cache" });
           continue;
         }
         arrays = true;
@@ -169,17 +186,17 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       };
       visitCells(source, expected, (key, attrs, body) => {
         const entry = expected.get(key);
-        if ("serial" in entry) {
+        if ("number" in entry) {
           expected.delete(key);
           const raw = /<v>([^<]+)<\/v>/.exec(body)?.[1];
           if (
-            epoch !== mac ||
+            (entry.date && epoch !== mac) ||
             !raw?.trim() ||
-            Number(raw) !== entry.serial ||
+            Number(raw) !== entry.number ||
             /\bt="(?!n")/.test(attrs) ||
             /<f\b/.test(body)
           )
-            loss(key, "date/time serial");
+            loss(key, entry.date ? "date/time serial" : "numeric literal");
           return;
         }
         batch.push("<c" + attrs + ">" + body + "</c>");
@@ -197,6 +214,14 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           return;
         }
         const f = child(node, "f");
+        if (entry.kind) {
+          if (
+            (entry.kind === "formula cache" ? !f?.textContent : !!f) ||
+            !valueMatches(node, entry.value, strings)
+          )
+            loss(key, entry.kind);
+          return;
+        }
         if (
           entry.ref &&
           (!metadata ||
@@ -209,7 +234,17 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if ((!entry.ref && f) || !valueMatches(node, entry.value, strings)) loss(key, "array value");
       }
       for (const [key, item] of expected)
-        loss(key, item.runs ? "rich text" : "serial" in item ? "date/time serial" : "array member");
+        loss(
+          key,
+          item.kind ??
+            (item.runs
+              ? "rich text"
+              : item.date
+                ? "date/time serial"
+                : "number" in item
+                  ? "numeric literal"
+                  : "array member"),
+        );
     } catch {
       loss("sheet", "value verification");
     }

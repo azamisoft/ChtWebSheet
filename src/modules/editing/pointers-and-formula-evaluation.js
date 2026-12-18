@@ -1,3 +1,4 @@
+import { modelLiteral } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
 import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
@@ -172,9 +173,6 @@ import {
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
-  excelSerial1904To1900,
-  workbookUses1904DateSystem,
-  isCalendarFormat,
   isDateFormat,
   rowHeightToPixels,
   setStatus,
@@ -2690,7 +2688,9 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   if (sheet?.protection?.enabled) assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
-  const value = formulaEngineValueForCell(sheet.cells[cellKey(row, col)], content);
+  const target = sheet.cells[cellKey(row, col)];
+  const value = options.workbookValue ? content : formulaEngineValueForCell(target, content);
+  if (options.workbookValue) content = modelLiteral(value, target?.numFmt);
   const input = options.literal ? engineLiteral(value) : value;
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   beforeArrayEdit(sheet,row,col,input);
@@ -2725,10 +2725,10 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   delete cell.excelValue;
   if (content !== cell.raw) delete cell.excelSerial;
   if (nextFormula !== cell.formula) delete cell.excelArray;
-  cell.raw = content;
+  cell.raw = content?.error ?? content;
   cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;
-  cell.display = initialCellDisplayText(cell, content, isFormula);
+  cell.display = initialCellDisplayText(cell, cell.raw, isFormula);
   delete cell.dataTableFormula;
   const hasRichTextOption = Object.prototype.hasOwnProperty.call(options, "richText");
   const nextRichText = hasRichTextOption && !isFormula ? normalizeCellEditRichTextForModel(options.richText, content) : null;
@@ -2853,9 +2853,7 @@ function coerceCellInput(sheet, row, col, input, options = {}) {
   const cell = sheet?.cells?.[cellKey(row, col)];
   const dateSerial = editedDateSerialForCell(cell, input);
   if (dateSerial != null) return dateSerial;
-  const value = coerceUserInput(input, options);
-  return typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(cell?.numFmt)
-    ? excelSerial1904To1900(value) : value;
+  return modelLiteral(coerceUserInput(input, options), cell?.numFmt);
 }
 
 
@@ -2929,7 +2927,7 @@ function editedDateSerialForCell(cell, input) {
 
 function editedTimeSerialForFormat(text, numFmt = "") {
   if (!isTimeOnlyDateFormat(numFmt)) return null;
-  const match = String(text || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i);
+  const match = String(text || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d{1,3})?))?(?:\s*(AM|PM))?$/i);
   if (!match) return null;
   let hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -2939,7 +2937,7 @@ function editedTimeSerialForFormat(text, numFmt = "") {
     if (hour < 1 || hour > 12) return null;
     hour = hour % 12 + (meridiem === "PM" ? 12 : 0);
   }
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second >= 60) return null;
   return (hour * 3600 + minute * 60 + second) / 86400;
 }
 
@@ -3013,7 +3011,7 @@ function getCellEditInput(sheet, row, col) {
   if (hiddenFormula(sheet,row,col)) return "";
   const rawInput = getCellRawInput(sheet, row, col);
   const cell = sheet?.cells?.[cellKey(row, col)];
-  if (!cell || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
+  if (!cell || typeof cell.raw === "string" || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
   const serial = dateSerialFromPersistedValue(cell.raw, cell.numFmt)
     ?? dateSerialFromPersistedValue(cell.cached, cell.numFmt);
   return serial == null ? rawInput : displayValue(serial, cell.numFmt);

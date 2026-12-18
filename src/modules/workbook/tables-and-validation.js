@@ -1,3 +1,4 @@
+import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
 import { containsMatrixCall, graphArrayCall } from "../formula/reference-compiler.js";
@@ -1642,7 +1643,7 @@ function copyTableCellFormatting(sheet, sourceRow, sourceCol, targetRow, targetC
   target.hasFill = Boolean(source?.hasFill);
   target.hasFontColor = Boolean(source?.hasFontColor);
   target.borders = mutableBordersObject(cloneJsonLikeValue(source?.borders) || {});
-  target.numFmt = source?.numFmt || "";
+  setNumberFormat(target, source?.numFmt);
   target.validation = cloneJsonLikeValue(source?.validation);
   storeCellModelForSheet(sheet, cellKey(targetRow, targetCol), target);
 }
