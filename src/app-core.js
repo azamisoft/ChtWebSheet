@@ -2115,19 +2115,19 @@ WebSheetFormulaPlugin.implementedFunctions = {
   WRAPROWS: {
     method: "wraprows",
     sizeOfResultArrayMethod: "wraprowsArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   WRAPCOLS: {
     method: "wrapcols",
     sizeOfResultArrayMethod: "wrapcolsArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   EXPAND: {
     method: "expand",
     sizeOfResultArrayMethod: "expandArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   CONVERT: {

@@ -4410,11 +4410,13 @@ function textPartFormulaValue(text, delimiter, instanceNum = 1, matchMode = 0, m
   const source = webSheetFormulaText(text);
   if (source instanceof CellError) return source;
   const instance = Math.trunc(Number(instanceNum == null || String(instanceNum).trim() === "" ? 1 : instanceNum));
-  if (!instance) return webSheetFormulaError(ErrorType.VALUE);
+  if (!source.length) return "";
+  if (!instance || instance > source.length) return webSheetFormulaError(ErrorType.VALUE);
   const mode = Math.trunc(Number(matchMode == null || String(matchMode).trim() === "" ? 0 : matchMode));
   const fallback = ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL || ifNotFound == null ? webSheetFormulaError(ErrorType.NA) : ifNotFound;
   const delimiters = webSheetFormulaTextDelimiters(delimiter);
-  if (!delimiters.length || delimiters.some((item) => item === "")) return webSheetFormulaError(ErrorType.VALUE);
+  if (delimiter instanceof CellError) return delimiter;
+  if (delimiters.some((item) => item === "")) return after === (instance > 0) ? source : "";
   const sourceForSearch = mode ? source.toLocaleLowerCase("ja-JP") : source;
   const normalizedDelimiters = delimiters.map((item) => (mode ? item.toLocaleLowerCase("ja-JP") : item));
   const matches = [];

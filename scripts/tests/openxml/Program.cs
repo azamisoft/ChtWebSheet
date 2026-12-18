@@ -55,6 +55,25 @@ var dynamicCases = new Dictionary<string,int> {
     ["18-prefixed"] = 8,
 };
 foreach (var group in dynamicCases.Keys) names = [.. names, $"dynamic-{group}-initial", $"dynamic-{group}-changed"];
+var spillCases = new Dictionary<string,int> {
+    ["01-text"] = 13,
+    ["02-date"] = 9,
+    ["03-typed"] = 14,
+    ["04-stack"] = 12,
+    ["05-arrays"] = 15,
+    ["06-arraycalc"] = 15,
+    ["07-padding"] = 16,
+    ["08-textsplit"] = 9,
+    ["09-dimensions"] = 13,
+    ["10-blank"] = 11,
+    ["11-nested"] = 10,
+    ["12-delimiters"] = 11,
+    ["13-falsy"] = 8,
+    ["14-mac"] = 2,
+    ["15-extended-errors"] = 15,
+    ["16-scalars"] = 12,
+};
+foreach (var group in spillCases.Keys) names = [.. names, $"spill-{group}-initial", $"spill-{group}-changed"];
 var integrity = new[] {
     "mtypes", "mnull", "dax", "space", "hidden", "missingOwner", "csvText", "csvBlank",
     "precision", "manual", "crossSpill", "metadata", "shift-insert", "shift-delete", "shift-insertRow",
@@ -114,16 +133,37 @@ foreach (var path in paths)
             Cached("D7","n","90") && Cached("E8","n","1") && Cached("D9","str","$1,234.57") &&
             Cached("D10","n","-1.01");
     }
-    bool DynamicCaches() {
-        var group = fixture["dynamic-".Length..fixture.LastIndexOf('-')];
+    bool DynamicCaches(Dictionary<string,int> cases) {
+        var group = fixture[(fixture.IndexOf('-')+1)..fixture.LastIndexOf('-')];
         using var stream = sheets.Single().GetStream(FileMode.Open, FileAccess.Read);
-        var formulas = XDocument.Load(stream).Descendants().Where(x => x.Name.LocalName == "f").ToArray();
-        return formulas.Length == dynamicCases[group] && formulas.All(f =>
+        var xml = XDocument.Load(stream);
+        var formulas = xml.Descendants().Where(x => x.Name.LocalName == "f").ToArray();
+        if (cases == spillCases) {
+            var cells = xml.Descendants().Where(x => x.Name.LocalName == "c").ToDictionary(c => c.Attribute("r")!.Value);
+            bool Follower(string addr, string kind, string? value = null) =>
+                cells.TryGetValue(addr, out var cell) && ((string?)cell.Attribute("t") ?? "n") == kind &&
+                !cell.Elements().Any(e => e.Name.LocalName == "f") &&
+                cell.Elements().Any(e => e.Name.LocalName == "v" && (value == null || value == e.Value));
+            var changed = fixture.EndsWith("-changed");
+            if (formulas.Any(f => (string?)f.Attribute("t") == "array" &&
+                (f.Attribute("ref") == null || f.Parent!.Attribute("cm") == null))) return false;
+            if (group == "03-typed" && !(Follower("F2","e","#DIV/0!") && Follower("F3","s") &&
+                (changed ? Follower("C2","s") && Follower("C3","b","1") && !cells.ContainsKey("C4")
+                         : Follower("C2","e","#DIV/0!") && Follower("C3","s") && Follower("C4","b","1")))) return false;
+            if (group == "04-stack" && !(Follower("D3","e","#N/A") && Follower("F4","e","#DIV/0!"))) return false;
+            if (group == "07-padding" && !(Follower("C2","e","#N/A") && Follower("C5","e","#N/A") && Follower("B9","e","#N/A"))) return false;
+            if (group == "10-blank" && !Follower("C2","n",changed ? "19" : "0")) return false;
+            if (group == "14-mac" && !Follower("B2","n",changed ? "4" : "2")) return false;
+            if (group == "15-extended-errors" && !(Follower("B2","e","#NULL!") && Follower("B3","e","#CALC!") &&
+                Follower("B4","s") && Follower("B5","s"))) return false;
+        }
+        return formulas.Length == cases[group] && formulas.All(f =>
             !f.Value.Contains("CWS", StringComparison.OrdinalIgnoreCase) &&
             f.Parent!.Elements().Any(x => x.Name.LocalName == "v"));
     }
     var linked = fixture switch {
-      var name when name.StartsWith("dynamic-") => DynamicCaches(),
+      var name when name.StartsWith("dynamic-") => DynamicCaches(dynamicCases),
+      var name when name.StartsWith("spill-") => DynamicCaches(spillCases),
       var name when name.StartsWith("boundary-") => CalculationCaches(),
       "calculation-untouched" => CalculationCaches("3"),
       "calculation-edited" => CalculationCaches("5"),

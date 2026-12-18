@@ -16,6 +16,13 @@ export function storedScalar(cell) {
 // HyperFormula accepts apostrophe-escaped literals. The escape belongs
 // only to the engine input, never to raw, cached, clipboard or OOXML data.
 export function engineLiteral(value) {
+  if (value?.error === "#NULL!" || value?.error === "#CALC!") return "=" + engineError(value.error);
   if (typeof value?.error === "string") return value.error;
   return typeof value === "string" && value !== "" ? "'" + value : value;
+}
+
+// These Excel errors do not have native HyperFormula tokens. The
+// internal call is never stored in a cell or serialized as Excel source.
+export function engineError(code) {
+  return code === "#NULL!" ? "CWSNULLERROR()" : "CWSCALCERROR()";
 }

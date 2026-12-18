@@ -420,16 +420,26 @@ function createWebSheetFormulaPluginClass() {
     return new ArraySize(Math.max(1, width), Math.max(1, height));
   }
 
+  textPart(ast, state, after) {
+    if (ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
+    const metadata = this.metadata(after ? "TEXTAFTER" : "TEXTBEFORE");
+    return this.runFunction(ast.args.slice(0, 5), state, metadata, (text, delimiter, instance, mode, end) => {
+      // if_not_found may itself reference an error. Evaluate it only
+      // when no match exists, like FILTER's if_empty argument.
+      const missing = Symbol();
+      const part = textPartFormulaValue(text, delimiter, instance, mode, end, missing, after);
+      if (part !== missing) return part;
+      const fallback = ast.args[5];
+      return fallback && fallback.type !== "EMPTY" ? this.evaluateAst(fallback, state) : webSheetFormulaError(ErrorType.NA);
+    });
+  }
+
   textbefore(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTBEFORE"), (text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound) =>
-      textPartFormulaValue(text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound, false),
-    );
+    return this.textPart(ast, state, false);
   }
 
   textafter(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTAFTER"), (text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound) =>
-      textPartFormulaValue(text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound, true),
-    );
+    return this.textPart(ast, state, true);
   }
 
   subtotal(ast, context) {
@@ -2008,8 +2018,10 @@ function createWebSheetFormulaPluginClass() {
   sort(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("SORT"), (array, sortIndex, sortOrder, byCol) => {
       const data = webSheetFormulaMatrix(array);
-      const order = sortOrder < 0 ? -1 : 1;
-      const index = Math.max(0, Math.trunc(sortIndex || 1) - 1);
+      if (Math.abs(sortOrder) !== 1 || sortIndex < 1 || sortIndex > (byCol ? data.length : data[0].length))
+        return webSheetFormulaError(ErrorType.VALUE);
+      const order = sortOrder;
+      const index = sortIndex - 1;
       if (!byCol) {
         const sortedRows = [...data].sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
         return SimpleRangeValue.onlyValues(sortedRows);
@@ -2145,16 +2157,20 @@ function createWebSheetFormulaPluginClass() {
     );
   }
 
+  stackArrays(ast, state, stack) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    // Each argument is a block, including a scalar error. Do not let
+    // argument coercion abort the entire stack on a single bad value.
+    const blocks = ast.args.map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
+    return SimpleRangeValue.onlyValues(stack(blocks));
+  }
+
   vstack(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VSTACK"), (...arrays) =>
-      SimpleRangeValue.onlyValues(vstackFormulaMatrices(arrays.map(webSheetFormulaMatrix))),
-    );
+    return this.stackArrays(ast, state, vstackFormulaMatrices);
   }
 
   hstack(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("HSTACK"), (...arrays) =>
-      SimpleRangeValue.onlyValues(hstackFormulaMatrices(arrays.map(webSheetFormulaMatrix))),
-    );
+    return this.stackArrays(ast, state, hstackFormulaMatrices);
   }
 
   chooserows(ast, state) {
@@ -2169,16 +2185,23 @@ function createWebSheetFormulaPluginClass() {
     );
   }
 
+  flattenArray(ast, state, name, flatten) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    const metadata = this.metadata(name);
+    // The engine unwraps an error in a single-cell range. Consume the
+    // source as data so ignore=2/3 can filter that case as well.
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return this.runFunction(ast.args.slice(1), state, { ...metadata, parameters: metadata.parameters.slice(1) },
+      (ignore, scanByColumn) => ignore < 0 || ignore > 3 ? webSheetFormulaError(ErrorType.VALUE)
+        : SimpleRangeValue.onlyValues(flatten(data, ignore, scanByColumn)));
+  }
+
   tocol(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TOCOL"), (array, ignore, scanByColumn) =>
-      SimpleRangeValue.onlyValues(tocolFormulaMatrix(webSheetFormulaMatrix(array), ignore, scanByColumn)),
-    );
+    return this.flattenArray(ast, state, "TOCOL", tocolFormulaMatrix);
   }
 
   torow(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TOROW"), (array, ignore, scanByColumn) =>
-      SimpleRangeValue.onlyValues(torowFormulaMatrix(webSheetFormulaMatrix(array), ignore, scanByColumn)),
-    );
+    return this.flattenArray(ast, state, "TOROW", torowFormulaMatrix);
   }
 
   wraprows(ast, state) {

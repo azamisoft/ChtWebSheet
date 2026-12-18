@@ -1,4 +1,6 @@
-import {settleReferences} from "./calculation-state.js";
+import { engineLiteral } from "../workbook/cell-content.js";
+import { errorCode } from "./excel-values.js";
+import { setSpillDependencies, settleReferences } from "./calculation-state.js";
 // The formula engine can determine the dimensions of SEQUENCE statically.
 // For functions whose extent depends on values, retain the matrix produced
 // by the same evaluation as the anchor, including volatile results.
@@ -109,12 +111,16 @@ export function syncArrayDependents(hf, model, edited) {
     const maxDepth = sheets.reduce((n, s) => n + matrices.get(s).size, 0) + 1;
     const prev = injected.get(hf) || new Map(),
       next = new Map(),
+      rectangles = new Map(),
       changes = [];
     for (const sheet of sheets) {
       const id = hf.getSheetId(sheet.name);
       if (id == null) continue;
       for (const [key, entry] of matrices.get(sheet)) {
         if (entry.blocked || sheet.cells[key]?.formula !== entry.source) continue;
+        rectangles.set(id + ":" + (entry.top - 1) + ":" + (entry.left - 1), {
+          width: entry.data[0].length, height: entry.data.length,
+        });
         entry.data.forEach((line, i) =>
           line.forEach((value, j) => {
             if (!i && !j) return;
@@ -122,8 +128,8 @@ export function syncArrayDependents(hf, model, edited) {
               col = entry.left + j - 1;
             const at = { sheet: id, row, col };
             const ref = id + ":" + row + ":" + col;
-            const raw = typeof value === "string" ? "'" + value : value;
-            if (raw != null && !["string", "number", "boolean"].includes(typeof raw)) return;
+            const code = errorCode(value);
+            const raw = code ? engineLiteral({ error: code }) : typeof value === "string" ? "'" + value : value;
             next.set(ref, { at, raw, sheet });
             if (prev.get(ref)?.raw !== raw) changes.push([at, raw]);
           }),
@@ -135,7 +141,10 @@ export function syncArrayDependents(hf, model, edited) {
       const actual = sheet.cells[at.row + 1 + ":" + (at.col + 1)];
       if (!actual?.formula && (actual?.raw == null || actual.raw === "")) changes.push([at, null]);
     }
-    if (!changes.length) return;
+    if (!changes.length) {
+      setSpillDependencies(hf, rectangles);
+      return;
+    }
     if (round >= maxDepth) throw new Error("Circular array references");
     sheets.forEach((s) => synchronizing.add(s));
     try {

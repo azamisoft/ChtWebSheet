@@ -1,10 +1,11 @@
+import { errorCode } from "../formula/excel-values.js";
 import { storedFormula, storedScalar } from "./cell-content.js";
 import { columnNumber } from "../ui/help-and-utilities.js";
 import { shiftFormulaReferences } from "../editing/autofill.js";
 import { rebuildNative } from "./excel-pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
-import { spillFor } from "../formula/excel-arrays.js";
+import { arrayCell, spillFor } from "../formula/excel-arrays.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
 import { nativeObject } from "./excel-drawings.js";
@@ -2112,12 +2113,18 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
     if (!data) continue;
     const anchor = worksheet.getCell(cell.row,cell.col);
     const end = columnName(cell.col+data[0].length-1)+(cell.row+data.length-1);
-    anchor.value = {...anchor.value, shareType:"array", ref:anchor.address+":"+end};
+    // ExcelJS's formula value getter drops falsy results when copying.
+    // The result getter preserves 0, false, and the empty string.
+    const result = anchor.result;
+    anchor.value = {formula: anchor.formula, result, shareType:"array", ref:anchor.address+":"+end};
+    // An unverified master cannot certify any of its derived caches.
+    if (result === undefined) continue;
     data.forEach((row,dy)=>row.forEach((value,dx)=>{
       if (!dx && !dy) return;
       const target = worksheet.getCell(cell.row+dy,cell.col+dx);
       if (target.value != null) throw new Error("Array overlaps " + target.address);
-      target.value = excelExportScalarValue(value,cell,options);
+      const error = errorCode(value);
+      target.value = error ? { error } : excelExportScalarValue(value, cell, options);
     }));
   }
 }
@@ -2140,6 +2147,9 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   if (richText) return richText;
   if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
+  // A styled, otherwise empty follower is filled by its array master.
+  // Exporting its rendered label here would create a conflicting value.
+  if (arrayCell(sheet, cell.row, cell.col)) return null;
   const display = getDisplayForCell(sheet, sheetId, cell.row, cell.col);
   return display === "" ? null : display;
 }

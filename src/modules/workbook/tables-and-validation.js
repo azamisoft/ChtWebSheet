@@ -1,5 +1,5 @@
 import { storedFormula } from "./cell-content.js";
-import { referenceCall } from "../formula/reference-compiler.js";
+import { containsMatrixCall, referenceCall } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
@@ -710,7 +710,9 @@ function worksheetToModel(
         (styledRow || styledColumns.has(colNumber) ? row.getCell(colNumber) : null);
       if (!cell) continue;
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
-      if ((referenceCall(cellModel.formula) || dynamicCall.test(cellModel.formula) || /(?:#|\b(?:LET|MAP|FILTER|TAKE|DROP|UNIQUE|SORT|VSTACK|HSTACK|SEQUENCE|ANCHORARRAY)\s*\()/i.test(cellModel.formula)) && cell.value?.shareType === "array") {
+      if (cell.value?.shareType === "array" &&
+          (referenceCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
+           containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
         if (bounds?.top === rowNumber && bounds.left === colNumber) arrayRanges.push(bounds);
       }

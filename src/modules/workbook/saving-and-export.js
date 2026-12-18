@@ -666,24 +666,24 @@ function formulaSelectorIndex(selector, size) {
 
 
 function vstackFormulaMatrices(matrices) {
-  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, "#N/A"));
+  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, new CellError(ErrorType.NA)));
   const width = Math.max(0, ...normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).width));
   const rows = [];
   normalizedMatrices.forEach((matrix) => {
-    matrix.forEach((row) => rows.push(Array.from({ length: width }, (_item, colIndex) => row[colIndex] ?? "#N/A")));
+    matrix.forEach((row) => rows.push(Array.from({ length: width }, (_item, colIndex) => row[colIndex] ?? new CellError(ErrorType.NA))));
   });
-  return rows.length ? rows : [["#N/A"]];
+  return rows.length ? rows : [[new CellError(ErrorType.NA)]];
 }
 
 
 
 function hstackFormulaMatrices(matrices) {
-  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, "#N/A"));
+  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, new CellError(ErrorType.NA)));
   const height = Math.max(0, ...normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).height));
   const widths = normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).width);
   return Array.from({ length: height }, (_row, rowIndex) =>
     normalizedMatrices.flatMap((matrix, matrixIndex) =>
-      Array.from({ length: widths[matrixIndex] }, (_item, colIndex) => matrix[rowIndex]?.[colIndex] ?? "#N/A"),
+      Array.from({ length: widths[matrixIndex] }, (_item, colIndex) => matrix[rowIndex]?.[colIndex] ?? new CellError(ErrorType.NA)),
     ),
   );
 }
@@ -703,33 +703,26 @@ function transposeFormulaMatrix(data) {
 function formulaShouldIgnoreArrayValue(value, ignore = 0) {
   const mode = Math.trunc(Number(ignore) || 0);
   const empty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value));
-  const error = formulaIsErrorLikeValue(value);
+  const error = value instanceof CellError;
   return (mode === 1 && empty) || (mode === 2 && error) || (mode === 3 && (empty || error));
 }
 
 
-
-function formulaIsErrorLikeValue(value) {
-  return value instanceof CellError || /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NUM!|NAME\?|CALC!|SPILL!)$/iu.test(String(value ?? ""));
-}
-
-
-
 function tocolFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
-  return values.length ? values.map((value) => [value]) : [["#CALC!"]];
+  return values.length ? values.map((value) => [value]) : [[calculationError()]];
 }
 
 
 
 function torowFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
-  return values.length ? [values] : [["#CALC!"]];
+  return values.length ? [values] : [[calculationError()]];
 }
 
 
 
-function wrapRowsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
+function wrapRowsFormulaMatrix(values, wrapCount, padWith = new CellError(ErrorType.NA)) {
   const width = Math.max(1, Math.trunc(Number(wrapCount) || 1));
   const result = [];
   for (let index = 0; index < values.length; index += width) {
@@ -742,7 +735,7 @@ function wrapRowsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
 
 
 
-function wrapColsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
+function wrapColsFormulaMatrix(values, wrapCount, padWith = new CellError(ErrorType.NA)) {
   const height = Math.max(1, Math.trunc(Number(wrapCount) || 1));
   const colCount = Math.max(1, Math.ceil(values.length / height));
   return Array.from({ length: height }, (_row, rowIndex) =>
@@ -752,12 +745,12 @@ function wrapColsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
 
 
 
-function expandFormulaMatrix(data, rows, columns = undefined, padWith = "#N/A") {
+function expandFormulaMatrix(data, rows, columns = undefined, padWith = new CellError(ErrorType.NA)) {
   const normalized = normalizeFormulaMatrix(data, padWith);
   const { height, width } = formulaMatrixDimensions(normalized);
   const targetHeight = Math.trunc(Number(rows));
   const targetWidth = columns == null ? width : Math.trunc(Number(columns));
-  if (targetHeight < height || targetWidth < width || targetHeight < 1 || targetWidth < 1) return [["#VALUE!"]];
+  if (targetHeight < height || targetWidth < width || targetHeight < 1 || targetWidth < 1) return [[new CellError(ErrorType.VALUE)]];
   return Array.from({ length: targetHeight }, (_row, rowIndex) =>
     Array.from({ length: targetWidth }, (_col, colIndex) => normalized[rowIndex]?.[colIndex] ?? padWith),
   );
@@ -3521,7 +3514,6 @@ export {
   formulaComparisonResult,
   formulaDateValue,
   formulaFilterIncludeMatrix,
-  formulaIsErrorLikeValue,
   formulaLambdaEvaluate,
   formulaLambdaEvaluateBinary,
   formulaLambdaEvaluateFunction,

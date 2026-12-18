@@ -1,3 +1,4 @@
+import { graphArrayCall, containsMatrixCall } from "./reference-compiler.js";
 // Excel source remains authoritative. Expand references only in the expression
 // handed to the dependency graph; never serialize these private function names.
 const word = String.raw`[\p{L}\p{N}_.]+`;
@@ -105,16 +106,10 @@ export function compileFunctions(source, model, index) {
   const result = /LAMBDA/i.test(expanded) ? immediateCalls(expanded) : expanded;
   // Dynamic dimensions are only known after the inner expression runs.
   if (
-    /^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA|LET|MAP|BYROW|BYCOL|SCAN|FILTER|TAKE|DROP|UNIQUE|SORT|SORTBY|VSTACK|HSTACK|TOCOL|TOROW|CHOOSECOLS|CHOOSEROWS|TRANSPOSE|SEQUENCE)\s*\(/i.test(
-      result,
-    ) &&
-    (/\bCWS(?:SPILL|EXTERNAL|INVOKE)\(/i.test(result) ||
-      /^=\s*(?:LET|FILTER|TAKE|DROP|UNIQUE)\s*\(/i.test(result) ||
-      (/^=\s*SEQUENCE\s*\(/i.test(result) &&
-        !/^=\s*SEQUENCE\s*\(\s*\d+\s*(?:\)|,\s*\d*\s*[,\)])/i.test(result)) ||
-      /\([^"]*\b(?:FILTER|GROUPBY|PIVOTBY|LET|MAP|TAKE|DROP|UNIQUE|SORT|HSTACK|VSTACK|SEQUENCE)\s*\(/i.test(
-        result,
-      ))
+    graphArrayCall(result) ||
+    /^=\s*LET\s*\(/i.test(result) ||
+    (/^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA|MAP|BYROW|BYCOL|SCAN)\s*\(/i.test(result) &&
+      containsMatrixCall(result))
   )
     return "=CWSMATRIX(" + result.slice(1) + ")";
   return result;

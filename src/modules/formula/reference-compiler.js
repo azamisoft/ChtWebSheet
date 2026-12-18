@@ -1,3 +1,5 @@
+import { engineError } from "../workbook/cell-content.js";
+
 // Translate references only in the private expression sent to HyperFormula.
 // The workbook, formula bar, copy / paste and exports retain the Excel source.
 const cell = String.raw`\$?[a-z]{1,3}\$?[1-9]\d{0,6}`;
@@ -8,8 +10,29 @@ export function referenceCall(text) {
   return /^=\s*(?:_xlfn\.)?(?:INDEX|INDIRECT|OFFSET)\s*\(/i.test(text);
 }
 
+// Use the same set when compiling the graph, reading the grid and
+// recognizing cached followers in an Excel file. The runtime dimensions
+// need not match the shape inferred from literal arguments.
+const matrices = new Set([
+  "FILTER", "TAKE", "DROP", "UNIQUE", "SORT", "SORTBY", "TRANSPOSE", "SEQUENCE",
+  "VSTACK", "HSTACK", "CHOOSEROWS", "CHOOSECOLS", "TOROW", "TOCOL", "TEXTSPLIT",
+  "WRAPROWS", "WRAPCOLS", "EXPAND",
+]);
+
+export function matrixFunction(name) {
+  return matrices.has(name?.toUpperCase());
+}
+
+export function containsMatrixCall(text) {
+  for (const [, name] of text.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(\w+)\s*\(/gi)) {
+    if (name && (matrixFunction(name) || /^(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|GROUPBY|PIVOTBY|LET|MAP|ANCHORARRAY)$/i.test(name))) return true;
+  }
+  return false;
+}
+
 export function graphArrayCall(text) {
-  return referenceCall(text) || /^=\s*(?:_xlfn\.)?(?:_xlws\.)?(?:FILTER|TAKE|DROP)\s*\(/i.test(text);
+  const name = /^=\s*(?:_xlfn\.)?(?:_xlws\.)?([a-z]+)\s*\(/i.exec(text)?.[1];
+  return referenceCall(text) || matrixFunction(name);
 }
 
 export function singleReference(text) {
@@ -38,8 +61,9 @@ export function r1c1ToA1(text, origin, columnName) {
 // backslash need to be encoded as characters, not backslash escapes.
 export function engineLiterals(source) {
   return source.replace(
-    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)E[+-]?\d+(?![\p{L}\p{N}_!])/gu,
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|#(?:NULL|CALC)!|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)E[+-]?\d+(?![\p{L}\p{N}_!])/gu,
     (token) => {
+      if (token[0] === "#") return engineError(token);
       if (token[0] === "'" || token[0] === "[") return token;
       // Excel accepts unquoted names in scripts outside HF's identifier
       // alphabet. Match the qualifier before interpreting E as an exponent.

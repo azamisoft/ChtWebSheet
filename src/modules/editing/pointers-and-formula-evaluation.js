@@ -3041,11 +3041,16 @@ function renderDisplayCacheKey(sheet, sheetId, row, col) {
 function computeDisplayForCell(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
   if (!cell?.formula) {
-    if (cell && (cell.raw != null || cell.cached != null || cell.display != null)) {
+    if (cell && (cell.raw != null || cell.cached != null || cell.display)) {
       return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     }
     const spill = excelCompatibleFormulaSpillValueAt(sheet, row, col);
-    if (spill.supported) return shouldHideZeroValueForSheet(sheet, cell, spill.value) ? "" : displayValue(spill.value, spill.numFmt);
+    if (spill.supported) {
+      if (state.hf && sheetId != null &&
+          !trustedCalculation(state.hf, {sheet:sheetId, row:row-1, col:col-1}, state.model)) return "#NAME?";
+      if (shouldHideZeroValueForSheet(sheet, cell, spill.value)) return "";
+      return displayCalculatedValue(spill.value, cell?.numFmt || spill.numFmt);
+    }
     if (state.hf && sheetId != null) {
       try {
         const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
@@ -3063,14 +3068,19 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     const value = calculatedCellValue(sheet, sheetId, cell);
     if (value === undefined) return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     if (shouldHideZeroValueForSheet(sheet, cell, value)) return "";
-    const macDate = typeof value === "number" && state.model?.workbookProperties?.date1904 && isDateFormat(cell.numFmt) && !isElapsedTimeFormat(cell.numFmt);
-    return displayValue(macDate ? value+1462 : value, cell?.numFmt);
+    return displayCalculatedValue(value, cell.numFmt);
   } catch {
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
 }
 
 
+
+function displayCalculatedValue(value, numFmt) {
+  const macDate = typeof value === "number" && state.model?.workbookProperties?.date1904 &&
+    isDateFormat(numFmt) && !isElapsedTimeFormat(numFmt);
+  return displayValue(macDate ? value + 1462 : value, numFmt);
+}
 
 // The grid and Excel cache must resolve the same typed value. Manual
 // calculation, unavailable-engine warnings and formatting are caller policy.
@@ -3084,10 +3094,12 @@ function calculatedCellValue(sheet, sheetId, cell) {
   }
   const spill = evaluateExcelArraySpillFormula(sheet, index, cell.formula, cell);
   if (spill.supported) return spill.data[0]?.[0] ?? "";
+  // Never reinterpret computed arguments as literal strings. The legacy
+  // reader is for workbooks without a working dependency graph only.
+  if (state.hf && !state.formulaEngineFallback && sheetId != null) return state.hf.getCellValue(address);
   const special = excelCompatibleFormulaValue(sheet, cell);
   if (special.supported) return special.value;
-  if (!state.hf || sheetId == null) return undefined;
-  return state.hf.getCellValue(address);
+  return state.hf && sheetId != null ? state.hf.getCellValue(address) : undefined;
 }
 
 function createFormulaSpillRenderCache(sheet) {

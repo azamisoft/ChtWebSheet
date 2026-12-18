@@ -39,6 +39,11 @@ export function checkWorkbook(name, rows, cases, editCell, editTo, opts = {}) {
       );
       visible.forEach((k, i) => {
         const v = expected(k, edited);
+        // Virtualized empty cells have no text node after a spill shrinks.
+        if (v === null && opts.followers?.[k]) {
+          compare(k, phase, values[i] ?? "", "");
+          return;
+        }
         let text = typeof v === "boolean" ? String(v).toUpperCase() : String(v?.error ?? v);
         if (opts.fmt?.[k] === "yyyy-mm-dd")
           text = new Date(Date.UTC(1904, 0, 1) + v * 86400000).toISOString().slice(0, 10);
@@ -68,7 +73,9 @@ export function checkWorkbook(name, rows, cases, editCell, editTo, opts = {}) {
           k,
           phase + " formula",
           cell?.querySelector("f")?.textContent.replace(/_xlfn\.(?:_xlws\.)?/g, ""),
-          cases[k][0].replace(/_xlfn\.(?:_xlws\.)?/g, ""),
+          cases[k][0]
+            .replace(/_xlfn\.(?:_xlws\.)?/g, "")
+            .replace(/"(?:[^"]|"")*"|(\$?[A-Z]{1,3}\$?\d+)#/g, (m, ref) => ref ? "ANCHORARRAY(" + ref + ")" : m),
         );
         compare(k, phase + " type", cell?.getAttribute("t") || "n", kind);
         compare(

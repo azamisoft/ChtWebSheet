@@ -1,6 +1,7 @@
-import { CellError, EmptyValue, SimpleRangeValue } from "hyperformula";
+import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking } from "./calculation-state.js";
-import { errorCode } from "./excel-values.js";
+import { matrixFunction } from "./reference-compiler.js";
+import { calculationError, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalValue } from "../workbook/excel-external-links.js";
@@ -43,6 +44,12 @@ const modern = new Set([
   "DROP",
   "TOCOL",
   "TOROW",
+  "TEXTSPLIT",
+  "TEXTBEFORE",
+  "TEXTAFTER",
+  "WRAPROWS",
+  "WRAPCOLS",
+  "EXPAND",
   "CHOOSECOLS",
   "CHOOSEROWS",
   "PERCENTOF",
@@ -176,6 +183,10 @@ export function registerExcelFunctions(Plugin, api) {
       if (remember?.reuse) return remember.reuse[0][0];
       const finish = (value) => {
         if (!Array.isArray(value)) return value;
+        // Empty sources materialize as zero only after array operations
+        // such as TOCOL(ignore blanks) have inspected the original types.
+        value = value.map((line) => line.map((v) =>
+          v === EmptyValue || v == null ? 0 : typeof v.val === "number" ? v.val : v));
         if (!remember) return range(value);
         const top = address.row + 1,
           left = address.col + 1;
@@ -199,7 +210,12 @@ export function registerExcelFunctions(Plugin, api) {
       };
       if (name === "CWSMATRIX") {
         const result = this.evaluateAst(ast.args[0], context);
-        return result?.data ? finish(result.data) : result === EmptyValue ? 0 : result;
+        if (result?.data) return finish(result.data);
+        // HyperFormula unwraps a 1x1 range. Preserve the spill identity
+        // after a resize, without turning scalar references into arrays.
+        if (matrixFunction(ast.args[0].procedureName) && !(result instanceof CellError))
+          return finish([[result]]);
+        return result === EmptyValue ? 0 : result;
       }
       if (name === "GROUPBY" || name === "PIVOTBY")
         return finish(evaluateGroup(this, ast, context, api, name === "PIVOTBY"));
@@ -207,6 +223,8 @@ export function registerExcelFunctions(Plugin, api) {
     };
     definitions[name] = { method, parameters, ...options };
   }
+  add("CWSCALCERROR", [], calculationError);
+  add("CWSNULLERROR", [], () => new CellError(ErrorType.VALUE, "#NULL!"));
   for (const name of ["ROUND", "ROUNDUP", "ROUNDDOWN"]) {
     add(name, [N, N], ([number, digits]) => {
       const result = roundDecimal(number, digits, name);

@@ -155,6 +155,14 @@ function auditCalls(hf, model, tracker) {
   tracker.validated = true;
 }
 
+// Projected values have no formula edge back to their master in the
+// engine. Retain the rectangles, not a second copy of the derived cells.
+export function setSpillDependencies(hf, rectangles) {
+  const tracker = run(hf.dependencyGraph);
+  tracker.spills = rectangles;
+  tracker.affected = null;
+}
+
 export function trustedCalculation(hf, at, model) {
   const tracker = run(hf.dependencyGraph);
   if (!tracker.validated || tracker.edits.size) auditCalls(hf, model, tracker);
@@ -166,6 +174,14 @@ export function trustedCalculation(hf, at, model) {
       const key = address.start ? id(address.start) + "-" + id(address.end) : id(address);
       if (visited.has(key)) continue;
       visited.add(key);
+      const spill = tracker.spills?.get(key);
+      if (spill) {
+        for (let row = 0; row < spill.height; row++) {
+          for (let col = 0; col < spill.width; col++) {
+            if (row || col) pending.push({sheet: address.sheet, row: address.row + row, col: address.col + col});
+          }
+        }
+      }
       for (const dependent of hf.getCellDependents(address)) pending.push(dependent);
     }
     tracker.affected = visited;

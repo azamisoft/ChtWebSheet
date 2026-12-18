@@ -17,7 +17,8 @@ export function calculationError() {
 }
 
 export function errorCode(value) {
-  if (value?.type === ErrorType.VALUE && value.message === "#CALC!") return value.message;
+  if (value?.type === ErrorType.VALUE && (value.message === "#CALC!" || value.message === "#NULL!"))
+    return value.message;
   if (value instanceof CellError) return codes[value.type];
   return value?.error ?? value?.value;
 }
