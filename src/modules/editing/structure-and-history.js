@@ -2235,6 +2235,8 @@ function cloneCellModel(cell) {
     ...(cell.excelNative && { excelNative: cloneJsonLikeValue(cell.excelNative) }),
     ...(cell.excelDecoration && { excelDecoration: cloneJsonLikeValue(cell.excelDecoration) }),
     ...(cell.excelLink && { excelLink: cloneJsonLikeValue(cell.excelLink) }),
+    ...(cell.excelSerial && { excelSerial: cloneJsonLikeValue(cell.excelSerial) }),
+    ...(cell.excelArray && { excelArray: cloneJsonLikeValue(cell.excelArray) }),
     ...(cell.excelTextAlignment ? { excelTextAlignment: cloneJsonLikeValue(cell.excelTextAlignment) } : {}),
     richText: cloneJsonLikeValue(cell.richText),
     phonetics: cloneJsonLikeValue(cell.phonetics),
@@ -2787,6 +2789,8 @@ function compactCellModelForStorage(cell) {
   if (cell.excelNative) compact.excelNative = cloneJsonLikeValue(cell.excelNative);
   if (cell.excelDecoration) compact.excelDecoration = cloneJsonLikeValue(cell.excelDecoration);
   if (cell.excelLink) compact.excelLink = cloneJsonLikeValue(cell.excelLink);
+  if (cell.excelSerial) compact.excelSerial = cloneJsonLikeValue(cell.excelSerial);
+  if (cell.excelArray) compact.excelArray = cloneJsonLikeValue(cell.excelArray);
   if (cell.excelTextAlignment) compact.excelTextAlignment = cloneJsonLikeValue(cell.excelTextAlignment);
   if (cell.richText?.length) compact.richText = cloneJsonLikeValue(cell.richText);
   if (cell.phonetics?.length) compact.phonetics = cloneJsonLikeValue(cell.phonetics);

@@ -6,6 +6,7 @@ import { shiftFormulaReferences } from "../editing/autofill.js";
 import { rebuildNative } from "./excel-pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
+import { unchangedSerial } from "./excel-value-audit.js";
 import { arrayCell, spillFor } from "../formula/excel-arrays.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
@@ -100,7 +101,7 @@ import {
   escapeHtml,
   excelSerial1900To1904,
   excelSerialToDate,
-  isDateFormat,
+  isCalendarFormat,
   normalizeVersionInfo,
   refreshServerVersionInfo,
   renderVersionDialogContent,
@@ -2163,11 +2164,15 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
 
 
 function excelExportScalarValue(value, cell = {}, options = {}) {
+  if (!cell.formula && typeof value === "number" && value === cell.raw) {
+    const original = unchangedSerial(cell, options.date1904);
+    if (original !== undefined) return original;
+  }
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     const serial = dateToExcelSerial(value);
-    return options.date1904 && isDateFormat(cell.numFmt) ? excelSerial1900To1904(serial) : serial;
+    return options.date1904 && isCalendarFormat(cell.numFmt) ? excelSerial1900To1904(serial) : serial;
   }
-  if (typeof value === "number" && !cell.formula && options.date1904 && isDateFormat(cell.numFmt)) {
+  if (typeof value === "number" && !cell.formula && options.date1904 && isCalendarFormat(cell.numFmt)) {
     return excelSerial1900To1904(value);
   }
   return value;
@@ -2182,8 +2187,19 @@ function excelExportRichTextValue(cell) {
     .map((run) => {
       const text = normalizeRichTextLineEndings(run?.text || "");
       if (!text) return null;
-      const font = excelFontFromCss(run?.css || {});
-      return font ? { text, font } : { text };
+      const css = run?.css || {};
+      const font = excelFontFromCss(css) || {};
+      if (css.verticalAlign === "super") font.vertAlign = "superscript";
+      if (css.verticalAlign === "sub") font.vertAlign = "subscript";
+      const extra = run.excelFont;
+      if (extra) {
+        for (const key of ["charset", "family", "scheme", "outline", "shadow", "condense", "extend"]) {
+          if (extra[key] != null) font[key] = extra[key];
+        }
+        if (extra.color && css.color === extra.renderedColor) font.color = { ...extra.color };
+        if (extra.underline && css.textDecoration === extra.decoration) font.underline = extra.underline;
+      }
+      return Object.keys(font).length ? { text, font } : { text };
     })
     .filter(Boolean);
   return richText.length ? { richText } : null;

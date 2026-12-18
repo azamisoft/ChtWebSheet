@@ -1957,7 +1957,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "xlookup",
     sizeOfResultArrayMethod: "xlookupArraySize",
     parameters: [
-      WEBSHEET_FORMULA_SCALAR,
+      WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_RANGE,
       WEBSHEET_FORMULA_RANGE,
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },

@@ -1,4 +1,6 @@
 import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
+import { spillFor } from "../formula/excel-arrays.js";
+import { rememberSerials, verifyValueSemantics } from "./excel-value-audit.js";
 import {verifyExportedStyles} from "./excel-style-audit.js";
 import { trustedCalculation } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
@@ -16,7 +18,7 @@ import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
 import { writeNewPivots } from "./excel-pivot-writer.js";
 import { capturePivots, restorePivots } from "./excel-pivots.js";
 import { markDynamicArrays } from "./excel-arrays.js";
-import { columnName,decodeCell } from "../ui/help-and-utilities.js";
+import { columnName, decodeCell, isDateFormat, isCalendarFormat, workbookUses1904DateSystem, excelSerial1900To1904 } from "../ui/help-and-utilities.js";
 import {readPermissions, writePermissions} from "./excel-permissions.js";
 import {readQueries,writeQueries} from "./excel-queries.js";
 import {readDiscussions, writeDiscussions} from "./excel-discussions.js";
@@ -145,6 +147,7 @@ export async function captureExcelParts(buffer, model, theme) {
       readPermissions(sheet,root);
       sheet.excelMetadata = readSheetMetadata(root, fonts);
       captureProperties(sheet, text);
+      rememberSerials(sheet, text, columnName, isDateFormat, workbookUses1904DateSystem(model));
       // ExcelJS reads a link's target but discards its tooltip.
       for (const link of children(child(root,"hyperlinks"),"hyperlink")) {
         if (!link.hasAttribute("tooltip")) continue;
@@ -352,7 +355,17 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   const originals = await restoreNativeProperties(zip, model, styles, columnName);
   if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts || originals.length) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
-  if (report) await verifyNativeProperties(zip, originals, report);
+  if (report) {
+    await verifyNativeProperties(zip, originals, report);
+    const mac = workbookUses1904DateSystem(model);
+    await verifyValueSemantics(zip, model, report, {
+      columnName, mac, spillFor, errorCode,
+      expectedSerial(cell) {
+        if (!isDateFormat(cell.numFmt)) return;
+        return mac && isCalendarFormat(cell.numFmt) ? excelSerial1900To1904(cell.raw) : cell.raw;
+      },
+    });
+  }
   if(report) await verifyExportedStyles(zip,model,report,columnName,XLSX?.SSF?.get_table?.());
 }
 

@@ -545,7 +545,10 @@ function createWebSheetFormulaPluginClass() {
       const expression = item(get(0), row, col);
       if (expression instanceof CellError) return expression;
       for (let i = 1; i < end; i += 2) {
-        const match = webSheetFormulaExactMatch(expression, item(get(i), row, col));
+        const candidate = get(i);
+        if (row == null && candidate instanceof SimpleRangeValue)
+          return SimpleRangeValue.onlyValues(candidate.data.map((line, r) => line.map((_, c) => choose(r, c))));
+        const match = webSheetFormulaExactMatch(expression, item(candidate, row, col));
         if (match instanceof CellError) return match;
         if (match) return row == null ? get(i + 1) : item(get(i + 1), row, col);
       }
@@ -2064,12 +2067,32 @@ function createWebSheetFormulaPluginClass() {
   }
 
   xlookup(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("XLOOKUP"), (lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode) =>
-      webSheetFormulaXlookupResult(lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode),
-    );
+    // Keep the original AST for dependency tracking. A failure in the
+    // optional fallback belongs only to keys with no match, never to hits.
+    const args = ast.args.slice();
+    const optional = args[3];
+    let fallback = WEBSHEET_FORMULA_NA_SENTINEL;
+    if (optional && optional.type !== "EMPTY") {
+      args[3] = { type: "EMPTY" };
+      let evaluated;
+      fallback = () => (evaluated ??= this.evaluateAst(optional, state));
+    }
+    return this.runFunction(args, state, this.metadata("XLOOKUP"), (keys, lookup, results, _, matchMode, searchMode) => {
+      const one = (key) => webSheetFormulaXlookupResult(key, lookup, results, fallback, matchMode, searchMode);
+      if (!(keys instanceof SimpleRangeValue)) return one(keys);
+      if (keys.width() === 1 && keys.height() === 1) return one(keys.data[0][0]);
+      // Excel lifts a vector of keys over the lookup, without implicit
+      // intersection at the formula's row or column. Nested arrays cannot spill.
+      return SimpleRangeValue.onlyValues(keys.data.map(row => row.map(key => {
+        const hit = one(key);
+        return hit instanceof SimpleRangeValue ? hit.data[0][0] : hit;
+      })));
+    });
   }
 
   xlookupArraySize(ast, state) {
+    const keys = this.arraySizeForAst(ast.args?.[0], state);
+    if (keys && (keys.width > 1 || keys.height > 1)) return new ArraySize(keys.width, keys.height);
     const lookup = this.arraySizeForAst(ast.args?.[1], state);
     const result = this.arraySizeForAst(ast.args?.[2], state);
     if (!lookup || !result) return new ArraySize(1, 1);

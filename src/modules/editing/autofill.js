@@ -314,6 +314,7 @@ function cellEditInlineCssFromElement(element) {
   if (tag === "i" || tag === "em") css.fontStyle = "italic";
   if (tag === "u") css.textDecoration = "underline";
   const style = element.style || {};
+  if (style.verticalAlign) css.verticalAlign = style.verticalAlign;
   if (style.fontFamily) css.fontFamily = style.fontFamily;
   if (style.fontSize) css.fontSize = style.fontSize;
   if (style.color) css.color = normalizeCellEditColor(style.color);
@@ -329,6 +330,7 @@ function cellEditInlineCssFromElement(element) {
 function normalizeCellEditInlineCss(css = {}, options = {}) {
   const normalized = {};
   const keepNormal = options.keepNormal !== false;
+  if (["super", "sub"].includes(css.verticalAlign)) normalized.verticalAlign = css.verticalAlign;
   if (css.fontFamily) normalized.fontFamily = String(css.fontFamily);
   if (css.fontSize) normalized.fontSize = String(css.fontSize);
   const color = normalizeCellEditColor(css.color);
@@ -346,7 +348,7 @@ function normalizeCellEditInlineCss(css = {}, options = {}) {
   if (Object.prototype.hasOwnProperty.call(css, "textDecoration")) {
     const value = String(css.textDecoration || "").toLowerCase();
     if (value.includes("underline")) normalized.textDecoration = value.includes("double") ? "underline double" : "underline";
-    else if (value.includes("line-through")) normalized.textDecoration = "line-through";
+    if (value.includes("line-through")) normalized.textDecoration = ["line-through", normalized.textDecoration].filter(Boolean).join(" ");
     else if (keepNormal && (value === "none" || value === "normal")) normalized.textDecoration = "none";
   }
   return normalized;

@@ -1231,7 +1231,7 @@ function dateToExcelSerial(date) {
 
 
 function excelDateObjectToSerial(date) {
-  const utc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds());
+  const utc = date.getTime();
   return utc / 86400000 + 25569;
 }
 
@@ -1271,12 +1271,25 @@ function excelSerialToDate(serial) {
 
 
 
+// Only calendar serials cross epochs. Durations are counts of days, including
+// their integral part. Worksheet formula results are already in workbook units.
+function isCalendarFormat(numFmt) {
+  if (!isDateFormat(numFmt) || isElapsedTimeFormat(numFmt)) return false;
+  const tokens = dateDetectionFormat(numFmt);
+  // Clocks and elapsed durations do not need an epoch. In "mm:ss" the
+  // m token denotes minutes, in "mm" it denotes a calendar month.
+  return !/[hs]/i.test(tokens) || /[yd年月日]/i.test(tokens);
+}
+
 function isDateFormat(numFmt) {
   if (isElapsedTimeFormat(numFmt)) return true;
   if (hasJapaneseEraTokens(primaryExcelFormatSection(numFmt))) return true;
   const format = dateDetectionFormat(numFmt);
   if (/[年月日]/.test(format)) return true;
   if (/^\s*(?:y{1,4}|m{1,4}|d{1,4})\s*$/i.test(format)) return true;
+  // Adjacent tokens (yyyymmdd, ddmmyyyy, mmdd) have no word boundary.
+  // Match full runs, never a letter inside a unit, quoted string or escape.
+  if (/(?:^|[^a-z])(?:y{1,4}|m{1,5}|d{1,4}){2,}(?![a-z])/i.test(format)) return true;
   const hasYear = /(^|[^a-z])y{2,4}/i.test(format);
   const hasMonth = /(^|[^a-z])m{1,4}/i.test(format);
   const hasDay = /(^|[^a-z])d{1,4}/i.test(format);
@@ -1453,6 +1466,7 @@ export {
   handleVersionDialogKeydown,
   inferredUserRuntimeBaseUrlsFromCurrentFile,
   initDialogChromeObserver,
+  isCalendarFormat,
   isDateFormat,
   localRuntimeDetectedUpdatedAt,
   localRuntimeDetectedVersion,

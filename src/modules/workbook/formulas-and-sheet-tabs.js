@@ -100,8 +100,9 @@ import {
   decodeRange,
   escapeAttr,
   escapeHtml,
-  excelSerialToDate,
-  isDateFormat,
+  excelSerial1900To1904,
+  isCalendarFormat,
+  workbookUses1904DateSystem,
   rowHeightToPixels,
   setStatus,
   showAppAlert,
@@ -747,8 +748,9 @@ function formulaCellRawValue(cell) {
 
 
 function formulaEngineValueForCell(cell, value) {
-  if (typeof value === "number" && isDateFormat(cell?.numFmt)) {
-    return value < 61 ? value : excelSerialToDate(value);
+  // Supply worksheet serials directly, avoiding JS Date timezone and precision loss.
+  if (typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(cell?.numFmt)) {
+    return excelSerial1900To1904(value);
   }
   return value;
 }

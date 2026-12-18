@@ -172,6 +172,9 @@ import {
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
+  excelSerial1904To1900,
+  workbookUses1904DateSystem,
+  isCalendarFormat,
   isDateFormat,
   rowHeightToPixels,
   setStatus,
@@ -208,6 +211,7 @@ import {
 import {
   buildFormulaEngine,
   formulaEngineContentForCurrentModel,
+  formulaEngineValueForCell,
   formulaEngineSheetIndex,
   isSheetVisible,
   renderSheetTabs,
@@ -229,6 +233,7 @@ import {
   chooseColsFormulaMatrix,
   chooseRowsFormulaMatrix,
   displayValue,
+  displayWorkbookNumber,
   dropFormulaMatrix,
   excelCompatibleFormulaValue,
   expandFormulaMatrix,
@@ -2685,7 +2690,8 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   if (sheet?.protection?.enabled) assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
-  const input = options.literal ? engineLiteral(content) : content;
+  const value = formulaEngineValueForCell(sheet.cells[cellKey(row, col)], content);
+  const input = options.literal ? engineLiteral(value) : value;
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   beforeArrayEdit(sheet,row,col,input);
   try {
@@ -2717,6 +2723,8 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   const nextFormula = isFormula ? content : null;
   if ((cell.formula || null) !== nextFormula) invalidateFormulaSpillAnchorCache(sheet);
   delete cell.excelValue;
+  if (content !== cell.raw) delete cell.excelSerial;
+  if (nextFormula !== cell.formula) delete cell.excelArray;
   cell.raw = content;
   cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;
@@ -2844,7 +2852,10 @@ function inputWriteOptions(value, options) {
 function coerceCellInput(sheet, row, col, input, options = {}) {
   const cell = sheet?.cells?.[cellKey(row, col)];
   const dateSerial = editedDateSerialForCell(cell, input);
-  return dateSerial == null ? coerceUserInput(input, options) : dateSerial;
+  if (dateSerial != null) return dateSerial;
+  const value = coerceUserInput(input, options);
+  return typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(cell?.numFmt)
+    ? excelSerial1904To1900(value) : value;
 }
 
 
@@ -2993,7 +3004,7 @@ function getCellRawInput(sheet, row, col) {
   if (!cell) return "";
   if (cell.dataTableFormula) return cell.dataTableFormula;
   if (cell.formula) return cell.formula;
-  return cell.raw == null ? "" : String(cell.raw);
+  return cell.raw == null ? "" : String(formulaEngineValueForCell(cell, cell.raw));
 }
 
 
@@ -3079,9 +3090,7 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
 
 
 function displayCalculatedValue(value, numFmt) {
-  const macDate = typeof value === "number" && state.model?.workbookProperties?.date1904 &&
-    isDateFormat(numFmt) && !isElapsedTimeFormat(numFmt);
-  return displayValue(macDate ? value + 1462 : value, numFmt);
+  return displayWorkbookNumber(value, numFmt);
 }
 
 // The grid and Excel cache must resolve the same typed value. Manual

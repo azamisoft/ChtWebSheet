@@ -117,6 +117,8 @@ import {
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
+  isCalendarFormat,
+  excelSerial1904To1900,
   isDateFormat,
   rowHeightToPixels,
   sanitizeFileName,
@@ -1017,7 +1019,7 @@ function cellDisplayText(cell) {
   if (!cell) return "";
   // ExcelJS cell.text is a stringification, not the formatted Excel value.
   // A cached string from an older CWS file must not win over a numeric format.
-  if (!cell.formula && typeof cell.raw === "number" && cell.numFmt && !isDateFormat(cell.numFmt)) {
+  if (!cell.formula && typeof cell.raw === "number" && cell.numFmt) {
     return displayValue(cell.raw, cell.numFmt);
   }
   if (cell.display != null && cell.display !== "") {
@@ -1033,7 +1035,10 @@ function normalizedCellDisplayText(cell) {
   const display = cell?.display;
   if (display == null || display === "") return null;
   if (isDateFormat(cell?.numFmt) && numericStringValueForNumberFormat(display, cell.numFmt) != null) {
-    return displayValue(display, cell.numFmt);
+    // A rendered "2024" or "129600" is not a fresh worksheet serial.
+    if (typeof cell.raw === "number") return displayValue(cell.raw, cell.numFmt);
+    if (cell.formula && typeof cell.cached === "number") return displayWorkbookNumber(cell.cached, cell.numFmt);
+    return String(display);
   }
   if (display instanceof Date && !Number.isNaN(display.getTime())) {
     const serial = dateToExcelSerial(display);
@@ -1054,7 +1059,7 @@ function normalizedCellDisplayText(cell) {
 function implicitCellDisplayText(cell) {
   if (!cell) return "";
   if (cell.formula) {
-    return cell.cached != null ? displayValue(cell.cached, cell.numFmt) : "";
+    return cell.cached != null ? displayWorkbookNumber(cell.cached, cell.numFmt) : "";
   }
   if (cell.raw != null) return displayValue(cell.raw, cell.numFmt);
   if (cell.cached != null) return displayValue(cell.cached, cell.numFmt);
@@ -1601,8 +1606,12 @@ function borderLineHtml(line, className = "sheet-border-line", offsetLeft = 0, o
 function formatFormulaNumber(value, numFmt) {
   if (!numFmt) return "";
   if (/^(general|@)$/i.test(numFmt)) return XLSX.SSF.format(numFmt, value);
-  const macDate = workbookUses1904DateSystem() && isDateFormat(numFmt) && !isElapsedTimeFormat(numFmt);
-  return displayValue(macDate ? value + 1462 : value, numFmt);
+  return displayWorkbookNumber(value, numFmt);
+}
+
+function displayWorkbookNumber(value, numFmt) {
+  const macDate = typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(numFmt);
+  return displayValue(macDate ? excelSerial1904To1900(value) : value, numFmt);
 }
 
 function displayValue(value, numFmt = "") {
@@ -3489,6 +3498,7 @@ export {
   defaultSaveAsFileType,
   defaultSaveTypeForLoadedFile,
   displayValue,
+  displayWorkbookNumber,
   formatFormulaNumber,
   downloadBlob,
   dropFormulaMatrix,

@@ -3540,7 +3540,9 @@ function richSegmentCss(baseCss, segmentCss) {
 function measureRichLine(context, line, css, fontScale = 1) {
   return (line || []).reduce((width, segment) => {
     const mergedCss = richSegmentCss(css, segment.css);
-    context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale));
+    const script = mergedCss.verticalAlign;
+    const size = canvasFontSize(mergedCss.fontSize, fontScale);
+    context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
     return width + context.measureText(segment.text || "").width;
   }, 0);
 }
@@ -3551,15 +3553,18 @@ function drawCanvasRichLine(context, line, css, x, baselineY, lineHeight, fontSc
   let cursor = x;
   (line || []).forEach((segment) => {
     const mergedCss = richSegmentCss(css, segment.css);
-    context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale));
+    const script = mergedCss.verticalAlign;
+    const size = canvasFontSize(mergedCss.fontSize, fontScale);
+    context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
     context.fillStyle = mergedCss.color || "#1d2433";
     context.textAlign = "left";
     const text = segment.text || "";
-    context.fillText(text, cursor, baselineY);
+    const y = baselineY + (script === "super" ? -size * 0.34 : script === "sub" ? size * 0.18 : 0);
+    context.fillText(text, cursor, y);
     const textDecoration = String(mergedCss.textDecoration || "");
     if (textDecoration.includes("underline")) {
       const width = context.measureText(text).width;
-      const underlineY = baselineY + Math.max(1, Math.min(3, lineHeight * 0.12));
+      const underlineY = y + Math.max(1, Math.min(3, lineHeight * 0.12));
       const underlineGap = Math.max(2, Math.min(3, lineHeight * 0.16));
       context.save();
       context.strokeStyle = context.fillStyle;
@@ -3576,7 +3581,7 @@ function drawCanvasRichLine(context, line, css, x, baselineY, lineHeight, fontSc
     }
     if (textDecoration.includes("line-through")) {
       const width = context.measureText(text).width;
-      const strikeY = baselineY - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
+      const strikeY = y - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
       context.save();
       context.strokeStyle = context.fillStyle;
       context.lineWidth = 1;

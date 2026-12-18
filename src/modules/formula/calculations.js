@@ -310,18 +310,26 @@ function webSheetFormulaWildcardRegex(pattern) {
   return new RegExp("^" + wildcardPattern(String(pattern)) + "$", "isu");
 }
 
+// Criteria allow decimal and properly grouped numeric text. A separator
+// inside a code ("1,2") must never silently turn it into a different key.
+function criterionNumber(text) {
+  if (!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(text)) return null;
+  const n = Number(text.replaceAll(",", ""));
+  return Number.isFinite(n) ? n : null;
+}
+
 function webSheetFormulaCriteriaMatcher(criteria) {
   // Empty references are zero criteria. Explicit empty text still matches blanks.
   const rawCriteria = webSheetFormulaIsBlankCell(criteria) ? 0 : webSheetFormulaRawValue(criteria);
   if (typeof rawCriteria === "boolean") return (value) => webSheetFormulaRawValue(value) === rawCriteria;
   if (rawCriteria instanceof CellError) return () => false;
-  const text = String(rawCriteria ?? "").trim();
+  const text = String(rawCriteria ?? "");
   const match = text.match(/^(<=|>=|<>|=|<|>)(.*)$/u);
   const operator = match ? match[1] : "=";
-  const targetText = match ? match[2].trim() : text;
+  const targetText = match ? match[2] : text;
   const hasWildcard = (operator === "=" || operator === "<>") && /[*?]|~~/u.test(targetText);
   const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
-  const numericTarget = targetText === "" ? null : Number(targetText.replace(/,/g, ""));
+  const numericTarget = criterionNumber(targetText);
   return (value) => {
     if (value instanceof CellError) {
       const equal = errorCode(value) === targetText.toUpperCase();
@@ -332,16 +340,19 @@ function webSheetFormulaCriteriaMatcher(criteria) {
       const matched = typeof actual === "string" && regex.test(actual);
       return operator === "<>" ? !matched : matched;
     }
-    const target = Number.isFinite(numericTarget) ? numericTarget : targetText;
-    // A relational number criterion must not compare text lexicographically
-    // or turn logical values into 1/0. Equality still accepts numeric strings.
-    if (typeof target === "number" && operator !== "=" && operator !== "<>" &&
-        !Number.isFinite(webSheetFormulaRawValue(value))) return false;
-    if (typeof target === "number") {
-      if (webSheetFormulaIsBlankCell(value)) return false;
-      if (typeof webSheetFormulaRawValue(value) === "boolean") return operator === "<>";
+    const actual = webSheetFormulaRawValue(value);
+    const relational = operator !== "=" && operator !== "<>";
+    let comparison;
+    if (numericTarget !== null) {
+      if (webSheetFormulaIsBlankCell(actual)) return false;
+      if (relational && !Number.isFinite(actual)) return false;
+      const number = typeof actual === "string" ? criterionNumber(actual) : actual;
+      if (!Number.isFinite(number)) return operator === "<>";
+      comparison = number - numericTarget;
+    } else {
+      if (relational && typeof actual !== "string") return false;
+      comparison = webSheetFormulaText(actual).localeCompare(targetText, undefined, { sensitivity: "accent" });
     }
-    const comparison = webSheetFormulaCompareValues(value, target);
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
     if (operator === "<>") return comparison !== 0;
@@ -4360,6 +4371,7 @@ function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifN
   const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
   if (match.error) return [[match.error]];
   if (match.index < 0) {
+    if (typeof ifNotFound === "function") return webSheetFormulaMatrix(ifNotFound());
     return [[ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL ? webSheetFormulaError(ErrorType.NA) : ifNotFound]];
   }
 

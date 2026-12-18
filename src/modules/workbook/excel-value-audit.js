@@ -1,0 +1,217 @@
+import { child, children, descendants, xml } from "./excel-xml.js";
+
+// Read only cells we care about. Source sheetData can contain millions of
+// unrelated numeric cells, and workbook metadata is already parsed separately.
+function visitCells(source, wanted, visit) {
+  const tags = /<(?:[\w.-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?c\s*>)/g;
+  for (const [, attrs, body = ""] of source.matchAll(tags)) {
+    const key = /\br\s*=\s*["']([A-Z]+\d+)["']/.exec(attrs)?.[1];
+    if (wanted.has(key)) visit(key, attrs, body);
+  }
+}
+
+export function rememberSerials(sheet, source, columnName, dateFormat, mac) {
+  const dates = new Map();
+  for (const cell of Object.values(sheet.cells || {})) {
+    if (!cell.formula && typeof cell.raw === "number" && dateFormat(cell.numFmt))
+      dates.set(columnName(cell.col) + cell.row, cell);
+  }
+  if (!dates.size) return;
+  visitCells(source, dates, (key, attrs, body) => {
+    if (/\bt\s*=\s*["'](?!n["'])/.test(attrs)) return;
+    const v = /<(?:[\w.-]+:)?v\b[^>]*>([^<]+)</.exec(body)?.[1];
+    if (!v?.trim() || !Number.isFinite(+v)) return;
+    const cell = dates.get(key);
+    cell.excelSerial = { value: +v, raw: cell.raw, format: cell.numFmt, mac };
+  });
+}
+
+// Date objects in the reader have millisecond resolution. Keep the original
+// serial, including sub-millisecond digits, only while the numeric value,
+// epoch and format still agree. Never revive data after an intentional edit.
+export function unchangedSerial(cell, mac) {
+  const saved = cell.excelSerial;
+  if (
+    saved &&
+    saved.raw === cell.raw &&
+    saved.format === cell.numFmt &&
+    saved.mac === mac &&
+    Number.isFinite(saved.value)
+  )
+    return saved.value;
+}
+
+const on = (node) => !!node && !/^(?:0|false|off)$/i.test(node.getAttribute("val") || "");
+const normalized = (s) => String(s ?? "").replace(/\r\n?/g, "\n");
+
+function runsMatch(runs, si) {
+  const parts = children(si, "r");
+  if (parts.length !== runs.length) return false;
+  return runs.every((run, i) => {
+    const font = child(parts[i], "rPr");
+    const css = run.css || {};
+    const position = child(font, "vertAlign")?.getAttribute("val") || "baseline";
+    const script =
+      css.verticalAlign === "super" ? "superscript" : css.verticalAlign === "sub" ? "subscript" : "baseline";
+    const decoration = css.textDecoration || "";
+    const u = child(font, "u");
+    if (
+      normalized(child(parts[i], "t")?.textContent) !== normalized(run.text) ||
+      position !== script ||
+      on(child(font, "strike")) !== decoration.includes("line-through") ||
+      on(child(font, "b")) !== /^(700|bold)$/i.test(css.fontWeight || "") ||
+      on(child(font, "i")) !== (css.fontStyle === "italic") ||
+      on(u) !== decoration.includes("underline") ||
+      /double/i.test(u?.getAttribute("val") || "") !== decoration.includes("double")
+    )
+      return false;
+    const extra = run.excelFont;
+    if (extra?.color && extra.renderedColor === css.color) {
+      const color = child(font, "color");
+      for (const k of ["theme", "indexed", "tint"]) {
+        if (extra.color[k] != null && (!color?.hasAttribute(k) || +color.getAttribute(k) !== extra.color[k]))
+          return false;
+      }
+    }
+    return true;
+  });
+}
+
+function valueMatches(node, expected, strings) {
+  const type = node.getAttribute("t") || "n";
+  const value = child(node, "v")?.textContent;
+  if (typeof expected === "number") return type === "n" && !!value?.trim() && Number(value) === expected;
+  if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
+  if (typeof expected === "string") {
+    if (type === "s") return value != null && normalized(strings[+value]?.textContent) === normalized(expected);
+    if (type === "inlineStr") return normalized(child(node, "is")?.textContent) === normalized(expected);
+    return type === "str" && value != null && normalized(value) === normalized(expected);
+  }
+  return !!expected?.error && type === "e" && value === expected.error;
+}
+
+// Compare the final serialized parts, not the in-memory ExcelJS worksheet.
+// Spill dimensions come from the live calculation, never a stale source ref.
+export async function verifyValueSemantics(zip, model, report, api, parse = xml) {
+  const { columnName, mac, expectedSerial, spillFor, errorCode } = api;
+  let strings, metadata, epoch;
+  for (const [index, sheet] of model.sheets.entries()) {
+    const expected = new Map();
+    const loss = (a, property) => report("loss", sheet.name + "!" + a + " / " + property);
+    let needStrings = false,
+      arrays = false,
+      dates = false;
+    try {
+      for (const cell of Object.values(sheet.cells || {})) {
+        if (!cell.formula && typeof cell.raw === "number") {
+          const serial = unchangedSerial(cell, mac) ?? expectedSerial(cell);
+          if (serial != null) {
+            dates = true;
+            expected.set(columnName(cell.col) + cell.row, { serial });
+          }
+        }
+        if (!cell.formula && cell.richText?.length) {
+          const runs = cell.richText.filter((run) => run?.text);
+          if (runs.length) {
+            needStrings = true;
+            expected.set(columnName(cell.col) + cell.row, { runs });
+          }
+        }
+        if (!cell.formula) continue;
+        const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
+        if (!matrix) {
+          if (cell.excelArray?.formula === cell.formula)
+            loss(columnName(cell.col) + cell.row, "array " + cell.excelArray.ref);
+          continue;
+        }
+        arrays = true;
+        const start = columnName(cell.col) + cell.row;
+        const ref = start + ":" + columnName(cell.col + matrix[0].length - 1) + (cell.row + matrix.length - 1);
+        matrix.forEach((line, y) =>
+          line.forEach((item, x) => {
+            const code = errorCode(item);
+            if (typeof item === "string") needStrings = true;
+            expected.set(columnName(cell.col + x) + (cell.row + y), {
+              ref: x || y ? null : ref,
+              value: code ? { error: code } : item,
+            });
+          }),
+        );
+      }
+      if (!expected.size) continue;
+      if (dates && epoch == null) {
+        const book = parse(await zip.file("xl/workbook.xml").async("text"));
+        epoch = /^(1|true)$/i.test(child(book, "workbookPr")?.getAttribute("date1904"));
+      }
+      if (arrays && metadata == null) {
+        const part = await zip.file("xl/metadata.xml")?.async("text");
+        metadata =
+          !!part &&
+          descendants(parse(part), "dynamicArrayProperties").some((node) =>
+            /^(1|true)$/i.test(node.getAttribute("fDynamic")),
+          );
+      }
+      if (needStrings && !strings) {
+        const part = await zip.file("xl/sharedStrings.xml")?.async("text");
+        strings = part ? children(parse(part), "si") : [];
+      }
+      const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
+      // Parse bounded batches of relevant rich / array cells. A per-cell
+      // DOMParser call is expensive for a long spill, and full worksheet
+      // parsing would duplicate large sparse workbooks.
+      let batch = [];
+      const flush = () => {
+        if (!batch.length) return;
+        const nodes = children(parse("<row>" + batch.join("") + "</row>"), "c");
+        if (nodes.length !== batch.length) throw new Error("Missing cell");
+        for (const node of nodes) inspect(node);
+        batch = [];
+      };
+      visitCells(source, expected, (key, attrs, body) => {
+        const entry = expected.get(key);
+        if ("serial" in entry) {
+          expected.delete(key);
+          const raw = /<v>([^<]+)<\/v>/.exec(body)?.[1];
+          if (
+            epoch !== mac ||
+            !raw?.trim() ||
+            Number(raw) !== entry.serial ||
+            /\bt="(?!n")/.test(attrs) ||
+            /<f\b/.test(body)
+          )
+            loss(key, "date/time serial");
+          return;
+        }
+        batch.push("<c" + attrs + ">" + body + "</c>");
+        if (batch.length >= 1024) flush();
+      });
+      flush();
+      function inspect(node) {
+        const key = node.getAttribute("r");
+        const entry = expected.get(key);
+        expected.delete(key);
+        if (entry.runs) {
+          const si =
+            node.getAttribute("t") === "s" ? strings[+child(node, "v")?.textContent] : child(node, "is");
+          if (!runsMatch(entry.runs, si)) loss(key, "rich text");
+          return;
+        }
+        const f = child(node, "f");
+        if (
+          entry.ref &&
+          (!metadata ||
+            node.getAttribute("cm") !== "1" ||
+            f?.getAttribute("t") !== "array" ||
+            f.getAttribute("ref") !== entry.ref ||
+            !f.textContent)
+        )
+          loss(key, "array " + entry.ref);
+        if ((!entry.ref && f) || !valueMatches(node, entry.value, strings)) loss(key, "array value");
+      }
+      for (const [key, item] of expected)
+        loss(key, item.runs ? "rich text" : "serial" in item ? "date/time serial" : "array member");
+    } catch {
+      loss("sheet", "value verification");
+    }
+  }
+}

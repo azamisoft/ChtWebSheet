@@ -63,7 +63,8 @@ import {
   decodeRange,
   excelDateObjectToSerial,
   excelSerial1904To1900,
-  isDateFormat,
+  excelSerial1900To1904,
+  isCalendarFormat,
   rowHeightToPixels,
   workbookUses1904DateSystem,
 } from "../ui/help-and-utilities.js";
@@ -731,7 +732,11 @@ function worksheetToModel(
           (graphArrayCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
            containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
-        if (bounds?.top === rowNumber && bounds.left === colNumber) arrayRanges.push(bounds);
+        if (bounds?.top === rowNumber && bounds.left === colNumber) {
+          arrayRanges.push(bounds);
+          if (bounds.bottom > rowNumber || bounds.right > colNumber)
+            cellModel.excelArray = { formula: cellModel.formula, ref: cell.value.ref };
+        }
       }
       const reading = phoneticsByCell[cellKey(rowNumber, colNumber)];
       if (reading) {
@@ -2634,7 +2639,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
   }
 
   if (value instanceof Date) {
-    const serial = excelDateObjectToSerial(value);
+    const serial = normalizeRawValue(value, cell.numFmt, workbookProperties);
     return {
       ...base,
       raw: serial,
@@ -2738,11 +2743,26 @@ function normalizeCellRichText(richText, themeColors = DEFAULT_THEME_COLORS) {
       if (font.bold) css.fontWeight = "700";
       if (font.italic) css.fontStyle = "italic";
       if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+      if (font.strike) css.textDecoration = ["line-through", css.textDecoration].filter(Boolean).join(" ");
+      if (font.vertAlign === "superscript") css.verticalAlign = "super";
+      if (font.vertAlign === "subscript") css.verticalAlign = "sub";
       if (font.size) css.fontSize = `${font.size}pt`;
       if (font.name) css.fontFamily = font.fallbacks || fontFamilyForExcel(font.name);
       const color = colorToCss(font.color, themeColors);
       if (color) css.color = color;
-      return Object.keys(css).length ? { text, css } : { text };
+      const run = Object.keys(css).length ? { text, css } : { text };
+      // Keep non-CSS run properties separate. Do not carry a stale theme
+      // color or an accounting underline across a deliberate style edit.
+      const extra = {};
+      for (const key of ["charset", "family", "scheme", "outline", "shadow", "condense", "extend"]) {
+        if (font[key] != null) extra[key] = font[key];
+      }
+      if (font.color?.theme != null || font.color?.indexed != null)
+        Object.assign(extra, { color: { ...font.color }, renderedColor: color });
+      if (/accounting/i.test(font.underline))
+        Object.assign(extra, { underline: font.underline, decoration: css.textDecoration });
+      if (Object.keys(extra).length) run.excelFont = extra;
+      return run;
     })
     .filter(Boolean);
   return runs.length ? runs : null;
@@ -2774,8 +2794,14 @@ function hasHardLineBreak(value) {
 
 function normalizeRawValue(value, numFmt = "", workbookProperties = {}) {
   if (value == null) return null;
-  if (value instanceof Date) return excelDateObjectToSerial(value);
-  if (typeof value === "number" && workbookUses1904DateSystem(workbookProperties) && isDateFormat(numFmt)) {
+  const mac = workbookUses1904DateSystem(workbookProperties);
+  if (value instanceof Date) {
+    // ExcelJS constructs Date even for elapsed times, adding the workbook
+    // epoch. Undo that shift for non-calendar numeric values.
+    const serial = excelDateObjectToSerial(value);
+    return mac && !isCalendarFormat(numFmt) ? excelSerial1900To1904(serial) : serial;
+  }
+  if (typeof value === "number" && mac && isCalendarFormat(numFmt)) {
     return excelSerial1904To1900(value);
   }
   if (typeof value === "object") {

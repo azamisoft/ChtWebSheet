@@ -100,6 +100,23 @@ var semanticFormulas = new Dictionary<string,int> {
 };
 names = [.. names, .. semanticFormulas.Keys, "semantic-checked-1","semantic-checked-2","semantic-rights-1","semantic-rights-2",
     "native-props1","native-props2","native-guard1","native-guard2"];
+// 20 calculation files and 21 independent, repeated and protected saves.
+foreach (var (key, count, phases) in new (string, int, int)[] {
+    ("labels",25,2), ("returns",23,2), // returns also has the B9 empty-string precedent.
+    ("criteriaText",24,1), ("switcharray",13,1),
+    ("codes",14,2), ("stock",9,2), ("cleantext",18,1), ("branches",23,1),
+    ("dates",26,1), ("macDates",26,1), ("calendar1900",24,2), ("calendar1904",24,2), ("batch",10,2),
+}) {
+    for (int i = 0; i < phases; i++) {
+        var keyName = $"serials-{key}-{i}";
+        semanticFormulas.Add(keyName, count);
+        names = [.. names, keyName];
+    }
+}
+foreach (var (key, first, count) in new (string, int, int)[] {
+    ("serial1900",1,3), ("serial1904",1,3), ("duration1900",1,1), ("duration1904",1,1),
+    ("stamp",0,2), ("arrays",0,3), ("modern",0,2), ("formats",0,2), ("runstyle",0,2), ("guard0",1,2),
+}) names = [.. names, .. Enumerable.Range(first,count).Select(i => $"serials-{key}-{i}")];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -185,6 +202,12 @@ foreach (var path in paths)
       var name when semanticFormulas.TryGetValue(name, out var count) =>
         Nodes(sheets[0],"f")==count && sheets[0].Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>()
           .Where(c=>c.CellFormula != null).All(c=>c.CellValue != null && !c.CellFormula!.Text.Contains("CWS",StringComparison.OrdinalIgnoreCase)),
+      var name when name.StartsWith("serials-arrays-") => Nodes(sheets[0],"f")==14 &&
+        sheets[0].Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().Count(c=>c.CellMetaIndex!=null)==7,
+      var name when name.StartsWith("serials-formats-") || name.StartsWith("serials-runstyle-") =>
+        book.SharedStringTablePart is {} strings && Nodes(strings,"strike")>0 && Nodes(strings,"vertAlign")>=2,
+      var name when name.StartsWith("serials-guard0-") => Nodes(sheets[0],"sheetProtection")==1,
+      var name when name.StartsWith("serials-") => Nodes(sheets[0],"f")>0,
       "native-props1" or "native-props2" => Nodes(book.WorkbookStylesPart!,"strike")>0 &&
         Nodes(book.WorkbookStylesPart!,"outline")>0 && Nodes(book.WorkbookStylesPart!,"vertAlign")>0,
       "native-guard1" or "native-guard2" => Nodes(sheets[0],"sheetProtection")==1 && Nodes(sheets[0],"f")==6,
