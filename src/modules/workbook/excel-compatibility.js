@@ -1,3 +1,4 @@
+import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
 import {verifyExportedStyles} from "./excel-style-audit.js";
 import { trustedCalculation } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
@@ -118,6 +119,7 @@ export async function captureExcelParts(buffer, model, theme) {
   const paths = workbookSheetPaths(bookXml, await zip.file("xl/_rels/workbook.xml.rels").async("text"));
   const styleXml = await zip.file("xl/styles.xml")?.async("text");
   const styles = styleXml ? xml(styleXml) : null;
+  const captureProperties = nativePropertyReader(styles, decodeCell);
   const dxfs = children(child(styles, "dxfs"), "dxf");
   const fonts = children(child(styles, "fonts"), "font");
   const sheets = new Map(model.sheets.map((s) => [s.name, s]));
@@ -142,6 +144,7 @@ export async function captureExcelParts(buffer, model, theme) {
       readHiddenRows(root,sheet);
       readPermissions(sheet,root);
       sheet.excelMetadata = readSheetMetadata(root, fonts);
+      captureProperties(sheet, text);
       // ExcelJS reads a link's target but discards its tooltip.
       for (const link of children(child(root,"hyperlinks"),"hyperlink")) {
         if (!link.hasAttribute("tooltip")) continue;
@@ -346,8 +349,10 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await writeDiscussions(zip,model,types);
   const changedStyles=await restoreAndCheck(zip,model,types,styles,report);
   const changedFonts = await restoreMetadata(zip, model, report, styles);
-  if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts) zip.file("xl/styles.xml", serialize(styles));
+  const originals = await restoreNativeProperties(zip, model, styles, columnName);
+  if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts || originals.length) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
+  if (report) await verifyNativeProperties(zip, originals, report);
   if(report) await verifyExportedStyles(zip,model,report,columnName,XLSX?.SSF?.get_table?.());
 }
 

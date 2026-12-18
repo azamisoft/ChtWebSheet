@@ -2223,6 +2223,11 @@ function applyExcelExportCellStyle(sheet, cell, target) {
   if (fill) target.fill = fill;
   if (border) target.border = border;
   if (protection) target.protection = protection;
+  // ExcelJS omits unstyled nulls. Keep an address for native-only records
+  // such as quotePrefix on blank inputs, without allocating CSS on import.
+  if (cell.excelNative && target.value == null && !Object.keys(target.style).length) {
+    target.alignment = { vertical: "bottom" };
+  }
 }
 
 

@@ -389,6 +389,10 @@ function pasteClipboardCellFormat(sheet, row, col, sourceCell) {
   target.hasFontColor = Boolean(sourceCell?.hasFontColor);
   target.borders = mutableBordersObject(cloneJsonLikeValue(sourceCell?.borders) || {});
   target.numFmt = sourceCell?.numFmt || "";
+  for (const key of ["excelNative", "excelDecoration", "excelTextAlignment", "excelFontName"]) {
+    if (sourceCell?.[key]) target[key] = cloneJsonLikeValue(sourceCell[key]);
+    else delete target[key];
+  }
   storeCellModelForSheet(sheet, cellKey(row, col), target);
 }
 
@@ -2228,6 +2232,7 @@ function cloneCellModel(cell) {
     quickAnalysisStyle: cloneJsonLikeValue(cell.quickAnalysisStyle),
     dataTableFormula: cell.dataTableFormula || "",
     ...(cell.excelFontName ? { excelFontName: cell.excelFontName } : {}),
+    ...(cell.excelNative && { excelNative: cloneJsonLikeValue(cell.excelNative) }),
     ...(cell.excelDecoration && { excelDecoration: cloneJsonLikeValue(cell.excelDecoration) }),
     ...(cell.excelLink && { excelLink: cloneJsonLikeValue(cell.excelLink) }),
     ...(cell.excelTextAlignment ? { excelTextAlignment: cloneJsonLikeValue(cell.excelTextAlignment) } : {}),
@@ -2779,6 +2784,7 @@ function compactCellModelForStorage(cell) {
   if (cell.quickAnalysisStyle) compact.quickAnalysisStyle = cloneJsonLikeValue(cell.quickAnalysisStyle);
   if (cell.dataTableFormula) compact.dataTableFormula = String(cell.dataTableFormula);
   if (cell.excelFontName) compact.excelFontName = cell.excelFontName;
+  if (cell.excelNative) compact.excelNative = cloneJsonLikeValue(cell.excelNative);
   if (cell.excelDecoration) compact.excelDecoration = cloneJsonLikeValue(cell.excelDecoration);
   if (cell.excelLink) compact.excelLink = cloneJsonLikeValue(cell.excelLink);
   if (cell.excelTextAlignment) compact.excelTextAlignment = cloneJsonLikeValue(cell.excelTextAlignment);

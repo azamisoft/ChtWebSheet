@@ -1,3 +1,9 @@
+// Reject days outside the workbook calendar before using JS Date. Fractions
+// on the last day are valid times, not serials for the next year.
+export function validCalendarSerial(serial, mac = false) {
+  return Number.isFinite(serial) && serial >= 0 && serial < (mac ? 2957004 : 2958466);
+}
+
 // Use civil dates, never Date.parse (time zones and silent rollover differ
 // between browsers). Use the locale only for genuinely ambiguous numbers.
 const eras = [

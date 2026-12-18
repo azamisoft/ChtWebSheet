@@ -90,8 +90,16 @@ var semanticFormulas = new Dictionary<string,int> {
     ["semantic-wildcard-0"]=12, ["semantic-wildcard-1"]=12,
     ["semantic-operators-0"]=17, ["semantic-operators-1"]=17,
     ["semantic-magnitude-0"]=22,
+    ["native-criteria-0"]=29, ["native-logical-0"]=28, ["native-references-0"]=23,
+    ["native-calendar-0"]=31, ["native-precision-0"]=34, ["native-verify-0"]=14, ["native-verify-1"]=14,
+    ["native-dates-0"]=21, ["native-dates-1"]=21, ["native-datesMac-0"]=11, ["native-datesMac-1"]=11,
+    ["native-types-0"]=27, ["native-agg-0"]=28, ["native-fin-0"]=32,
+    ["native-money-0"]=18, ["native-money-1"]=18, ["native-decision-0"]=14, ["native-decision-1"]=14,
+    ["native-unsupported-0"]=9,
+
 };
-names = [.. names, .. semanticFormulas.Keys, "semantic-checked-1","semantic-checked-2","semantic-rights-1","semantic-rights-2"];
+names = [.. names, .. semanticFormulas.Keys, "semantic-checked-1","semantic-checked-2","semantic-rights-1","semantic-rights-2",
+    "native-props1","native-props2","native-guard1","native-guard2"];
 var paths = names.Select(name => Path.Combine(args[0], name + ".xlsx")).Concat(args.Skip(1));
 var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
 var failed = false;
@@ -177,6 +185,9 @@ foreach (var path in paths)
       var name when semanticFormulas.TryGetValue(name, out var count) =>
         Nodes(sheets[0],"f")==count && sheets[0].Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>()
           .Where(c=>c.CellFormula != null).All(c=>c.CellValue != null && !c.CellFormula!.Text.Contains("CWS",StringComparison.OrdinalIgnoreCase)),
+      "native-props1" or "native-props2" => Nodes(book.WorkbookStylesPart!,"strike")>0 &&
+        Nodes(book.WorkbookStylesPart!,"outline")>0 && Nodes(book.WorkbookStylesPart!,"vertAlign")>0,
+      "native-guard1" or "native-guard2" => Nodes(sheets[0],"sheetProtection")==1 && Nodes(sheets[0],"f")==6,
       "semantic-checked-1" or "semantic-checked-2" => Nodes(sheets[0],"hyperlink")==1 &&
         Nodes(book.WorkbookStylesPart!,"gradientFill")>0 && Nodes(book.WorkbookStylesPart!,"diagonal")>0,
       "semantic-rights-1" or "semantic-rights-2" => Nodes(sheets[0],"sheetProtection")==1 && Nodes(sheets[0],"f")==2,

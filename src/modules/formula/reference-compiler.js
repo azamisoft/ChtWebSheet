@@ -147,6 +147,15 @@ export function compileReferenceCall(name, args, context, tools) {
     const area = ref && resolve(ref);
     return area ? emit(area) : null;
   }
+  if (name === "AREAS" || (name === "INDEX" && args.length === 4)) {
+    const choices = tools.split(strip(args[0] || ""));
+    if (!choices.length || !choices.every(resolve)) return null;
+    if (name === "AREAS") return args.length === 1 ? String(choices.length) : null;
+    if (!/^\d+$/.test(args[3])) return null;
+    const slot = Number(args[3]);
+    if (slot < 1 || slot > choices.length) return "#REF!";
+    args = [choices[slot - 1], args[1], args[2]];
+  }
   const source = resolve(args[0] || "");
   if (!source) return null;
   const { top, left, bottom, right } = source;

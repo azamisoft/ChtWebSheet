@@ -2,7 +2,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
-import { parseCalendar, serialForCalendar } from "./calendar.js";
+import { parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -185,6 +185,22 @@ function webSheetFormulaError(type) {
 
 
 
+// Equality in a choice expression follows typed cell equality. Criteria
+// matching and arithmetic coercion have different rules.
+function webSheetFormulaExactMatch(left, right) {
+  const a = webSheetFormulaRawValue(left);
+  const b = webSheetFormulaRawValue(right);
+  if (a instanceof CellError) return a;
+  if (b instanceof CellError) return b;
+  if (webSheetFormulaIsBlankCell(a) || webSheetFormulaIsBlankCell(b)) {
+    const other = webSheetFormulaIsBlankCell(a) ? b : a;
+    return webSheetFormulaIsBlankCell(other) || other === 0 || other === "" || other === false;
+  }
+  return typeof a === "string" && typeof b === "string"
+    ? a.localeCompare(b, undefined, { sensitivity: "accent", numeric: false }) === 0
+    : a === b;
+}
+
 function webSheetFormulaCompareValues(left, right) {
   const leftNumber = webSheetFormulaNumber(left);
   const rightNumber = webSheetFormulaNumber(right);
@@ -321,7 +337,10 @@ function webSheetFormulaCriteriaMatcher(criteria) {
     // or turn logical values into 1/0. Equality still accepts numeric strings.
     if (typeof target === "number" && operator !== "=" && operator !== "<>" &&
         !Number.isFinite(webSheetFormulaRawValue(value))) return false;
-    if (typeof target === "number" && (webSheetFormulaIsBlankCell(value) || typeof webSheetFormulaRawValue(value) === "boolean")) return operator === "<>";
+    if (typeof target === "number") {
+      if (webSheetFormulaIsBlankCell(value)) return false;
+      if (typeof webSheetFormulaRawValue(value) === "boolean") return operator === "<>";
+    }
     const comparison = webSheetFormulaCompareValues(value, target);
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
@@ -420,18 +439,18 @@ function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = fal
 function webSheetFormulaDateSerial(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) return dateToExcelSerial(raw);
-  const number = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
-  return Number.isFinite(number) ? Math.trunc(number) : webSheetFormulaError(ErrorType.VALUE);
+  const mac = state.model?.workbookProperties?.date1904;
+  const number = raw instanceof Date
+    ? serialForCalendar({ year: raw.getFullYear(), month: raw.getMonth() + 1, day: raw.getDate() }, mac)
+    : typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  if (!Number.isFinite(number)) return webSheetFormulaError(ErrorType.VALUE);
+  return validCalendarSerial(number, mac) ? Math.trunc(number) : webSheetFormulaError(ErrorType.NUM);
 }
 
 
 
 function webSheetFormulaDateParts(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return datePartsForDatedif(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
-  }
   const serial = webSheetFormulaDateSerial(raw);
   if (serial instanceof CellError) return serial;
   const mac = state.model?.workbookProperties?.date1904;
@@ -443,7 +462,9 @@ function webSheetFormulaDateParts(value) {
 
 
 function webSheetFormulaDatePartsToSerial(parts) {
-  return serialForCalendar(parts, state.model?.workbookProperties?.date1904);
+  const mac = state.model?.workbookProperties?.date1904;
+  const serial = serialForCalendar(parts, mac);
+  return validCalendarSerial(serial, mac) ? serial : webSheetFormulaError(ErrorType.NUM);
 }
 
 
@@ -542,6 +563,8 @@ function webSheetFormulaAddMonths(startDate, months, endOfMonth = false) {
   const amount = Math.trunc(Number(months) || 0);
   const targetMonthIndex = start.month - 1 + amount;
   const targetYear = start.year + Math.floor(targetMonthIndex / 12);
+  if (targetYear < (state.model?.workbookProperties?.date1904 ? 1904 : 1900) || targetYear > 9999)
+    return webSheetFormulaError(ErrorType.NUM);
   const targetMonth = positiveModulo(targetMonthIndex, 12) + 1;
   const lastDay = targetYear === 1900 && targetMonth === 2 && !state.model?.workbookProperties?.date1904
     ? 29 : daysInMonthUtc(targetYear, targetMonth - 1);
@@ -689,6 +712,7 @@ function webSheetFormulaWeeknumValue(serialNumber, returnType = 1) {
   const parts = webSheetFormulaDateParts(serial);
   if (parts instanceof CellError) return parts;
   const jan1Serial = webSheetFormulaDatePartsToSerial(datePartsForDatedif(parts.year, 1, 1));
+  if (jan1Serial instanceof CellError) return jan1Serial;
   const jan1Day = webSheetFormulaDateSerialWeekday(jan1Serial);
   const weekOneStart = jan1Serial - positiveModulo(jan1Day - weekStart, 7);
   return Math.floor((Math.trunc(serial) - weekOneStart) / 7) + 1;
@@ -748,6 +772,7 @@ function webSheetFormulaWorkday(startDate, days, weekend, holidays) {
   let serial = start;
   while (remaining > 0) {
     serial += direction;
+    if (!validCalendarSerial(serial, state.model?.workbookProperties?.date1904)) return webSheetFormulaError(ErrorType.NUM);
     if (webSheetFormulaIsWorkday(serial, weekendMask, holidaySet)) remaining -= 1;
   }
   return serial;
@@ -780,7 +805,9 @@ function webSheetFormulaFloorMath(number, significance = 1, mode = 0) {
 function webSheetFormulaMround(number, multiple) {
   const value = Number(number);
   const step = Number(multiple);
-  if (!Number.isFinite(value) || !Number.isFinite(step) || !step || Math.sign(value) !== Math.sign(step)) {
+  if (!Number.isFinite(value) || !Number.isFinite(step)) return webSheetFormulaError(ErrorType.NUM);
+  if (value === 0 || step === 0) return 0;
+  if (Math.sign(value) !== Math.sign(step)) {
     return webSheetFormulaError(ErrorType.NUM);
   }
   return Math.sign(value) * Math.round(Math.abs(value / step)) * Math.abs(step);
@@ -845,7 +872,8 @@ function webSheetFormulaPayment(rate, nper, pv, fv = 0, type = 0) {
   const present = Number(pv);
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
-  if (![r, periods, present, future].every(Number.isFinite) || paymentType == null || periods === 0) return webSheetFormulaError(ErrorType.NUM);
+  if (![r, periods, present, future].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
+  if (periods === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
   if (r === 0) return -(present + future) / periods;
   const factor = (1 + r) ** periods;
   return -(r * (future + present * factor)) / ((1 + r * paymentType) * (factor - 1));
@@ -4824,6 +4852,7 @@ export {
   webSheetFormulaCombinationResult,
   webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
+  webSheetFormulaExactMatch,
   webSheetFormulaComplex,
   webSheetFormulaComplexDivideValues,
   webSheetFormulaComplexText,

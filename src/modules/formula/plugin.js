@@ -1,3 +1,4 @@
+import { validCalendarSerial } from "./calendar.js";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
@@ -77,7 +78,7 @@ import {
   webSheetFormulaCombinationA,
   webSheetFormulaCombinationResult,
   webSheetFormulaCompareForSort,
-  webSheetFormulaCompareValues,
+  webSheetFormulaExactMatch,
   webSheetFormulaComplex,
   webSheetFormulaComplexDivideValues,
   webSheetFormulaComplexText,
@@ -317,8 +318,10 @@ export function registerExcelMatch(engine) {
     const name = method.toUpperCase();
     ExcelCalendar.prototype[method] = function (ast, context) {
       return this.runFunction(ast.args, context, this.metadata(name), (serial) => {
+        const mac = state.model?.workbookProperties?.date1904;
+        if (!validCalendarSerial(serial, mac)) return webSheetFormulaError(ErrorType.NUM);
         const day =
-          serial < 1 && !state.model?.workbookProperties?.date1904
+          serial < 1 && !mac
             ? { year: 1900, month: 1, day: 0 }
             : this.dateTimeHelper.numberToSimpleDate(serial);
         return day[method];
@@ -528,14 +531,31 @@ function createWebSheetFormulaPluginClass() {
   switchFunction(ast, state) {
     const args = ast.args || [];
     if (args.length < 3) return webSheetFormulaError(ErrorType.NA);
-    const expression = this.evaluateAst(args[0], state);
-    const hasDefault = (args.length - 1) % 2 === 1;
-    const pairEnd = hasDefault ? args.length - 1 : args.length;
-    for (let index = 1; index < pairEnd; index += 2) {
-      const candidate = this.evaluateAst(args[index], state);
-      if (webSheetFormulaCompareValues(expression, candidate) === 0) return this.evaluateAst(args[index + 1], state);
-    }
-    return hasDefault ? this.evaluateAst(args[args.length - 1], state) : webSheetFormulaError(ErrorType.NA);
+    const hasDefault = args.length % 2 === 0;
+    const end = hasDefault ? args.length - 1 : args.length;
+    const evaluated = new Map();
+    const get = (index) => {
+      if (!evaluated.has(index)) evaluated.set(index, this.evaluateAst(args[index], state));
+      return evaluated.get(index);
+    };
+    const item = (value, row, col) => value instanceof SimpleRangeValue
+      ? value.data[value.height() === 1 ? 0 : row]?.[value.width() === 1 ? 0 : col] ?? webSheetFormulaError(ErrorType.NA)
+      : value;
+    const choose = (row, col) => {
+      const expression = item(get(0), row, col);
+      if (expression instanceof CellError) return expression;
+      for (let i = 1; i < end; i += 2) {
+        const match = webSheetFormulaExactMatch(expression, item(get(i), row, col));
+        if (match instanceof CellError) return match;
+        if (match) return row == null ? get(i + 1) : item(get(i + 1), row, col);
+      }
+      if (!hasDefault) return webSheetFormulaError(ErrorType.NA);
+      return row == null ? get(end) : item(get(end), row, col);
+    };
+    const input = get(0);
+    return input instanceof SimpleRangeValue
+      ? SimpleRangeValue.onlyValues(input.data.map((row, y) => row.map((_, x) => choose(y, x))))
+      : choose();
   }
 
   xor(ast, state) {
@@ -1284,7 +1304,8 @@ function createWebSheetFormulaPluginClass() {
   log(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("LOG"), (number, base) => {
       const normalizedBase = base === WEBSHEET_FORMULA_NA_SENTINEL ? 10 : base;
-      if (number <= 0 || normalizedBase <= 0 || normalizedBase === 1) return webSheetFormulaError(ErrorType.NUM);
+      if (number <= 0 || normalizedBase <= 0) return webSheetFormulaError(ErrorType.NUM);
+      if (normalizedBase === 1) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
       return Math.log(number) / Math.log(normalizedBase);
     });
   }

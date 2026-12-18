@@ -2792,6 +2792,9 @@ function clearCellModelForHome(sheet, key, mode) {
     delete cell.excelFeature;
     delete cell.excelCheckbox;
     delete cell.excelDecoration;
+    delete cell.excelNative;
+    delete cell.excelTextAlignment;
+    delete cell.excelFontName;
     cell.css = {};
     cell.hasFill = false;
     cell.hasFontColor = false;

@@ -49,6 +49,7 @@ export function inheritedCell(sheet, row, col) {
     hasFill: !!css?.backgroundColor,
     hasFontColor: spec.hasFontColor,
     ...(decoration ? { excelDecoration: decoration } : {}),
+    excelNative: (sheet.rows?.[row - 1]?.excelStyle ? sheet.rows[row - 1] : sheet.columns?.[col - 1])?.excelNative,
   };
 }
 

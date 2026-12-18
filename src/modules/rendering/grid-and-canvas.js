@@ -1468,6 +1468,7 @@ function ensureCellModel(sheet, row, col) {
       borders: styleCell?.borders ? { ...styleCell.borders } : {},
       numFmt: styleCell?.numFmt || "",
       ...(styleCell?.protection ? {protection:{...styleCell.protection}} : {}),
+      ...(styleCell?.excelNative ? { excelNative: structuredClone(styleCell.excelNative) } : {}),
       ...(styleCell?.excelDecoration ? {excelDecoration:{...styleCell.excelDecoration}} : {}),
     };
   }

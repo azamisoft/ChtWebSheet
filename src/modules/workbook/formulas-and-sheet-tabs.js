@@ -207,6 +207,7 @@ function styleToCss(cell, themeColors = DEFAULT_THEME_COLORS) {
     if (font.bold) css.fontWeight = "700";
     if (font.italic) css.fontStyle = "italic";
     if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+    if (font.strike) css.textDecoration = [css.textDecoration, "line-through"].filter(Boolean).join(" ");
     if (font.size) css.fontSize = `${font.size}pt`;
     if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
     const fontColor = colorToCss(font.color, themeColors);
@@ -1622,7 +1623,7 @@ function structuredReferenceA1(sheet, range) {
 
 
 function rewriteStaticFormulaReferences(formula, context = {}) {
-  if (!/(?:CELL|SUMIF|AVERAGEIF|INDEX|OFFSET|INDIRECT|IF)\s*\(/i.test(formula)) return formula;
+  if (!/(?:CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|IF)\s*\(/i.test(formula)) return formula;
   let output = "";
   let index = 0;
   while (index < formula.length) {
@@ -1639,7 +1640,7 @@ function rewriteStaticFormulaReferences(formula, context = {}) {
       index = end;
       continue;
     }
-    const match = formula.slice(index).match(/^(?:_xlfn\.)?(CELL|SUMIF|AVERAGEIF|INDEX|OFFSET|INDIRECT|IF)\s*\(/i);
+    const match = formula.slice(index).match(/^(?:_xlfn\.)?(CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|IF)\s*\(/i);
     if (match && !isDefinedNameTokenChar(formula[index - 1])) {
       const openIndex = index + match[0].lastIndexOf("(");
       const closeIndex = formulaEngineFindClosingParen(formula, openIndex);
@@ -1650,7 +1651,7 @@ function rewriteStaticFormulaReferences(formula, context = {}) {
           ? formulaEngineStaticCellInfoReplacement(body, context)
           : compileReferenceCall(name, splitFormulaArguments(body), context, {
               columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
-              strip: formulaEngineStripOuterParentheses,
+              strip: formulaEngineStripOuterParentheses, split: splitFormulaArguments,
             });
         output += replacement ?? (match[0] + body + ")");
         index = closeIndex + 1;
@@ -1806,9 +1807,14 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
   const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
-  const rewritten = dynamicRanges(rewriteStaticFormulaReferences(compileReferenceSets(definedNames,decodeRange,columnName), {
+  // Resolve static INDEX/OFFSET geometry first. A bare reference belongs
+  // to the formula's sheet, regardless of which tab is currently active.
+  const staticRefs = rewriteStaticFormulaReferences(definedNames, {
     row: options.row, col: options.col, model, names: aliases.references,
-  }), formulaEngineFindClosingParen);
+  });
+  const sets = compileReferenceSets(staticRefs, decodeRange, columnName,
+    model?.sheets?.[sheetIndex]?.name, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
+  const rewritten = dynamicRanges(sets, formulaEngineFindClosingParen);
   // A formula consisting only of a reference materializes a missing source
   // as numeric zero. ISBLANK(source) still sees the real empty cell.
   const body = formulaEngineStripOuterParentheses(rewritten.slice(1));
