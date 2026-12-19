@@ -1,3 +1,4 @@
+import { structuredReferenceTokenAt } from "../workbook/table-identity.js";
 import { boundService } from "./excel-data-functions.js";
 import { graphArrayCall, containsMatrixCall } from "./reference-compiler.js";
 // Excel source remains authoritative. Expand references only in the expression
@@ -130,12 +131,35 @@ const localQualifier = new RegExp(
   literal + "|" + qualifier + "!|(?<![\\p{L}\\p{N}_.!])(" + sheet + "(?::" + sheet + ")?)!|\\[[^\\]]*\\]",
   "gu",
 );
+// Bind every qualifier in one pass. Removing only the sheet prefix could
+// turn a deleted range into a new local reference or leave a dangling colon.
+const referenceAfterBang = new RegExp(
+  "(?:" + spanArea + ")(?![\\p{L}\\p{N}_.])#?|#REF!|[\\p{L}\\p{M}\\p{N}_.\\\\]+", "iuy",
+);
+export function mapFormulaSheets(source, resolve) {
+  if (typeof source !== "string" || !source.includes("!")) return source;
+  const tokens = new RegExp(localQualifier);
+  let match, last = 0, out = "";
+  while ((match = tokens.exec(source))) {
+    if (!match[1] || source[match.index - 1] === "#") continue;
+    const names = match[1].split(":").map(unquote);
+    const mapped = resolve(names);
+    if (mapped === undefined) continue;
+    out += source.slice(last, match.index);
+    if (mapped?.length) {
+      out += quote(mapped.join(":")) + "!";
+    } else {
+      referenceAfterBang.lastIndex = tokens.lastIndex;
+      if (referenceAfterBang.test(source)) tokens.lastIndex = referenceAfterBang.lastIndex;
+      const spec = structuredReferenceTokenAt(source, tokens.lastIndex);
+      if (spec) tokens.lastIndex = spec.end;
+      out += "#REF!";
+    }
+    last = tokens.lastIndex;
+  }
+  return last ? out + source.slice(last) : source;
+}
 export function renameFormulaSheet(source, from, to) {
-  if (!source?.includes("!")) return source;
-  return source.replace(localQualifier, (match, local) => {
-    if (!local) return match;
-    const names = local.split(":").map(unquote);
-    if (!names.some((n) => n.toUpperCase() === from.toUpperCase())) return match;
-    return quote(names.map((n) => (n.toUpperCase() === from.toUpperCase() ? to : n)).join(":")) + "!";
-  });
+  const same = n => n.toUpperCase() === from.toUpperCase();
+  return mapFormulaSheets(source, names => names.some(same) ? names.map(n => same(n) ? to : n) : undefined);
 }

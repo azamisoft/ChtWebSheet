@@ -1,3 +1,4 @@
+import { insertSheetModels } from "../workbook/sheet-references.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
 import {rowWidth} from "../workbook/pivot-analytics.js";
 import {bindPivotSource} from "../workbook/pivot-dependencies.js";
@@ -1639,10 +1640,10 @@ function pivotSummaryFromRange(sheet, range) {
 
 
 function uniqueSheetNameWithBase(base, existingNames) {
-  const existing = new Set(existingNames);
+  const existing = new Set(existingNames.map(n => n.toLowerCase()));
   let index = 1;
   let name = `${base}${index}`;
-  while (existing.has(name)) {
+  while (existing.has(name.toLowerCase())) {
     index += 1;
     name = `${base}${index}`;
   }
@@ -1887,7 +1888,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
   const end = endingCellForPixelSize(sheet, 2, 2, width, height);
   ensureSheetSize(sheet, end.row + 1, end.col + 1);
 
-  state.model.sheets.splice(insertIndex, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertIndex, [sheet]);
   state.activeSheetIndex = insertIndex;
   state.selectedSheetIndexes = [];
   state.selected = null;
@@ -1905,6 +1906,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
   renderWorkbook();
   updateSelectionUi();
   pushSheetInsertHistory(insertIndex, sheet, activeSheetBefore, insertIndex, `${name} グラフ シート作成`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });

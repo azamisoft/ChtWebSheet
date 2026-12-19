@@ -311,7 +311,9 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   await restorePrintNames(zip, model);
   const types = xml(await zip.file("[Content_Types].xml").async("text"));
   const styles = xml(await zip.file("xl/styles.xml").async("text"));
-  const pivots = await restorePivots(zip, model, types, report, (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {report}));
+  const retiredNames = new Set();
+  const pivots = await restorePivots(zip, model, types, report,
+    (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {report}), retiredNames);
   await prepareChartNames(zip,newPivots);
   const styleIds = new Map();
   for (const [index, sheet] of model.sheets.entries()) {
@@ -362,6 +364,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     await verifyNativeProperties(zip, originals, report);
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
+      retiredNames,
       columnName, mac, spillFor, errorCode, validationBlock: excelWorksheetDataValidationsXml,
       ...(state.hf && !state.formulaEngineFallback && model.calcProperties?.calcMode !== "manual" && {
         convertText(text) {

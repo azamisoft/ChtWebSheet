@@ -209,7 +209,32 @@ export function tableBlankCheck(sheet, columnName, loss) {
 // The first point in sqref is significant for relative formulas.
 export function verifyTableRules(sheet, source, block, loss, parse) {
   const expected = block(sheet, false) + block(sheet, true);
-  if (!expected && !source.includes("dataValidation")) return;
+  if (!sheet.excelConditions?.length && !expected && !source.includes("dataValidation")) return;
+  const root = parse(source.replace(/<(?:\w+:)?sheetData\b[^>]*>[\s\S]*?<\/(?:\w+:)?sheetData\s*>/, "<sheetData/>"));
+  if (sheet.excelConditions?.length) {
+    // Standard and extended rules may coexist on the same cells. Compare
+    // the models used for rendering against the actual saved rule bodies.
+    const signature = (range, extended, formulas, points) =>
+      JSON.stringify([range.trim().split(/\s+/), extended, formulas, points]);
+    const actual = new Map();
+    for (const group of descendants(root, "conditionalFormatting")) {
+      const ref = child(group, "sqref");
+      for (const rule of children(group, "cfRule")) {
+        const formulas = children(rule, ref ? "f" : "formula").map(f => f.textContent);
+        const points = descendants(rule, "cfvo").filter(p => p.getAttribute("type") === "formula")
+          .map(p => p.getAttribute("val") ?? child(p, "f")?.textContent);
+        const k = signature(ref?.textContent ?? group.getAttribute("sqref") ?? "", !!ref, formulas, points);
+        actual.set(k, (actual.get(k) || 0) + 1);
+      }
+    }
+    for (const group of sheet.excelConditions) for (const rule of group.rules) {
+      const points = (rule.points || []).filter(p => p.type === "formula").map(p => p.value);
+      if (!rule.formulas.length && !points.length) continue;
+      const k = signature(group.ref, !!group.extended, rule.formulas, points);
+      if (!actual.get(k)) loss(group.ref, "conditional formatting references");
+      else actual.set(k, actual.get(k) - 1);
+    }
+  }
   const bindings = (root) =>
     descendants(root, "dataValidation")
       .map((rule) => {
@@ -229,9 +254,7 @@ export function verifyTableRules(sheet, source, block, loss, parse) {
         "</rules>",
     ),
   );
-  const actual = bindings(
-    parse(source.replace(/<(?:\w+:)?sheetData\b[^>]*>[\s\S]*?<\/(?:\w+:)?sheetData\s*>/, "<sheetData/>")),
-  );
+  const actual = bindings(root);
   if (wanted.length !== actual.length || wanted.some((value, i) => value !== actual[i]))
     loss("sheet", "table validation bindings");
 }

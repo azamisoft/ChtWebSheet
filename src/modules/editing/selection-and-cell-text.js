@@ -2593,7 +2593,7 @@ function handleNameBoxKeydown(event) {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    finishNameBoxEdit(event.currentTarget, { apply: true });
+    finishNameBoxEdit(event.currentTarget, { apply: true, confirm: true });
     return;
   }
   if (event.key === "Escape") {
@@ -2704,7 +2704,9 @@ function finishNameBoxEdit(element, options = {}) {
   if (options.apply === false) {
     element.textContent = selectionLabelText();
     setStatus("名前ボックスの入力をキャンセルしました。");
-  } else if (text && text !== before) {
+  } else if (text && (text !== before || (options.confirm && !activeSelectionRange()))) {
+    // After a tab switch the box can show the default address with no
+    // underlying selection. Enter must still select the typed destination.
     applyNameBoxText(text);
   } else {
     element.textContent = selectionLabelText();

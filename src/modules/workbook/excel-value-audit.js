@@ -135,32 +135,59 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
   const { columnName, mac, expectedSerial, spillFor, errorCode } = api;
   let strings, metadata, epoch;
   const tableOwners = new Set();
-  const names = (model.definedNames || []).filter(n => !/^_xlnm\./i.test(n.name) &&
-    (n[editIntent] || /[\[(]/.test(n.refersTo) || (api.serializeFormula && n.refersTo && api.serializeFormula(n.refersTo) !== n.refersTo)));
-  if (names.length) {
+  const names = (model.definedNames || []).filter(n => n.name && n.refersTo && !/^_xlnm\./i.test(n.name));
+  if (names.length || (api.serializeFormula && model.definedNames)) {
     const book = parse(await zip.file("xl/workbook.xml").async("text"));
-    const bindings = new Map(descendants(book, "definedName").map(node => [
-      (node.getAttribute("localSheetId") ?? "book") + ":" + node.getAttribute("name"), node.textContent,
-    ]));
+    const order = children(child(book, "sheets"), "sheet");
+    if (order.length && (order.length !== model.sheets.length ||
+        order.some((node,i) => node.getAttribute("name") !== model.sheets[i].name)))
+      report("loss", "workbook / sheet order");
+    const bindings = new Map();
+    for (const node of descendants(book, "definedName")) {
+      const name = node.getAttribute("name");
+      if (/^_xlnm\./i.test(name)) continue;
+      const key = (node.getAttribute("localSheetId") ?? "book") + ":" + name;
+      if (bindings.has(key)) report("loss", key + " / duplicate defined name");
+      bindings.set(key, node.textContent);
+    }
+    const seen = new Set();
     for (const n of names) {
       const key = (n.scope === "sheet" ? n.sheetIndex : "book") + ":" + n.name;
+      if (seen.has(key) || (n.scope === "sheet" && !model.sheets[n.sheetIndex]))
+        report("loss", key + " / defined name scope");
+      seen.add(key);
       const source = bindings.get(key);
+      bindings.delete(key);
+      if (source == null && n.scope !== "sheet" && /^=?#N\/A$/.test(n.refersTo) && api.retiredNames?.has(n.name)) continue;
       const invalid = source && invalidFunctionSpelling(source);
       if (invalid) report("loss", key + " / function prefix " + invalid);
       const planned = n[editIntent] ?? n.refersTo;
-      if (n.refersTo !== planned || source !== (api.serializeFormula?.(planned.replace(/^=/, "")) ??
-          functionSpelling(planned.replace(/^=/, ""), "xlsx")))
+      if (n.refersTo !== planned || source !== (api.serializeFormula?.(planned.trim().replace(/^=/, "")) ??
+          functionSpelling(planned.trim().replace(/^=/, ""), "xlsx")))
         report("loss", key + " / defined name reference edit");
+    }
+    // Generated control names are workbook-level #N/A placeholders. Accept
+    // them only when owned by a real cache in the output package.
+    if (bindings.size) {
+      for (const part of zip.file(/^xl\/(?:slicerCaches|timelineCaches)\/[^/]+\.xml$/i)) {
+        const root = parse(await part.async("text"));
+        if (!/^(slicer|timeline)CacheDefinition$/.test(root.localName)) continue;
+        const key = "book:" + root.getAttribute("name");
+        if (bindings.get(key) === "#N/A") bindings.delete(key);
+      }
+      for (const key of bindings.keys()) report("loss", key + " / unexpected defined name");
     }
   }
   for (const [index, sheet] of model.sheets.entries()) {
     const expected = new Map();
     const loss = (a, property) => report("loss", sheet.name + "!" + a + " / " + property);
+    let hasRules = !!sheet.deferredDataValidations?.length || !!sheet.excelConditions?.length;
     let needStrings = false,
       arrays = false,
       dates = false;
     try {
       for (const cell of Object.values(sheet.cells || {})) {
+        if (cell.validation) hasRules = true;
         if (cell[editIntent]) {
           const mismatch = editDifference(cell, c => unchangedSerial(c, mac) ?? expectedSerial(c) ?? c.raw);
           if (mismatch) loss(columnName(cell.col) + cell.row, mismatch);
@@ -225,7 +252,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           }),
         );
       }
-      if (!expected.size && !sheet.tables?.length && !sheet.sortState) continue;
+      if (!hasRules && !expected.size && !sheet.tables?.length && !sheet.sortState) continue;
       if (dates && epoch == null) {
         const book = parse(await zip.file("xl/workbook.xml").async("text"));
         epoch = /^(1|true)$/i.test(child(book, "workbookPr")?.getAttribute("date1904"));
@@ -245,7 +272,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
       verifyRecordSort(sheet, source, loss, columnName, parse);
       await verifySheetTables(zip, sheet, index, source, loss, columnName, parse, api.serializeFormula, tableOwners);
-      if (sheet.tables?.length && api.validationBlock)
+      if ((sheet.tables?.length || hasRules) && api.validationBlock)
         verifyTableRules(sheet, source, api.validationBlock, loss, parse);
       // Parse bounded batches of relevant rich / array cells. A per-cell
       // DOMParser call is expensive for a long spill, and full worksheet

@@ -2779,10 +2779,8 @@ function cwsAgentSheetIndexForOp(op, parsedSheetName = "") {
   }
 
   const sheetName = String(op?.sheetName || parsedSheetName || "").trim();
-  if (sheetName) {
-    const found = (state.model?.sheets || []).findIndex((sheet) => sheet.name === sheetName);
-    if (found >= 0) return found;
-  }
+  // An explicit missing target must never turn into an active-sheet write.
+  if (sheetName) return cwsAgentSheetIndexByName(sheetName);
 
   return state.activeSheetIndex;
 }
@@ -2826,7 +2824,7 @@ function cwsAgentSheetVisibilityTargetIndexForOp(op, allowActiveFallback) {
 function cwsAgentSheetIndexByName(sheetName) {
   const target = String(sheetName || "").trim();
   if (!target) return -1;
-  return (state.model?.sheets || []).findIndex((sheet) => sheet.name === target);
+  return (state.model?.sheets || []).findIndex((sheet) => sheet.name.toLowerCase() === target.toLowerCase());
 }
 
 

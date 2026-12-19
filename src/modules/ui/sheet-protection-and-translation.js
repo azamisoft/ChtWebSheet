@@ -380,7 +380,8 @@ function uniqueCopiedSheetNameFromSet(sourceName, existing) {
   const base = String(sourceName || "Sheet").slice(0, 25);
   let index = 2;
   let name = `${base} (${index})`;
-  while (existing.has(name) || name.length > 31) {
+  const used = new Set([...existing].map(n => n.toLowerCase()));
+  while (used.has(name.toLowerCase()) || name.length > 31) {
     index += 1;
     name = `${base.slice(0, Math.max(1, 31 - String(index).length - 3))} (${index})`;
   }
@@ -401,7 +402,7 @@ function validateSheetName(value, currentIndex = -1) {
   if (!name) return { valid: false, message: "ワークシート名を空にすることはできません。" };
   if (name.length > 31) return { valid: false, message: "ワークシート名は 31 文字以内にしてください。" };
   if (/[:\\/?*\[\]]/.test(name)) return { valid: false, message: "ワークシート名には : \\ / ? * [ ] を使用できません。" };
-  const duplicateIndex = state.model.sheets.findIndex((sheet, index) => index !== currentIndex && sheet.name === name);
+  const duplicateIndex = state.model.sheets.findIndex((sheet, index) => index !== currentIndex && sheet.name.toLowerCase() === name.toLowerCase());
   if (duplicateIndex >= 0) return { valid: false, message: `${name} という名前のワークシートは既に存在します。` };
   return { valid: true, name };
 }
@@ -409,10 +410,10 @@ function validateSheetName(value, currentIndex = -1) {
 
 
 function uniqueSheetName(existingNames) {
-  const existing = new Set(existingNames);
+  const existing = new Set(existingNames.map(n => n.toLowerCase()));
   let index = existingNames.length + 1;
   let name = `Sheet${index}`;
-  while (existing.has(name)) {
+  while (existing.has(name.toLowerCase())) {
     index += 1;
     name = `Sheet${index}`;
   }

@@ -1,5 +1,5 @@
+import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
-import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
@@ -7,9 +7,9 @@ import { compileReferenceCall, dynamicRanges, engineLiterals, referenceCall, sin
 import { precisionInput } from "../formula/display-precision.js";
 import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
-import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "./pivot-dependencies.js";
+import {detachCopiedSheet} from "./pivot-dependencies.js";
 import { iterateFormulas } from "../formula/iterations.js";
-import { expandReferences, compileFunctions, renameFormulaSheet } from "../formula/excel-references.js";
+import { expandReferences, compileFunctions } from "../formula/excel-references.js";
 import { clearSheetArrays, syncArrayDependents } from "../formula/excel-arrays.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 // Feature module; shared bindings are imported explicitly.
@@ -124,7 +124,6 @@ import {
   closeTranslationPane,
   createBlankSheet,
   createSpecialSheet,
-  moveSheetToIndex,
   nearestVisibleSheetIndex,
   openSheetTabContextMenuByKeyboard,
   refreshWorkbookAfterSheetMetadataChange,
@@ -2723,11 +2722,12 @@ function insertBlankSheetAt(sheetIndex) {
   const name = uniqueSheetName(state.model.sheets.map((sheet) => sheet.name));
   const activeSheetBefore = state.activeSheetIndex;
   const sheet = createBlankSheet(name);
-  state.model.sheets.splice(insertAt, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertAt, [sheet]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
   pushSheetInsertHistory(insertAt, sheet, activeSheetBefore, insertAt, `${name} ワークシート挿入`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2745,11 +2745,12 @@ function insertSpecialSheetAt(sheetIndex, templateType) {
   const activeSheetBefore = state.activeSheetIndex;
   const name = uniqueSheetNameWithBase(meta.nameBase, state.model.sheets.map((sheet) => sheet.name));
   const sheet = createSpecialSheet(name, templateType);
-  state.model.sheets.splice(insertAt, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertAt, [sheet]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
   pushSheetInsertHistory(insertAt, sheet, activeSheetBefore, insertAt, `${name} ${meta.statusNoun}挿入`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2854,13 +2855,14 @@ function deleteSheetAt(sheetIndex) {
   }
 
   const activeSheetBefore = state.activeSheetIndex;
-  const [removed] = state.model.sheets.splice(sheetIndex, 1);
+  const removed = state.model.sheets[sheetIndex];
+  const sheetChange = removeSheetModels(state.model, [sheetIndex], captureSheetsForHistory);
   state.activeSheetIndex = Math.min(sheetIndex, state.model.sheets.length - 1);
   ensureActiveSheetVisible();
   const activeSheetAfter = state.activeSheetIndex;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
-  pushSheetDeleteHistory(sheetIndex, removed, activeSheetBefore, activeSheetAfter, `${removed.name} ワークシート削除`);
+  pushSheetDeleteHistory(sheetIndex, removed, activeSheetBefore, activeSheetAfter, `${removed.name} ワークシート削除`, sheetChange);
   setStatus(`ワークシートを削除しました：${removed.name}`);
 }
 
@@ -2897,9 +2899,7 @@ function deleteSheetsAt(sheetIndexes) {
   const activeSheetBefore = state.activeSheetIndex;
   const activeName = state.model.sheets[activeSheetBefore]?.name || "";
   const deleted = targets.map((index) => ({ index, sheet: cloneSheetModel(state.model.sheets[index]) }));
-  targets.slice().reverse().forEach((index) => {
-    state.model.sheets.splice(index, 1);
-  });
+  const sheetChange = removeSheetModels(state.model, targets, captureSheetsForHistory);
   const activeByName = state.model.sheets.findIndex((sheet) => sheet.name === activeName);
   state.activeSheetIndex = activeByName >= 0 ? activeByName : Math.min(targets[0], state.model.sheets.length - 1);
   ensureActiveSheetVisible();
@@ -2907,6 +2907,7 @@ function deleteSheetsAt(sheetIndexes) {
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
   pushSheetDeleteManyHistory(deleted, activeSheetBefore, activeSheetAfter, `${deleted.length} シート削除`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2956,39 +2957,17 @@ function renameSheetAt(sheetIndex, requestedName) {
     setStatus("ワークシート名は変更されていません。");
     return;
   }
-  const affected = dependentSheetIndexes(state.model,sheet);
-  const rename = value=>renameFormulaSheet(value,oldName,validation.name);
-  const edits=[];
-  state.model.sheets.forEach((tab,index)=>{
-    for(const cell of Object.values(tab.cells||{})){
-      const updated=rename(cell.formula);
-      if(updated===cell.formula)continue;
-      if(!affected.includes(index))affected.push(index);
-      edits.push({cell,updated});
-    }
-  });
-  const sheetsBefore = captureSheetsForHistory(affected);
-  const definedNamesBefore=structuredClone(state.model.definedNames||[]);
-  for(const {cell,updated} of edits){
-    if(cell.raw===cell.formula)cell.raw=updated;
-    planFormula(cell, updated);
-    cell.formula=updated;
-  }
-  for(const definition of state.model.definedNames||[]){
-    const next=rename(definition.refersTo);
-    if(next!==definition.refersTo)definition[editIntent]=next;
-    definition.refersTo=next;
-  }
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
-  renameDependencies(state.model,sheet,validation.name);
+  const sheetChange = changeSheetOrder(state.model, state.model.sheets, {
+    rename: { sheet, name: validation.name }, capture: captureSheetsForHistory,
+  });
   state.activeSheetIndex = sheetIndex;
   refreshWorkbookAfterSheetMetadataChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
-    sheetIndex, definedNamesBefore, definedNamesAfter:structuredClone(state.model.definedNames||[]),
-    sheetsBefore,
-    sheetsAfter: captureSheetsForHistory(affected),
+    sheetIndex,
+    ...sheetChange,
     selectionBefore,
     selectionAfter,
     selectionBeforeRanges,
@@ -3009,11 +2988,12 @@ function duplicateSheetAt(sheetIndex) {
   copy.name = uniqueCopiedSheetName(source.name);
   detachCopiedSheet(copy,source);
   copy.state = "visible";
-  state.model.sheets.splice(sheetIndex + 1, 0, copy);
+  const sheetChange = insertSheetModels(state.model, sheetIndex + 1, [copy], [source]);
   state.activeSheetIndex = sheetIndex + 1;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
   pushSheetInsertHistory(sheetIndex + 1, copy, activeSheetBefore, sheetIndex + 1, `${source.name} ワークシートコピー`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -3270,11 +3250,12 @@ function copySheetToPosition(sourceIndex, beforeIndex) {
   detachCopiedSheet(copy,source);
   copy.state = "visible";
   const insertAt = Math.max(0, Math.min(Number(beforeIndex) || 0, state.model.sheets.length));
-  state.model.sheets.splice(insertAt, 0, copy);
+  const sheetChange = insertSheetModels(state.model, insertAt, [copy], [source]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
   pushSheetInsertHistory(insertAt, copy, activeSheetBefore, insertAt, `${source.name} ワークシートコピー`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -3304,12 +3285,13 @@ function copySheetsToPosition(sourceIndexes, beforeIndex) {
     copy.state = "visible";
     return copy;
   });
-  state.model.sheets.splice(insertAt, 0, ...copies);
+  const sheetChange = insertSheetModels(state.model, insertAt, copies, indexes.map(i => state.model.sheets[i]));
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   state.selectedSheetIndexes = copies.map((_sheet, offset) => insertAt + offset);
   refreshWorkbookAfterSheetMetadataChange({ preserveSheetSelection: true });
   pushSheetInsertManyHistory(insertAt, copies, activeSheetBefore, insertAt, `${copies.length} シートコピー`, {
+    ...sheetChange,
     selectedSheetNamesAfter: copies.map((sheet) => sheet.name),
     selectionAfter: null,
     selectionAfterRanges: [],
@@ -3335,11 +3317,12 @@ function moveSheetToBeforeIndex(sourceIndex, beforeIndex) {
   }
   const activeSheetBefore = state.activeSheetIndex;
   const movedName = source.name;
-  const actualIndex = moveSheetToIndex(sourceIndex, targetIndex);
+  const sheetChange = moveSheetModel(state.model, sourceIndex, targetIndex);
+  const actualIndex = targetIndex;
   state.activeSheetIndex = actualIndex;
   clearSheetSelectionState();
   refreshWorkbookAfterSheetMetadataChange();
-  pushSheetMoveHistory(sourceIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} ワークシート移動`);
+  pushSheetMoveHistory(sourceIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} ワークシート移動`, sheetChange);
   setStatus(`ワークシートを移動しました：${movedName}`);
 }
 
@@ -3376,7 +3359,7 @@ function moveSheetsToBeforeIndex(sourceIndexes, beforeIndex) {
     return;
   }
   const activeName = state.model.sheets[activeSheetBefore]?.name || selectedNames[0];
-  state.model.sheets = reordered;
+  const sheetChange = changeSheetOrder(state.model, reordered);
   state.activeSheetIndex = Math.max(0, state.model.sheets.findIndex((sheet) => sheet.name === activeName));
   if (state.activeSheetIndex < 0) state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
@@ -3385,7 +3368,7 @@ function moveSheetsToBeforeIndex(sourceIndexes, beforeIndex) {
     .filter((index) => index >= 0);
   if (!state.selectedSheetIndexes.includes(state.activeSheetIndex)) state.activeSheetIndex = state.selectedSheetIndexes[0] ?? state.activeSheetIndex;
   refreshWorkbookAfterSheetMetadataChange({ preserveSheetSelection: true });
-  pushSheetMoveManyHistory(sheetsBefore, sheetsAfter, selectedNames, activeSheetBefore, state.activeSheetIndex, `${selectedNames.length} シート移動`);
+  pushSheetMoveManyHistory(sheetsBefore, sheetsAfter, selectedNames, activeSheetBefore, state.activeSheetIndex, `${selectedNames.length} シート移動`, sheetChange);
   setStatus(`${selectedNames.length} 個のワークシートを移動しました。`);
 }
 

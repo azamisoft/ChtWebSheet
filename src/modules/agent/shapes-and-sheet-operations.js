@@ -1,5 +1,6 @@
+import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { assertStructureWritable } from "../workbook/write-policy.js";
-import {renameDependencies,dependentSheetIndexes,detachCopiedSheet} from "../workbook/pivot-dependencies.js";
+import {detachCopiedSheet} from "../workbook/pivot-dependencies.js";
 import { registerDeclaredTable } from "./declared-table-ranges.js";
 import { cwsApplyExistingShapeEdit } from './existing-shape-model.js';
 // Feature module; shared bindings are imported explicitly.
@@ -183,7 +184,6 @@ import {
   ensureHyperlinkPermission,
   ensureSheetProtectionPermission,
   isSheetProtected,
-  moveSheetToIndex,
   nearestVisibleSheetIndex,
   quickAnalysisApplyColorScale,
   quickAnalysisApplyDataBars,
@@ -441,7 +441,7 @@ function applyCwsAgentCreatePivotTableOp(op) {
   const insertIndex = Math.max(0, Math.min(Number(op.insertIndex) || state.model.sheets.length, state.model.sheets.length));
   const activeSheetBefore = state.activeSheetIndex;
   const pivotRange = writePivotSummarySheet(sheet, summary, insertIndex);
-  state.model.sheets.splice(insertIndex, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertIndex, [sheet]);
   state.activeSheetIndex = insertIndex;
   state.selectedSheetIndexes = [];
   state.hf = buildFormulaEngine(state.model);
@@ -461,6 +461,7 @@ function applyCwsAgentCreatePivotTableOp(op) {
   renderWorkbook();
   setStatus(`CWS Agent: ${finalName} にピボットテーブルを作成しました。`);
   pushSheetInsertHistory(insertIndex, sheet, activeSheetBefore, insertIndex, `${finalName} CWS Agent ピボットテーブル`, {
+    ...sheetChange,
     selectionAfter: state.selectionRange,
     selectionAfterRanges: [state.selectionRange],
   });
@@ -830,11 +831,9 @@ function applyCwsAgentCreateWorkbookTemplateOp(op) {
     ? 0
     : Math.max(0, Math.min(state.activeSheetIndex + 1, state.model.sheets.length));
   const sheets = op.sheets.map((sheetDef) => cwsAgentBuildTemplateSheet(sheetDef));
-  if (op.replaceWorkbook) {
-    state.model.sheets = sheets;
-  } else {
-    state.model.sheets.splice(insertAt, 0, ...sheets);
-  }
+  const sheetChange = op.replaceWorkbook
+    ? changeSheetOrder(state.model, sheets)
+    : insertSheetModels(state.model, insertAt, sheets);
   state.activeSheetIndex = insertAt;
   state.selectedSheetIndexes = sheets.map((_sheet, offset) => insertAt + offset);
   const selectionAfter = { sheetIndex: insertAt, top: 1, left: 1, bottom: 1, right: 1 };
@@ -849,6 +848,7 @@ function applyCwsAgentCreateWorkbookTemplateOp(op) {
   refreshCwsAgentWorkbookAfterSheetStructureChange({ preserveSheetSelection: true });
   pushHistory({
     sheetIndex: state.activeSheetIndex,
+    ...sheetChange,
     workbookSheetsBefore,
     workbookSheetsAfter: cwsAgentCaptureWorkbookSheetsSnapshot(),
     activeSheetBefore,
@@ -2258,7 +2258,7 @@ function applyCwsAgentAddSheetOp(op) {
   const activeSheetBefore = state.activeSheetIndex;
   const insertAt = Math.max(0, Math.min(Number(op.index) || 0, state.model.sheets.length));
   const sheet = createBlankSheet(op.name);
-  state.model.sheets.splice(insertAt, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertAt, [sheet]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   state.selected = { sheetIndex: insertAt, row: 1, col: 1 };
@@ -2268,6 +2268,7 @@ function applyCwsAgentAddSheetOp(op) {
   state.selectionStart = state.selected;
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetInsertHistory(insertAt, sheet, activeSheetBefore, insertAt, `${sheet.name} CWS Agent ワークシート追加`, {
+    ...sheetChange,
     selectionAfter: state.selectionRange,
     selectionAfterRanges: [state.selectionRange],
   });
@@ -2302,18 +2303,17 @@ function applyCwsAgentRenameSheetOp(op) {
     };
   }
 
-  const affected = dependentSheetIndexes(state.model,sheet);
-  const sheetsBefore = captureSheetsForHistory(affected);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
-  renameDependencies(state.model,sheet,op.newName);
+  const sheetChange = changeSheetOrder(state.model, state.model.sheets, {
+    rename: { sheet, name: op.newName }, capture: captureSheetsForHistory,
+  });
   state.activeSheetIndex = op.sheetIndex;
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
     sheetIndex: op.sheetIndex,
-    sheetsBefore,
-    sheetsAfter: captureSheetsForHistory(affected),
+    ...sheetChange,
     selectionBefore,
     selectionAfter,
     selectionBeforeRanges,
@@ -2347,11 +2347,12 @@ function applyCwsAgentDuplicateSheetOp(op) {
   copy.name = op.name;
   detachCopiedSheet(copy,source);
   copy.state = "visible";
-  state.model.sheets.splice(insertAt, 0, copy);
+  const sheetChange = insertSheetModels(state.model, insertAt, [copy], [source]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetInsertHistory(insertAt, copy, activeSheetBefore, insertAt, `${source.name} CWS Agent ワークシートコピー`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2397,11 +2398,12 @@ function applyCwsAgentMoveSheetOp(op) {
 
   const activeSheetBefore = state.activeSheetIndex;
   const movedName = source.name;
-  const actualIndex = moveSheetToIndex(op.sourceSheetIndex, targetIndex);
+  const sheetChange = moveSheetModel(state.model, op.sourceSheetIndex, targetIndex);
+  const actualIndex = targetIndex;
   state.activeSheetIndex = actualIndex;
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
-  pushSheetMoveHistory(op.sourceSheetIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} CWS Agent ワークシート移動`);
+  pushSheetMoveHistory(op.sourceSheetIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} CWS Agent ワークシート移動`, sheetChange);
   setStatus(`CWS Agent: ワークシートを移動しました：${movedName}`);
 
   return {
@@ -2688,7 +2690,8 @@ function applyCwsAgentDeleteSheetOp(op) {
 
   const activeSheetBefore = state.activeSheetIndex;
   const activeName = state.model.sheets[activeSheetBefore]?.name || "";
-  const [removed] = state.model.sheets.splice(op.sheetIndex, 1);
+  const removed = state.model.sheets[op.sheetIndex];
+  const sheetChange = removeSheetModels(state.model, [op.sheetIndex], captureSheetsForHistory);
   const activeByName = state.model.sheets.findIndex((candidate) => candidate.name === activeName);
   state.activeSheetIndex = activeByName >= 0 ? activeByName : Math.min(op.sheetIndex, state.model.sheets.length - 1);
   ensureActiveSheetVisible();
@@ -2696,6 +2699,7 @@ function applyCwsAgentDeleteSheetOp(op) {
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetDeleteHistory(op.sheetIndex, removed, activeSheetBefore, activeSheetAfter, `${removed.name} CWS Agent ワークシート削除`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });

@@ -1,3 +1,4 @@
+import { indexSheetTables } from "../workbook/sheet-references.js";
 import { deleteTableRows } from "../workbook/table-state.js";
 import { checkEdit, editIntent, planFormula } from "../workbook/edit-intent.js";
 import { coversBand } from "../formula/reference-transform.js";
@@ -3377,6 +3378,7 @@ function applyWorkbookSheetsHistoryEntry(entry, direction) {
   try {
     const snapshot = direction === "undo" ? entry.workbookSheetsBefore : entry.workbookSheetsAfter;
     cwsAgentRestoreWorkbookSheetsSnapshot(snapshot);
+    restoreSheetBindings(entry, direction);
     state.activeSheetIndex = Math.max(0, Math.min(
       Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || 0,
       state.model.sheets.length - 1,
@@ -3441,6 +3443,20 @@ function refreshDataDialogAfterHistory(entry) {
 
 
 
+// Commands capture before/after sheet indexes in their respective orders.
+// Restore references only after the tab splice and before rebuilding the graph.
+function restoreSheetBindings(entry, direction) {
+  const names = direction === "undo" ? entry.definedNamesBefore : entry.definedNamesAfter;
+  if (entry.sheetDelete || entry.sheetDeleteMany) {
+    const snapshots = direction === "undo" ? entry.sheetsBefore : entry.sheetsAfter;
+    if (snapshots?.length) restoreSheetsFromHistory(snapshots);
+  }
+  if (names) state.model.definedNames = cloneDefinedNames(names);
+  indexSheetTables(state.model);
+}
+
+
+
 function applySheetInsertHistoryEntry(entry, direction) {
   if (!state.model) return;
   state.isRestoringHistory = true;
@@ -3459,6 +3475,7 @@ function applySheetInsertHistoryEntry(entry, direction) {
       if (entry.dataModelAfter) restoreWorkbookDataModel(entry.dataModelAfter);
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || index, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     state.selectedSheetIndexes = [];
     state.selected = null;
     state.selectionRange = null;
@@ -3506,10 +3523,12 @@ function applySheetInsertManyHistoryEntry(entry, direction) {
       }
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetBefore) || 0, state.model.sheets.length - 1));
+      restoreSheetBindings(entry, direction);
       finishSheetStructureHistoryRestore();
     } else {
       state.model.sheets.splice(index, 0, ...sheets.map(cloneSheetModel));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || index, state.model.sheets.length - 1));
+      restoreSheetBindings(entry, direction);
       finishSheetStructureHistoryRestore({ selectedSheetNames: sheets.map((sheet) => sheet.name) });
     }
   } finally {
@@ -3533,6 +3552,7 @@ function applySheetDeleteHistoryEntry(entry, direction) {
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || 0, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3568,6 +3588,7 @@ function applySheetDeleteManyHistoryEntry(entry, direction) {
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || 0, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3588,6 +3609,7 @@ function applySheetMoveHistoryEntry(entry, direction) {
       0,
       Math.min(Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || actualIndex, state.model.sheets.length - 1),
     );
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3607,6 +3629,7 @@ function applySheetMoveManyHistoryEntry(entry, direction) {
       0,
       Math.min(Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || 0, state.model.sheets.length - 1),
     );
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore({ selectedSheetNames: direction === "redo" ? move.selectedSheetNames : [] });
   } finally {
     state.isRestoringHistory = false;

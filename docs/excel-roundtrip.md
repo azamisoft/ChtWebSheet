@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Worksheet references across tab changes
+
+Run `node --test scripts/tests/excel-table-references.test.mjs` against a fresh build. The synthetic workbooks in `scripts/tests/fixtures/excel-38178e1/` share a calculated column, workbook name, validation and conditional format. The second workbook also defines the same local name with different values on three tabs.
+
+- Duplicate tabs before and after the source, edit the copies and verify both totals independently. Move, insert and delete tabs in groups and individually. Compare grid values, workbook scopes, table formulas and the reopened file through undo and redo.
+- Rename a precedent and extend the table. Delete the precedent and reuse its name. Check that broken references stay broken, string literals and external references survive, and guarded expressions keep their fallback.
+- Exercise Agent operations offline through the host runtime. Check original and modified previews, apply, cancel and batch validation when an earlier step shifts or removes the target.
+- Inject stale names and rules into output XML to test the export warning path. Strip formula caches from every worksheet before asking LibreOffice Calc to recalculate the copy, rename and delete cases.
+
 ## Table state across edits and reloads
 
 Run `node --test scripts/tests/excel-table-state.test.mjs scripts/tests/excel-table-intent.test.mjs` against a fresh build to focus on table handling. These tests also run in the normal round-trip suite.

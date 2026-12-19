@@ -203,7 +203,7 @@ async function prepareOwner(zip, owner, model, paths) {
   };
 }
 
-export async function restorePivots(zip, model, types, report, resolve) {
+export async function restorePivots(zip, model, types, report, resolve, retiredNames) {
   const saved = retainedPivots(model);
   if (!saved) return false;
   try {
@@ -254,8 +254,10 @@ export async function restorePivots(zip, model, types, report, resolve) {
     }
     const defined = child(doc, "definedNames");
     for (const node of children(defined, "definedName")) {
-      if (saved.removedNames?.includes(node.getAttribute("name")) && node.textContent === "#N/A")
+      if (!node.hasAttribute("localSheetId") && saved.removedNames?.includes(node.getAttribute("name")) && node.textContent === "#N/A") {
+        retiredNames?.add(node.getAttribute("name"));
         node.remove();
+      }
     }
     if (defined && !children(defined).length) defined.remove();
     for (const p of parts.filter((part) => part.path.startsWith("xl/slicerCaches/"))) {

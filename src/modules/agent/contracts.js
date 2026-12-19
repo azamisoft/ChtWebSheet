@@ -1,3 +1,4 @@
+import { createBlankSheet } from "../ui/sheet-protection-and-translation.js";
 import { registerExcelMatch } from "../formula/plugin.js";
 import { declaredTableRanges, withDeclaredTableRanges } from "./declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
@@ -479,15 +480,76 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
 
 
 
+// Preflight the sequence against a private tab list. Only names, order and
+// visibility are projected. Cells and the live calculation graph stay untouched.
+function projectAgentSheetOperation(op) {
+  const { sheets } = state.model;
+  const at = op.sheetIndex;
+  switch (op.type) {
+    case "addSheet":
+    case "duplicateSheet": {
+      const added = op.type === "addSheet" ? createBlankSheet(op.name)
+        : { ...sheets[op.sourceSheetIndex], state: "visible", name: op.name };
+      sheets.splice(op.index, 0, added);
+      state.activeSheetIndex = op.index;
+      break;
+    }
+    case "createWorkbookTemplate": {
+      const index = op.replaceWorkbook ? 0 : state.activeSheetIndex + 1;
+      sheets.splice(index, op.replaceWorkbook ? sheets.length : 0, ...op.sheets.map(s => createBlankSheet(s.name)));
+      state.activeSheetIndex = index;
+      break;
+    }
+    case "renameSheet":
+      sheets[at] = { ...sheets[at], name: op.newName };
+      state.activeSheetIndex = at;
+      break;
+    case "moveSheet": {
+      const index = op.beforeIndex - Number(op.beforeIndex > op.sourceSheetIndex);
+      sheets.splice(index, 0, ...sheets.splice(op.sourceSheetIndex, 1));
+      state.activeSheetIndex = index;
+      break;
+    }
+    case "deleteSheet": {
+      const active = sheets[state.activeSheetIndex];
+      sheets.splice(at, 1);
+      const index = sheets.indexOf(active);
+      state.activeSheetIndex = index >= 0 ? index : Math.min(at, sheets.length - 1);
+      break;
+    }
+    case "activateSheet":
+      state.activeSheetIndex = at;
+      break;
+    case "hideSheet":
+    case "unhideSheet":
+      sheets[at] = { ...sheets[at], state: op.type === "hideSheet" ? "hidden" : "visible" };
+      break;
+  }
+  if (!isSheetVisible(sheets[state.activeSheetIndex])) state.activeSheetIndex = sheets.findIndex(isSheetVisible);
+}
+
 function normalizeCwsAgentOpsBatch(ops = [], options = {}) {
   const indexOffset = Math.max(0, Math.floor(Number(options.indexOffset) || 0));
-  const normalizedOps = ops.map((op, index) => normalizeCwsAgentOp(op, indexOffset + index));
-  if (cwsAgentOpsMayChangeSheetStructure(ops)) {
-    normalizedOps.forEach((op, index) => {
-      if (!cwsAgentOpsMayChangeSheetStructure([ops[index]])) {
-        cwsAgentOperationSources.set(op, { source: cloneJsonLikeValue(ops[index]), index: indexOffset + index });
-      }
+  const project = ops.length > 1 && cwsAgentOpsMayChangeSheetStructure(ops);
+  const { model, activeSheetIndex } = state;
+  const normalizedOps = [];
+  try {
+    if (project) state.model = { ...model, sheets: model.sheets.slice() };
+    ops.forEach((source, i) => {
+      const index = indexOffset + i;
+      const op = normalizeCwsAgentOp(source, index);
+      normalizedOps.push(op);
+      if (!project) return;
+      // Resolve again on execution, including structural commands. A tab
+      // that followed the moved or deleted tab may now be at its old index.
+      if (i) cwsAgentOperationSources.set(op, { source: cloneJsonLikeValue(source), index });
+      projectAgentSheetOperation(op);
     });
+  } finally {
+    if (project) {
+      state.model = model;
+      state.activeSheetIndex = activeSheetIndex;
+    }
   }
   const contractOps = Array.isArray(options.existingOps)
     ? options.existingOps.concat(normalizedOps)
@@ -1494,7 +1556,7 @@ function normalizeCwsAgentWorkbookTemplateOp(op, index) {
 function cwsAgentUniqueTemplateSheetName(value, usedNames, fallbackIndex) {
   const raw = String(value ?? "").trim().replace(/[:\\/?*\[\]]/g, "_").slice(0, 31);
   const base = raw || `Template${fallbackIndex}`;
-  if (!usedNames.has(base)) return base;
+  if (![...usedNames].some(name => name.toLowerCase() === base.toLowerCase())) return base;
   return uniqueSheetNameWithBase(base.slice(0, 25), [...usedNames]);
 }
 
