@@ -119,14 +119,18 @@ for (const [k, manifest] of Object.entries(matrix.cases))
     await recalculate(runs);
   });
 
-// Existing P1 header conflicts must be reported. Cancellation is tested
-// separately. Never disregard a new loss warning from a table write.
-async function headerConflict(e, name, expected) {
-  await e.display(expected);
-  const bytes = await e.save();
-  assert.match(e.prompts.shift(), /table header/);
-  await e.open(name + ".xlsx", bytes);
-  await e.display(expected);
+async function resolvedHeaders(e, name, expected) {
+  let names = ["ID", "Fee", "Fee2"];
+  if (name === "blankName") names[2] = "Column3";
+  if (name === "swap") names = ["ID", "Other", "Fee"];
+  if (name === "duplicate") names = ["ID", "Other2", "Other"];
+  const headers = { A1: names[0], B1: names[1], C1: names[2] };
+  await e.cycle({ ...expected, ...headers }, async (cells, { xml }) => {
+    assert.deepEqual(tableInfo(await xml("tables/table1")).names, names);
+    for (const [address, text] of Object.entries(headers)) saved(cells, address, text, false);
+    for (const [address, value] of Object.entries(expected))
+      if (cells[address]?.f) saved(cells, address, value);
+  });
 }
 
 const oldColumn = [901, 902, 903];
@@ -200,7 +204,7 @@ for (const k of series("column"))
       if (k !== "ordinary") values.G8 = sum + (rows[3] ?? 0);
       if (k === "appendLocked") values.B5 = 40;
       if (k === "renameLocked") Object.assign(values, { A1: "OrderNo", B1: "Fee" });
-      if (!phase && (k.startsWith("collide") || k === "blankName")) return headerConflict(e, k, values);
+      if (!phase && (k.startsWith("collide") || k === "blankName")) return resolvedHeaders(e, k, values);
       await e.cycle(values, async (cells, { xml }) => {
         saved(cells, "F8", sum);
         rows.forEach((n, i) => {
@@ -490,7 +494,7 @@ for (const k of series("fields"))
           E3: 600,
           E4: total,
         });
-      if (k === "duplicate" || k === "swap") await headerConflict(e, k + phase, expected);
+      if (k === "duplicate" || k === "swap") await resolvedHeaders(e, k, expected);
       else
         await e.cycle(expected, async (cells) => {
           saved(cells, "E6", 600);
@@ -608,8 +612,17 @@ scenario("theme", async (e) => {
       async (cells, { xml }) => {
         const styles = await xml("styles");
         const xf = (a) => styles.querySelector("cellXfs").children[+cells[a].style];
-        assert.ok(+xf("A6").getAttribute("fillId") > 0);
-        assert.ok(+xf("A7").getAttribute("borderId") > 0);
+        for (const [address, kind, selector, theme, tint] of [
+          ["A6", "fill", "fgColor", 4, 0.4],
+          ["A7", "font", "color", 5, -0.25],
+          ["A7", "border", "top color", 6, 0.2],
+        ]) {
+          const id = +xf(address).getAttribute(kind + "Id");
+          const color = styles.querySelector(kind + "s").children[id].querySelector(selector);
+          assert.equal(color.getAttribute("theme"), String(theme));
+          assert.equal(+color.getAttribute("tint"), tint);
+          assert.equal(color.hasAttribute("rgb"), false);
+        }
       },
     );
   }
@@ -618,11 +631,14 @@ scenario("percent", async (e) => {
   const inputs = ["20%", "12.50%", "-1.2%", "0.05%", "100%", "200%", "0%"];
   for (const c of "AB") for (const [i, text] of inputs.entries()) await e.edit(c + (i + 1), text);
   const values = {};
+  const labels = {};
   inputs.forEach((text, i) => {
+    labels["A" + (i + 1)] = text;
+    labels["B" + (i + 1)] = parseFloat(text).toFixed(2) + "%";
     values["C" + (i + 1)] = true;
     values["D" + (i + 1)] = parseFloat(text);
   });
-  await e.cycle(values, async (cells) => {
+  await e.cycle({ ...values, ...labels }, async (cells) => {
     for (const [a, n] of Object.entries(values)) saved(cells, a, n);
     for (const c of "AB") inputs.forEach((s, i) => saved(cells, c + (i + 1), parseFloat(s) / 100, false));
   });
@@ -641,7 +657,9 @@ test("1192677 / binary warning and cancellation", async (t) => {
   const output = await e.save("xlsb");
   assert.equal(e.prompts.length, 2);
   for (const msg of e.prompts) assert.match(msg, /XLSB.*数式/);
-  assert.equal(XLSX.read(output, { type: "buffer", cellFormula: true }).Sheets.Sales.A2.v, 19);
+  const formula = XLSX.read(output, { type: "buffer", cellFormula: true }).Sheets.Sales.A2;
+  assert.equal(formula.f, "$A$1");
+  assert.equal(formula.v, 19);
   assert.deepEqual(e.errors, []);
 });
 test("1192677 / every interaction and all 864 formula checkpoints are registered", () => {

@@ -1,5 +1,5 @@
 import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
-import { enteredAmount, parseAmount } from "../formula/numeric-text.js";
+import { enteredAmount, parseAmount, enteredPercentFormat } from "../formula/numeric-text.js";
 import { modelLiteral } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
@@ -120,6 +120,7 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   cellEffectiveCss,
   pushHistory,
   restoreSheetFromHistory,
@@ -2553,7 +2554,7 @@ function commitCellValue(row, col, value, options = {}) {
   const chartHistoryIndexes = [...new Set([state.activeSheetIndex, ...chartSourceOwnerIndexes])];
   const sheetBefore = tableEditCandidate || (chartSourceOwnerIndexes.length && chartHistoryIndexes.length === 1) ? captureSheetForHistory(sheet) : null;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : chartHistoryIndexes.length > 1
       ? captureSheetsForHistory(chartHistoryIndexes)
       : null;
@@ -2910,6 +2911,10 @@ function prepareCellInput(sheet, row, col, input, options = {}) {
   // locale-dependent partial dates (for example, 1.25 is a decimal).
   const amount = typeof input === "string" && trimmed === trimmed.trim() && parseAmount(trimmed);
   if (amount && !(isDateFormat(cell?.numFmt) && /^\d+$/.test(trimmed))) {
+    if (general && amount.percent && !options.workbookValue) {
+      const inferredFormat = enteredPercentFormat(trimmed);
+      return { content: amount.number, options: { ...options, inferredFormat } };
+    }
     const value = options.workbookValue ? amount.number : enteredAmount(amount, cell?.numFmt);
     return { content: modelLiteral(value, cell?.numFmt), options };
   }

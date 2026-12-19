@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Native formulas, table headings, theme colors and percentages
+
+Run `node --test scripts/tests/excel-formats-and-headers.test.mjs scripts/tests/excel-table-intent.test.mjs scripts/tests/excel-conversions.test.mjs` after building. The normal round-trip suite discovers all three test files.
+
+- In `excel-1192677/binary.xlsb`, edit A1 and save twice more after reopening. Check A2 in the grid, compare the original binary formula bytes and read the saved cached result. Test each supported result type, a number that outgrows compact RK storage, cancellation and an unsupported formula edit. The latter must stop the download and leave the workbook available for an XLSX save.
+- Paste a swap or three-way cycle over table headings. Verify that the displayed labels and table XML agree, references still address the original fields, and a quoted label remains literal. Check workbook names through undo and redo. Clear a heading with Delete and the ribbon. Recalculate a saved copy with LibreOffice after removing its formula results.
+- Inspect the theme index and tint on the original solid fill, font and top border after an unrelated change. Set explicit colors on two of those components and verify that the unaffected border retains its original theme across two exports.
+- Compare typed and pasted percentages under General with cells that already have a percentage format. Check displayed precision, numeric storage and dependent formulas before saving and after reopening. Stored numbers and formulas already use fractional values.
+
 ## Worksheet references across tab changes
 
 Run `node --test scripts/tests/excel-table-references.test.mjs` against a fresh build. The synthetic workbooks in `scripts/tests/fixtures/excel-38178e1/` share a calculated column, workbook name, validation and conditional format. The second workbook also defines the same local name with different values on three tabs.
@@ -87,7 +96,7 @@ Run `node --test scripts/tests/excel-reference-edits.test.mjs` against a current
 - Paste using arithmetic on values, all properties and values with number formats. A malformed amount yields a typed `#VALUE!` during arithmetic. A plain value paste retains its text. Time strings use workbook units.
 - Keep the planned formula or typed arithmetic result with the live edit through history and style changes. A new explicit edit replaces it. Test a model and matching XML with an incorrect reference, and an equal-value substitution in serialized XML. Cancel the warned save, retry and reopen.
 
-The percentage, theme and binary controls cover numeric equality, existing labels and cancellation of a lossy export. They do not certify automatic percentage formatting, theme inheritance or native XLSB formula retention.
+These controls check numeric equality, existing labels and cancellation. The native formula, heading and format suites above check the saved formulas, automatic percentage formatting and theme selectors.
 
 ## Monetary text, elapsed time and move dependencies
 
@@ -104,7 +113,7 @@ node --test scripts/tests/excel-conversions.test.mjs scripts/tests/excel-move-co
 - Formula conversion runs per interpreter. A text operand retains its original type for SUM and COUNT over ranges. VALUE and numeric operators request conversion separately. The save check compares the live converter with the parsed scalar even when IFERROR can hide a bad conversion. Tests also inject wrong input units, invalid XML numeric syntax and changed formula references. This check does not independently reimplement every Excel function.
 - Moving formulas distinguishes literal brackets, quoted sheet names, external workbooks and table columns. The text address in INDIRECT stays literal. The cross-sheet tests verify both the carried expression and dependent formulas, then reopen the serialized workbook.
 
-The long-number cases verify numeric storage and the explicit text alternative. Use text for identifiers exceeding spreadsheet numeric precision. The theme and XLSB controls continue to allow fixed colors and explicitly confirmed lossy binary conversion respectively. Desktop Excel validation remains separate.
+The long-number cases verify numeric storage and the explicit text alternative. Use text for identifiers exceeding spreadsheet numeric precision. The dedicated theme and XLSB suites also check native color selectors and preserved binary formula records. Desktop Excel validation remains separate.
 
 ## Input, cut and paste, and calendar audit
 
@@ -461,7 +470,7 @@ Native DataMashup, properties, query-table definitions, connections and binary m
 
 Sparse imports visit existing cells and inherited styles. Package readers share decompression during one open. Repeated image bytes can share a media part while retaining separate anchors. The automated cases cover a reference from another sheet to XFD1 and row 4000, a conversion beyond the BIFF8 column limit and twenty placements of a repeated image.
 
-XLS writes BIFF8. XLSB writes a binary workbook package. A same-format save can return the unchanged original binary. For supported edits to existing scalars, CWS uses the original workbook stream or sheet relationships to locate records, then reopens the result in memory to verify the edits. The text writer accounts for shared references across sheets. BIFF8 edits preserve stream sizes. XLSB inline text can grow or shrink when no binary index needs its old offset. A change to layout, type, formula or cell metadata, or an unsupported record, uses the conversion path with the existing loss warning. Rewriting a binary after editing can flatten formulas to cached values or discard unsupported objects. Review the warning before proceeding. An out-of-range XLS or a formula without a usable result can block conversion. XLTX and XLTM use template content types. Desktop Excel checks for live connectors, complex models, macro execution, threaded mentions, rights enforcement and template opening behavior remain separate from browser and SDK validation.
+XLS writes BIFF8. XLSB writes a binary workbook package. A same-format save can return the unchanged original binary. For supported edits to existing scalars, CWS uses the original workbook stream or sheet relationships to locate records, then reopens the result in memory to verify the edits. The text writer accounts for shared references across sheets. BIFF8 edits preserve stream sizes. XLSB inline text can grow or shrink when no binary index needs its old offset. A supported XLSB scalar edit keeps the original formula records, updates the typed result fields and checks the decoded expressions and values before download. If this cannot be done safely, including when a new or changed expression would need to be compiled to XLSB, save as XLSX. Rebuilding a legacy XLS or converting an unsupported object can still lose information. Review the warning before proceeding. An out-of-range XLS or a formula without a usable result can block conversion. XLTX and XLTM use template content types. Desktop Excel checks for live connectors, complex models, macro execution, threaded mentions, rights enforcement and template opening behavior remain separate from browser and SDK validation.
 
 ## P1-05 through P1-13 regression checklist
 

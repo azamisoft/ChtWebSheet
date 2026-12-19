@@ -73,6 +73,15 @@ export function separatedNumber(input, decimalSeparator, groupSeparator) {
   return finite(parts.join("."), sign, suffix.length);
 }
 
+// Infer display precision from the typed mantissa. Exponents move the
+// decimal point, while parentheses and trailing zeros retain their meaning.
+export function enteredPercentFormat(text) {
+  const match = /(?:\.(\d*))?(?:e([+-]?\d+))?\s*%\s*\)?$/i.exec(text);
+  if (!match) return;
+  const places = Math.min(15, Math.max(0, (match[1]?.length || 0) - Number(match[2] || 0)));
+  return places ? "0." + "0".repeat(places) + "%" : "0%";
+}
+
 // Only text entered into the editor takes the percentage shortcut. The
 // workbook, formulas, and native clipboard already use fractional units.
 export function enteredAmount(amount, format) {

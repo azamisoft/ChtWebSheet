@@ -110,6 +110,7 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   cellEffectiveCss,
   cloneCellModel,
   cloneJsonLikeValue,
@@ -771,7 +772,7 @@ function applyAutoFill(sourceRange, fillRange, targetRange, direction, options =
     assumeFormula: rangeHasFormulaContent(sheet, sourceRange),
   });
   const sheetBefore = tableEditCandidate ? captureSheetForHistory(sheet) : null;
-  const sheetsBefore = tableEditCandidate ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index)) : null;
+  const sheetsBefore = tableEditCandidate ? captureTableEditHistory() : null;
   const before = captureCellsForHistory(sheet, targetRange);
   const mergesBefore = cloneMerges(sheet.merges);
   ensureSheetSize(sheet, targetRange.bottom, targetRange.right);

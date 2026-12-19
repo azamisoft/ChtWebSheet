@@ -5,7 +5,7 @@ const sources = new WeakMap();
 function snapshot(model) {
   const values = [];
   // Ignore only transient selections, recalculation buffers and the extra
-  // empty viewport rows created when the active cell scrolls into view.
+  // empty viewport rows and columns created when the active cell scrolls into view.
   const { sourceName, saveType, activeSheetIndex, mainWindowView, sheets, ...document } = model;
   const structure = sheets.map((sheet) => {
     const {
@@ -18,6 +18,8 @@ function snapshot(model) {
       cells,
       rows,
       rowCount,
+      columns,
+      colCount,
       ...settings
     } = sheet;
     const raw = new Map(),
@@ -39,12 +41,17 @@ function snapshot(model) {
       JSON.stringify(rows[n - 1]) === JSON.stringify({ height: sheet.defaultRowHeight, hidden: false })
     )
       n--;
-    return { ...settings, rows: rows.slice(0, n), cells: metadata };
+    let m = columns.length;
+    while (
+      m > sheet.baseColCount &&
+      JSON.stringify(columns[m - 1]) === JSON.stringify({ width: sheet.defaultColumnWidth, hidden: false })
+    ) m--;
+    return { ...settings, rows: rows.slice(0, n), columns: columns.slice(0, m), cells: metadata };
   });
   const { selectedCell, selectionRange, selectionRanges, topLeftCell, ...view } = mainWindowView || {};
   return { key: JSON.stringify([document, view, structure]), values };
 }
-export async function editedBinary(lib, model, type) {
+export async function editedBinary(lib, model, type, calculate) {
   const source = sources.get(model);
   if (!source || source.format !== type.value || !source.baseline) return;
   try {
@@ -63,12 +70,38 @@ export async function editedBinary(lib, model, type) {
       changes.push(map);
     }
     if (!changes.some((m) => m.size)) return;
-    const bytes = await patchBinary(lib, source.file, source.format, model, changes);
-    if (bytes) return new Blob([bytes], { type: type.mime });
+    const caches = [];
+    if (type.value === "xlsb") {
+      for (const sheet of model.sheets) {
+        const map = new Map();
+        for (const [address, cell] of Object.entries(sheet.cells)) {
+          if (!cell.formula) continue;
+          const value = calculate?.(sheet, cell);
+          if (value === undefined) return;
+          map.set(address, value);
+        }
+        caches.push(map);
+      }
+    }
+    const bytes = await patchBinary(lib, source.file, source.format, model, changes, caches);
+    if (bytes) {
+      if (caches.some(map => map.size) && !confirmFormulaUpdate()) return null;
+      return new Blob([bytes], { type: type.mime });
+    }
   } catch {
     // Fall through to the conversion confirmation. Never return a partial patch.
   }
 }
+// Preserve the existing cancel action. The native save path has already
+// verified the tokens and the recalculated values in the binary package.
+function confirmFormulaUpdate() {
+  const lang = document.documentElement.lang;
+  return window.confirm(lang === "en"
+    ? "Keep the original XLSB formulas and save their recalculated results?"
+    : lang === "zh-CN" ? "保留 XLSB 原始公式并保存重新计算的结果？"
+      : "XLSB の元の数式を保持し、再計算した結果を保存しますか？");
+}
+
 export function rememberBinary(model, file, revision) {
   const format = /\.(xlsb?)$/i.exec(file.name)?.[1].toLowerCase();
   if (format) {
@@ -86,6 +119,13 @@ export function originalBinary(model, type, revision) {
   if (source && source.format === type.value && source.revision === revision)
     return source.file.slice(0, source.file.size, type.mime);
 }
+export function binaryFormulaWarning() {
+  const lang = globalThis.document?.documentElement?.lang;
+  return lang === "en" ? "Cannot preserve formulas in this XLSB conversion. Save as XLSX to keep formulas."
+    : lang === "zh-CN" ? "本次 XLSB 转换无法保留公式，请另存为 XLSX。"
+    : "この XLSB 変換では数式を保持できません。数式を保持するには XLSX 形式で保存してください。";
+}
+
 export function binaryWorkbook(library, buffer, format) {
   const book = library.read(buffer, {
     type: "array",
@@ -106,6 +146,7 @@ export function binaryWorkbook(library, buffer, format) {
     for (const addr of Object.keys(sheet)) {
       if (addr.startsWith("!")) continue;
       const cell = sheet[addr];
+      if (!legacy && (cell.f || cell.F)) throw Error(binaryFormulaWarning());
       if (cell.f && cell.v == null)
         throw Error(name + "!" + addr + " に計算結果がありません。XLSX を選択してください。");
     }

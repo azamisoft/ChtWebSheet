@@ -159,6 +159,7 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   clearSelectionContents,
   cloneCellModel,
   cloneImages,
@@ -3676,7 +3677,7 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
   const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || special.mode === "columnWidths" || cutSheetIndexes.length;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;

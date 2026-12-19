@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import JSZip from "jszip";
 import Excel from "exceljs";
-import { openEditor, saved, inspect, snapshot, press, doc } from "./helpers/excel-editor.mjs";
+import { openEditor, saved, snapshot, press, doc } from "./helpers/excel-editor.mjs";
 import { recalculate } from "./helpers/excel-recalculate.mjs";
 const directory = new URL("./fixtures/excel-e3dfcda/", import.meta.url);
 const fixture = (name) => readFile(new URL(name, directory));
@@ -474,24 +474,20 @@ for (const k of series("fields"))
       if (k === "quoted") Object.assign(values, { D7: "SalesData[Fee]", D8: 600 });
       const expected = {
         ...values,
-        B1: phase && rename ? "Amount" : (labels[k] ?? { swap: "Other", multi: "NewFee" }[k] ?? "Fee"),
+        B1: phase && rename ? "Amount" : ({ duplicate: "Other2", swap: "Other", multi: "NewFee" }[k] ?? labels[k] ?? "Fee"),
         C1: { swap: "Fee", multi: "NewOther" }[k] ?? "Other",
       };
-      if (k === "swap" || k === "duplicate") {
-        // A separate P1 issue. Retain the loss guard for conflicting header
-        // names; acknowledging the warning must not change the amounts.
-        await e.display(expected);
-        const bytes = await e.save();
-        assert.match(e.prompts.shift() || "", /B1 \/ table header/);
-        checkFormulas((await inspect(bytes)).cells, values);
-        await e.open(k + phase + ".xlsx", bytes);
-        await e.tick();
-        await e.display(expected);
-      } else
-        await e.cycle(expected, async (cells) => {
-          checkFormulas(cells, values);
-          if (k === "quoted") assert.equal(cells.D7.f, '"SalesData[Fee]"');
-        });
+      await e.cycle(expected, async (cells, { xml }) => {
+        checkFormulas(cells, values);
+        if (k === "quoted") assert.equal(cells.D7.f, '"SalesData[Fee]"');
+        if (k === "swap" || k === "duplicate") {
+          const table = await xml("tables/table1");
+          const names = [...table.querySelectorAll("tableColumn")].map((c) => c.getAttribute("name"));
+          assert.deepEqual(names, ["ID", expected.B1, expected.C1]);
+          saved(cells, "B1", expected.B1, false);
+          saved(cells, "C1", expected.C1, false);
+        }
+      });
     }
   });
 

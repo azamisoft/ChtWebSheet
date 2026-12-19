@@ -9,7 +9,7 @@ const fontFlags = ["strike", "outline", "shadow", "condense", "extend"];
 const sides = ["left", "right", "top", "bottom"];
 const complexLine = /^(?:hair|dashDot|dashDotDot|mediumDashDot|mediumDashDotDot|slantDashDot)$/;
 const flag = (el, key) => on(el?.getAttribute(key));
-const partNames = { font: "fonts", border: "borders", xf: "cellXfs" };
+const partNames = { font: "fonts", fill: "fills", border: "borders", xf: "cellXfs" };
 const openingTags = /<(?:[\w.-]+:)?(c|row|col)\s+[^>]*>/g;
 const attr = (tag, name) => new RegExp("\\s" + name + "=[\"']([^\"']*)[\"']").exec(tag)?.[1];
 function setIndex(tag, name, value) {
@@ -28,11 +28,36 @@ function indexStyles(root) {
   return parts;
 }
 
+// Keep the native selector independently of its current screen color.
+// A string key keeps shared style caching and final XML comparisons exact.
+function readTheme(data, key, node) {
+  if (!node?.hasAttribute("theme")) return;
+  const theme = node.getAttribute("theme");
+  const tint = node.getAttribute("tint") ?? "";
+  if (/^\d+$/.test(theme) && Number.isFinite(+tint) && Math.abs(+tint) <= 1)
+    data[key] = theme + ":" + tint;
+}
+
+function writeTheme(node, tag, value) {
+  const [theme, tint] = value.split(":");
+  const color = child(node, tag) || add(node, tag, {}, child(node, "extLst") || child(node, "bgColor"));
+  for (const key of ["rgb", "indexed", "auto", "tint"]) color.removeAttribute(key);
+  color.setAttribute("theme", theme);
+  if (tint) color.setAttribute("tint", tint);
+}
+
 function sourceProperties(parts, xf) {
   const data = {};
   const font = parts.font[+xf.getAttribute("fontId")];
   const border = parts.border[+xf.getAttribute("borderId")];
   const alignment = child(xf, "alignment");
+  const pattern = child(parts.fill[+xf.getAttribute("fillId")], "patternFill");
+  if (pattern?.getAttribute("patternType") === "solid") readTheme(data, "fillTheme", child(pattern, "fgColor"));
+  readTheme(data, "fontTheme", child(font, "color"));
+  for (const side of sides) {
+    const edge = child(border, side);
+    if (edge?.getAttribute("style")) readTheme(data, side + "Theme", child(edge, "color"));
+  }
   if (flag(xf, "quotePrefix")) data.quotePrefix = 1;
   for (const key of fontFlags) if (visible(font, key)) data[key] = 1;
   const pos = child(font, "vertAlign")?.getAttribute("val");
@@ -62,6 +87,12 @@ const strike = (css) => String(css?.textDecoration || "").includes("line-through
 function snapshot(props, cell) {
   const css = cell?.css || {};
   const before = {};
+  if (props.fontTheme) before.fontTheme = css.color || "";
+  if (props.fillTheme) before.fillTheme = css.backgroundColor || "";
+  for (const side of sides) {
+    const key = side + "Theme";
+    if (props[key]) before[key] = cell?.borders?.[side]?.color || "";
+  }
   if (props.u) before.u = underline(css);
   if (props.strike) before.strike = strike(css);
   if (props.vertical) before.vertical = css.verticalAlign || "";
@@ -78,6 +109,12 @@ export function retainedProperties(record, cell) {
     before = record.before || {};
   if (cell) {
     const css = cell.css || {};
+    if (before.fontTheme !== (css.color || "")) delete data.fontTheme;
+    if (before.fillTheme !== (css.backgroundColor || "")) delete data.fillTheme;
+    for (const side of sides) {
+      const key = side + "Theme";
+      if (before[key] !== (cell.borders?.[side]?.color || "")) delete data[key];
+    }
     if (before.u !== underline(css)) delete data.u;
     if (before.strike !== strike(css)) delete data.strike;
     if (before.vertical !== (css.verticalAlign || "")) delete data.vertical;
@@ -95,8 +132,8 @@ export function nativePropertyReader(styles, decodeCell) {
   const parts = indexStyles(styles);
   const map = parts.xf.map((xf) => sourceProperties(parts, xf));
   const styled = map.some(Boolean);
-  const blankSnapshots = new WeakMap();
   return (sheet, source) => {
+    const blankSnapshots = new WeakMap();
     if (!styled && !/\s(?:thickBot|thickTop|ph)=/.test(source)) return;
     for (const [tag, kind] of source.matchAll(openingTags)) {
       if (kind === "row") {
@@ -123,9 +160,11 @@ export function nativePropertyReader(styles, decodeCell) {
         // Captured after normal cell compaction. A styled blank needs no
         // empty CSS/border objects. Share its immutable source record.
         const cell = sheet.cells[key];
-        if (cell) cell.excelNative = snapshot(props, cell);
+        if (cell) cell.excelNative = snapshot(props, {
+          css: { ...sheet.defaultCellCss, ...cell.css }, borders: cell.borders,
+        });
         else {
-          if (!blankSnapshots.has(props)) blankSnapshots.set(props, snapshot(props));
+          if (!blankSnapshots.has(props)) blankSnapshots.set(props, snapshot(props, {css:sheet.defaultCellCss}));
           sheet.cells[key] = { row: at.row, col: at.col, excelNative: blankSnapshots.get(props) };
         }
       }
@@ -157,12 +196,25 @@ function writer(styles) {
   }
   return (id, fields) =>
     amend("xf", id, fields, (xf) => {
+      if (fields.fillTheme) {
+        const next = amend("fill", +xf.getAttribute("fillId"), fields.fillTheme, node => {
+          const pattern = child(node, "patternFill") || add(node, "patternFill");
+          pattern.setAttribute("patternType", "solid");
+          writeTheme(pattern, "fgColor", fields.fillTheme);
+        });
+        xf.setAttribute("fillId", String(next));
+        xf.setAttribute("applyFill", "1");
+      }
       const font = Object.fromEntries(
-        [...fontFlags, "u", "vertAlign"].filter((k) => fields[k] != null).map((k) => [k, fields[k]]),
+        [...fontFlags, "u", "vertAlign", "fontTheme"].filter((k) => fields[k] != null).map((k) => [k, fields[k]]),
       );
       if (Object.keys(font).length) {
         const next = amend("font", +xf.getAttribute("fontId"), font, (node) => {
           for (const [key, value] of Object.entries(font)) {
+            if (key === "fontTheme") {
+              writeTheme(node, "color", value);
+              continue;
+            }
             if (fontFlags.includes(key) && visible(node, key)) continue;
             const prop = child(node, key) || add(node, key);
             prop.setAttribute("val", String(value));
@@ -172,13 +224,16 @@ function writer(styles) {
         xf.setAttribute("applyFont", "1");
       }
       const edges = Object.fromEntries(
-        sides.filter((k) => complexLine.test(fields[k])).map((k) => [k, fields[k]]),
+        sides.filter(k => complexLine.test(fields[k]) || fields[k + "Theme"])
+          .map(k => [k, {style:fields[k], theme:fields[k + "Theme"]}]),
       );
       if (Object.keys(edges).length) {
         const next = amend("border", +xf.getAttribute("borderId"), edges, (node) => {
           for (const [side, value] of Object.entries(edges)) {
             const edge = child(node, side);
-            if (edge) edge.setAttribute("style", value);
+            if (!edge) continue;
+            if (value.style) edge.setAttribute("style", value.style);
+            if (value.theme) writeTheme(edge, "color", value.theme);
           }
         });
         xf.setAttribute("borderId", String(next));
@@ -291,7 +346,8 @@ export async function verifyNativeProperties(zip, plans, report, parse = xml) {
             const section =
               property === "quotePrefix"
                 ? null
-                : sides.includes(property)
+                : property === "fillTheme" ? "applyFill"
+                : sides.includes(property) || sides.some(side => property === side + "Theme")
                   ? "applyBorder"
                   : ["vertical", "justifyLastLine", "relativeIndent"].includes(property)
                     ? "applyAlignment"

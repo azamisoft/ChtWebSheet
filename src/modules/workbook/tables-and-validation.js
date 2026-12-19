@@ -1,3 +1,4 @@
+import { shiftConditionReferences } from "./excel-conditions.js";
 import { activeTable } from "./table-state.js";
 import { axisStyle } from "./excel-style-state.js";
 import { canExtendTable, columnEditPlan, uniformColumn } from "./table-write-plan.js";
@@ -1298,8 +1299,8 @@ function applyTableRangeEditBehaviors(sheet, range) {
     expansions.push(target.table.displayName || target.table.name || "Table");
   }
   (sheet?.tables || []).forEach((table) => {
-    if (!table?.range || table.showHeaderRow === false || !rangesIntersect(table.range, range)) return;
-    if (syncTableColumnNamesFromHeaders(sheet, table)) headerChanged = true;
+    if (!intersectsTableHeader(table, range)) return;
+    if (syncTableColumnNamesFromHeaders(sheet, table, [range])) headerChanged = true;
   });
   applyTableCalculatedColumnsForRangeEdit(sheet, range).forEach((name) => calculatedColumns.push(name));
   if (!expansions.length && !headerChanged && !calculatedColumns.length) return { changed: false };
@@ -1420,11 +1421,14 @@ function rangeHasEditableTableContent(sheet, range) {
 
 
 
+function intersectsTableHeader(table, range) {
+  const header = table?.range;
+  return header && table.showHeaderRow !== false && range.top <= header.top && range.bottom >= header.top &&
+    range.left <= header.right && range.right >= header.left;
+}
+
 function tableHeaderIntersectsRange(sheet, range) {
-  return (sheet?.tables || []).some((table) => {
-    const tableRange = table?.range;
-    return tableRange && table.showHeaderRow !== false && range.top <= tableRange.top && range.bottom >= tableRange.top && range.left <= tableRange.right && range.right >= tableRange.left;
-  });
+  return (sheet?.tables || []).some(table => intersectsTableHeader(table, range));
 }
 
 
@@ -1744,23 +1748,7 @@ function ensureTableColumnMetadata(sheet, table) {
 function syncTableHeaderNameForEdit(sheet, row, col) {
   const table = tableHeaderForCell(sheet, row, col);
   if (!table) return { changed: false };
-  const offset = col - table.range.left;
-  const columns = ensureTableColumnMetadata(sheet, table);
-  const previousName = columns[offset]?.name || "";
-  const preferred = tableHeaderText(sheet, table, offset) || `Column${offset + 1}`;
-  const nextName = uniqueTableColumnName(columns, preferred, offset);
-  let changed = false;
-  if (nextName !== previousName) {
-    columns[offset].name = nextName;
-    renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName);
-    changed = true;
-  }
-  const headerCell = sheet.cells[cellKey(row, col)];
-  if (!isOccupiedCell(headerCell)) {
-    updateCellModel(sheet, row, col, nextName);
-    changed = true;
-  }
-  if (!changed) return { changed: false };
+  if (!syncTableColumnNamesFromHeaders(sheet, table, [{ top: row, bottom: row, left: col, right: col }])) return { changed: false };
   const tableName = table.displayName || table.name || "Table";
   return {
     changed: true,
@@ -1771,26 +1759,54 @@ function syncTableHeaderNameForEdit(sheet, row, col) {
 
 
 
-function syncTableColumnNamesFromHeaders(sheet, table) {
+// Plan the final namespace once. In a swap or cycle, earlier writes must
+// never consume the name needed to identify a later reference.
+function syncTableColumnNamesFromHeaders(sheet, table, ranges) {
   if (!table?.range || table.showHeaderRow === false) return false;
-  let changed = false;
   const columns = ensureTableColumnMetadata(sheet, table);
-  for (let col = table.range.left; col <= table.range.right; col += 1) {
-    const offset = col - table.range.left;
-    const previousName = columns[offset]?.name || "";
-    const preferred = tableHeaderText(sheet, table, offset) || `Column${offset + 1}`;
-    const nextName = uniqueTableColumnName(columns, preferred, offset);
-    if (nextName !== previousName) {
-      columns[offset].name = nextName;
-      renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName);
-      changed = true;
-    }
-    const headerCell = sheet.cells[cellKey(table.range.top, col)];
-    if (!isOccupiedCell(headerCell)) {
-      updateCellModel(sheet, table.range.top, col, nextName);
-      changed = true;
+  const { top, left } = table.range;
+  const requests = columns.map((column, i) => {
+    const existing = column.name;
+    const col = left + i;
+    const edited = !ranges || ranges.some(range => isCellInRange(range, top, col));
+    const requested = edited ? tableHeaderText(sheet, table, i) || ("Column" + (i + 1)) : existing;
+    return { col, existing, requested, edited };
+  });
+  // Reserve unchanged owners first, then distinct requested names, then
+  // generate suffixes. A generated suffix must not steal an explicit name.
+  const used = new Set();
+  for (const unchanged of [true, false]) {
+    for (const entry of requests) {
+      const key = tableKey(entry.requested);
+      if ((key === tableKey(entry.existing)) !== unchanged || used.has(key)) continue;
+      used.add(key);
+      entry.name = entry.requested;
     }
   }
+  const renames = new Map(), originals = new Set();
+  let changed = false;
+  requests.forEach(({ col, existing, requested, name, edited }, i) => {
+    if (!name) {
+      let suffix = 2;
+      do { name = requested + suffix++; } while (used.has(tableKey(name)));
+      used.add(tableKey(name));
+    }
+    const key = tableKey(existing);
+    if (existing !== name) {
+      // A new field created by expansion may initially duplicate a real one.
+      if (existing && !originals.has(key)) renames.set(key, name);
+      columns[i].name = name;
+      changed = true;
+    }
+    originals.add(key);
+    if (!edited) return;
+    const header = sheet.cells[cellKey(top, col)];
+    if (String(header?.raw ?? "") !== name || header?.formula) {
+      updateCellModel(sheet, top, col, name, { literal: true });
+      changed = true;
+    }
+  });
+  if (renames.size) rebindTableReferences(sheet, table, { renames });
   return changed;
 }
 
@@ -1813,34 +1829,10 @@ function tableHeaderText(sheet, table, offset) {
 
 
 
-function uniqueTableColumnName(columns, preferred, ignoreIndex = -1) {
-  const base = String(preferred || "").trim() || `Column${ignoreIndex + 1 || 1}`;
-  const used = new Set(
-    (columns || [])
-      .map((column, index) => (index === ignoreIndex ? "" : String(column?.name || "").trim().toLocaleLowerCase("ja-JP")))
-      .filter(Boolean),
-  );
-  if (!used.has(base.toLocaleLowerCase("ja-JP"))) return base;
-  let index = 2;
-  let candidate = `${base}${index}`;
-  while (used.has(candidate.toLocaleLowerCase("ja-JP"))) {
-    index += 1;
-    candidate = `${base}${index}`;
-  }
-  return candidate;
-}
-
-
-
-function renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName) {
-  if (!previousName || !nextName || previousName === nextName) return false;
-  return rebindTableReferences(sheet, table, { previousName, nextName });
-}
-
 // Resolve references against the old owner before its name or a deleted
 // field can be reused. A deleted edge must stay broken after save/reopen.
 function rebindTableReferences(sheet, table, change) {
-  const { previousName, nextName, removed, destroyed } = change;
+  const { renames, removed, destroyed } = change;
   const owns = (row, col) => isCellInRange(table.range, row, col);
   const rewrite = (text, local = false) => rewriteTableBinding(text, table, local, (spec) => {
     if (destroyed) return "#REF!";
@@ -1849,7 +1841,7 @@ function rebindTableReferences(sheet, table, change) {
       if (removed.some(name => rewriteStructuredReferenceTokenColumn(spec, name, "").changed)) return "#REF!";
       return;
     }
-    const result = rewriteStructuredReferenceTokenColumn(spec, previousName, nextName);
+    const result = rewriteStructuredReferenceTokenColumn(spec, renames);
     if (result.changed) return result.text;
   }, sheet.name);
   let changed = false;
@@ -1859,7 +1851,19 @@ function rebindTableReferences(sheet, table, change) {
     def[editIntent] = def.refersTo = next;
     changed = true;
   }
+  const updateValidation = (entry, local) => {
+    const v = entry.validation;
+    if (!v) return false;
+    const formula = rewrite(v.formula, local);
+    const formulae = v.formulae?.map(x => rewrite(x, local));
+    if (formula === v.formula && !formulae?.some((x,i) => x !== v.formulae[i])) return false;
+    entry.validation = { ...v, formula, formulae };
+    return true;
+  };
   for (const target of state.model.sheets) {
+    if (shiftConditionReferences(target, { targetSheetIndex: -1 }, 0, null, text => rewrite(text)))
+      changed = true;
+    for (const item of target.deferredDataValidations || []) if (updateValidation(item, false)) changed = true;
     for (const cell of Object.values(target.cells || {})) {
       const local = target === sheet && owns(cell.row, cell.col);
       const original = storedFormula(cell);
@@ -1872,15 +1876,7 @@ function rebindTableReferences(sheet, table, change) {
         cell.display = "";
         touched = true;
       }
-      if (cell.validation) {
-        const v = cell.validation;
-        const formula = rewrite(v.formula, local);
-        const formulae = v.formulae?.map(x => rewrite(x, local));
-        if (formula !== v.formula || formulae?.some((x,i) => x !== v.formulae[i])) {
-          cell.validation = { ...v, formula, formulae };
-          touched = true;
-        }
-      }
+      if (updateValidation(cell, local)) touched = true;
       if (touched) {
         storeCellModelForSheet(target, cellKey(cell.row, cell.col), cell);
         changed = true;
@@ -1984,6 +1980,11 @@ function rewriteStructuredReferencePartColumn(part, oldName, newName) {
 
 function rewriteStructuredReferenceColumnName(name, oldName, newName) {
   const normalized = unescapeStructuredReferencePart(name).trim().toLocaleLowerCase("ja-JP");
+  if (oldName instanceof Map) {
+    return oldName.has(normalized)
+      ? { name: escapeStructuredReferenceColumnName(oldName.get(normalized)), changed: true }
+      : { name, changed: false };
+  }
   if (normalized !== String(oldName || "").trim().toLocaleLowerCase("ja-JP")) {
     return { name, changed: false };
   }
@@ -3603,7 +3604,6 @@ export {
   rangeRectEquals,
   refreshImportedTableVisualStyleForTableMutation,
   rebindTableReferences,
-  renameStructuredReferencesForTableColumn,
   restoreScrollRecordForView,
   revokeWorksheetImageRenderObjectUrls,
   rewriteStructuredReferenceColumnName,
@@ -3638,12 +3638,12 @@ export {
   tableExpansionTargetForEdit,
   tableHeaderForCell,
   tableHeaderIntersectsRange,
+  intersectsTableHeader,
   tableHeaderText,
   tableLastDataRow,
   tableRangeEditMayChangeMetadata,
   tableRangeExpansionTarget,
   topLeftCellFromScrollRecord,
-  uniqueTableColumnName,
   unquoteFormulaDefinedName,
   unquoteFormulaStringLiteral,
   validationCountA,

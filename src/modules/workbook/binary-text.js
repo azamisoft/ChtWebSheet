@@ -67,7 +67,7 @@ export function* records(data) {
     pos = end;
   }
 }
-function encode(n) {
+export function encode(n) {
   const bytes = [];
   while (n >= 128) {
     bytes.push((n & 127) | 128);

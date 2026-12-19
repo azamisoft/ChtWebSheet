@@ -2,6 +2,7 @@
 import { compoundWriter } from "./compound-stream.js";
 import {
   binarySheets,
+  encode,
   legacyString,
   legacyTable,
   putLegacyString,
@@ -124,7 +125,63 @@ function patchLegacy(lib, bytes, changes) {
   return write();
 }
 
-async function patchModern(bytes, changes, model) {
+const errorIds = new Map([
+  ["#NULL!",0], ["#DIV/0!",7], ["#VALUE!",15], ["#REF!",23],
+  ["#NAME?",29], ["#NUM!",36], ["#N/A",42],
+]);
+
+// BrtFmlaString / Num / Bool / Error share an eight-byte cell header.
+// The result may change width or type. Copy the flags and all token bytes
+// verbatim, including the extra data following the parsed formula.
+function formulaRecord(data, record, value) {
+  const {id, pos, d, end} = record;
+  const offset = pos + 8;
+  const tail = offset + (id === 8 ? 4 + 2*d.getUint32(offset,true) : id === 9 ? 8 : 1);
+  if (tail + 10 > end || tail + 10 + d.getUint32(tail + 2,true) > end) return;
+  let kind, cache;
+  if (Number.isFinite(value)) {
+    kind = 9;
+    cache = new Uint8Array(8);
+    view(cache).setFloat64(0,value,true);
+  } else if (typeof value === "boolean") {
+    kind = 10;
+    cache = Uint8Array.of(Number(value));
+  } else if (typeof value === "string" && value.length <= 32767) {
+    kind = 8;
+    cache = new Uint8Array(4 + 2*value.length);
+    const out = view(cache);
+    out.setUint32(0,value.length,true);
+    for (let i=0;i<value.length;i++) out.setUint16(4+2*i,value.charCodeAt(i),true);
+  } else if (errorIds.has(value?.error)) {
+    kind = 11;
+    cache = Uint8Array.of(errorIds.get(value.error));
+  } else return;
+  const length = 8 + cache.length + end - tail;
+  const header = [kind,...encode(length)];
+  const result = new Uint8Array(header.length + length);
+  result.set(header);
+  result.set(data.subarray(pos,offset),header.length);
+  result.set(cache,header.length+8);
+  result.set(data.subarray(tail,end),header.length+8+cache.length);
+  return result;
+}
+
+// A compact RK cell cannot represent every double. Promote it to a real
+// cell if the value no longer fits and the sheet permits variable offsets.
+function promotedNumber(data, record, skip, edit) {
+  const { pos, d } = record;
+  const rk = d.getInt32(pos + skip, true);
+  const payload = new Uint8Array(8);
+  const out = view(payload);
+  out.setInt32(4, rk & ~3, true);
+  const previous = (rk & 2 ? rk >> 2 : out.getFloat64(0, true)) / (rk & 1 ? 100 : 1);
+  if (previous !== edit.before || !Number.isFinite(edit.after)) return;
+  out.setFloat64(0, edit.after, true);
+  const header = data.subarray(pos, pos + skip);
+  return Uint8Array.of(skip === 8 ? 5 : 16, skip + 8, ...header, ...payload);
+}
+
+async function patchModern(bytes, changes, model, caches) {
   const z = await JSZip.loadAsync(bytes);
   const names = Object.keys(z.files);
   if (names.some((f) => /^_xmlsignatures\//i.test(f))) return;
@@ -135,9 +192,10 @@ async function patchModern(bytes, changes, model) {
     sheets = [];
   for (const [i, pending] of changes.entries()) {
     const path = paths[i];
+    const formulas = caches?.[i] && new Map(caches[i]);
     const part = z.file(path);
     if (!part) {
-      if (pending.size) return;
+      if (pending.size || formulas?.size) return;
       continue;
     }
     const data = await part.async("uint8array"),
@@ -160,7 +218,14 @@ async function patchModern(bytes, changes, model) {
       const addr = row + 1 + ":" + (col + 1),
         edit = pending.get(addr);
       const offset = pos + skip;
-      if (type === 7 && size === skip + 4) {
+      if (id >= 8 && id <= 11 && formulas) {
+        if (edit || !formulas.has(addr)) return;
+        const next = formulaRecord(data, record, formulas.get(addr));
+        if (!next || (indexed && next.length !== record.end-record.start)) return;
+        edits.push({ ...record, bytes: next });
+        formulas.delete(addr);
+        changed = true;
+      } else if (type === 7 && size === skip + 4) {
         uses.push({ index: d.getUint32(offset, true), edit, d, offset });
         if (edit) pending.delete(addr);
       } else if (type === 6 && edit) {
@@ -168,10 +233,18 @@ async function patchModern(bytes, changes, model) {
         if (!next || (indexed && next.length !== record.end - record.start)) return;
         edits.push({ ...record, bytes: next });
         pending.delete(addr);
-      } else if (edit) setCell(d, pending, row, col, type, offset, size - skip);
+      } else if (edit) {
+        setCell(d, pending, row, col, type, offset, size - skip);
+        if (type === 2 && size === skip + 4 && pending.has(addr) && !indexed) {
+          const next = promotedNumber(data, record, skip, edit);
+          if (!next) return;
+          edits.push({ ...record, bytes: next });
+          pending.delete(addr);
+        }
+      }
       changed ||= !!edit;
     }
-    if (pending.size) return;
+    if (pending.size || formulas?.size) return;
     if (changed) sheets.push({ path, data, edits });
   }
   if (uses.some((u) => u.edit) && !(await patchShared(z, uses))) return;
@@ -179,7 +252,7 @@ async function patchModern(bytes, changes, model) {
   return z.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
-export async function patchBinary(lib, file, format, model, changes) {
+export async function patchBinary(lib, file, format, model, changes, caches) {
   for (const edits of changes)
     for (const { before, after } of edits.values()) {
       if (
@@ -192,14 +265,22 @@ export async function patchBinary(lib, file, format, model, changes) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const pending = changes.map((m) => new Map(m));
   const result =
-    format === "xls" ? patchLegacy(lib, bytes, pending) : await patchModern(bytes, pending, model);
+    format === "xls" ? patchLegacy(lib, bytes, pending) : await patchModern(bytes, pending, model, caches);
   if (!result) return;
   // Sheet part numbers need not follow visible sheet order. Verify every edit
   // against the decoded workbook before accepting any patched package.
   const check = lib.read(result, { type: "array", cellFormula: true });
+  const source = caches?.some(map=>map.size) ? lib.read(bytes,{type:"array",cellFormula:true}) : null;
   for (const [i, map] of changes.entries()) {
     const name = model.sheets[i].name;
     if (name !== check.SheetNames[i]) return;
+    for (const [addr,value] of caches?.[i] || []) {
+      const [r,c]=addr.split(":").map(Number);
+      const ref=lib.utils.encode_cell({r:r-1,c:c-1});
+      const saved=check.Sheets[name]?.[ref], original=source.Sheets[name]?.[ref];
+      if (original?.f == null || saved?.f !== original.f) return;
+      if (value?.error ? saved.t !== "e" || saved.v !== errorIds.get(value.error) : saved.t === "e" || saved.v !== value) return;
+    }
     for (const [addr, { after }] of map) {
       const [r, c] = addr.split(":").map(Number);
       const cell = check.Sheets[name][lib.utils.encode_cell({ r: r - 1, c: c - 1 })];

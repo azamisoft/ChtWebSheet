@@ -141,6 +141,7 @@ import {
   captureCellsForHistoryRanges,
   captureSheetForHistory,
   captureSheetsForHistory,
+  tableHeaderClearPlan,
   cloneCellModel,
   cloneCellScalarValue,
   cloneJsonLikeValue,
@@ -215,6 +216,7 @@ import {
   decodeExcelRangeReference,
   firstDefinedNameReference,
   validationDefinedNameFromFormulaText,
+  tableHeaderIntersectsRange,
   validationQualifiedRange,
   validationReferenceFromFormula,
 } from "../workbook/tables-and-validation.js";
@@ -2713,7 +2715,12 @@ function clearSelectionFromHome(mode = "contents") {
 
 function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefore, selectionBeforeRanges) {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1 || !ranges?.length) return false;
+  if (!ranges?.length) return false;
+  if (!sheetIndexes.length) {
+    if (!["contents", "all"].includes(normalizedMode) ||
+        !ranges.some(r => tableHeaderIntersectsRange(activeSheet(), r))) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const items = [];
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
@@ -2724,7 +2731,8 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     items.push({ sheetIndex, sheet, ranges: targetRanges });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderClearPlan(items, normalizedMode);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
@@ -2739,6 +2747,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
       });
       internCellsInRanges(item.sheet, item.ranges);
     });
+    const names = headers?.apply();
     refreshChartsForGroupedRanges(items);
     state.hf = buildFormulaEngine(state.model);
     const firstRange = ranges[0];
@@ -2752,6 +2761,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     state.selectedImages = [];
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore,
@@ -2766,6 +2776,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     setStatus(`${sheetIndexes.length} 個のシートの${rangesToLabel(ranges)} の${homeClearLabel(normalizedMode)}を実行しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`クリアを実行できませんでした：${error.message || error}`);
   }

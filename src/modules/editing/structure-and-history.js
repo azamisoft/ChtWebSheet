@@ -183,6 +183,8 @@ import {
   applyImportedDataValidationDetails,
   refreshImportedTableVisualStyleForTableMutation,
   syncTableColumnNamesFromHeaders,
+  tableHeaderIntersectsRange,
+  intersectsTableHeader,
   tableAutoFilterRange,
   tableRangeEditMayChangeMetadata,
 } from "../workbook/tables-and-validation.js";
@@ -572,7 +574,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
   const appliesDimensions = options.applyDimensions === true && !pasteSize.repeating && clipboardHasDimensions(clipboard);
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length || appliesDimensions;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;
@@ -682,7 +684,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
   const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;
@@ -867,7 +869,7 @@ function pasteTextAtRange(text, range) {
     assumeFormula: hasPastedFormula,
   });
   const sheetBefore = tableEditCandidate ? captureSheetForHistory(sheet) : null;
-  const sheetsBefore = tableEditCandidate ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index)) : null;
+  const sheetsBefore = tableEditCandidate ? captureTableEditHistory() : null;
   const before = captureCellsForHistory(sheet, targetRange);
 
   try {
@@ -1954,9 +1956,34 @@ function syncHfDataFromCells(sheet) {
 
 
 
+// Clearing a table header is a rename. Include names and dependent sheets
+// in the same undo entry, but only regenerate headers inside the cleared areas.
+function tableHeaderClearPlan(items, mode = "contents") {
+  if (mode !== "contents" && mode !== "all") return null;
+  const edits = items.filter(({ sheet, ranges }) => ranges.some(r => tableHeaderIntersectsRange(sheet, r)));
+  if (!edits.length) return null;
+  const definedNamesBefore = cloneDefinedNames(state.model.definedNames);
+  return {
+    indexes: state.model.sheets.map((_, i) => i),
+    restore() { state.model.definedNames = definedNamesBefore; },
+    apply() {
+      for (const { sheet, ranges } of edits) {
+        for (const table of sheet.tables) {
+          if (!ranges.some(r => intersectsTableHeader(table, r))) continue;
+          syncTableColumnNamesFromHeaders(sheet, table, ranges);
+        }
+      }
+      return { definedNamesBefore, definedNamesAfter: cloneDefinedNames(state.model.definedNames) };
+    },
+  };
+}
+
 function clearSelectionContentsForSheetGroup(label = "クリア") {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1) return false;
+  if (!sheetIndexes.length) {
+    if (!activeSelectionRanges().some(r => tableHeaderIntersectsRange(activeSheet(), r))) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const range = activeSelectionRange();
   const sourceRanges = activeSelectionRanges();
   if (!range || !sourceRanges.length) return false;
@@ -1970,15 +1997,19 @@ function clearSelectionContentsForSheetGroup(label = "クリア") {
     if (cells.length) items.push({ sheetIndex, sheet, sheetId: getSheetId(sheet.name), targetRanges, ranges: targetRanges, cells });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderClearPlan(items);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
       item.cells.forEach(({ row, col }) => writeCellContent(item.sheet, item.sheetId, row, col, null));
     });
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshChartsForGroupedRanges(items);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore: range,
@@ -1994,6 +2025,7 @@ function clearSelectionContentsForSheetGroup(label = "クリア") {
     setStatus(`${sheetIndexes.length} 個のシートで ${cellCount} 個のセルをクリアしました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`クリアに失敗しました：${error.message || error}`);
   }
@@ -2237,6 +2269,14 @@ function restoreSheetFromHistory(sheet, snapshot) {
 }
 
 
+
+const tableNameSnapshots = new WeakMap();
+
+function captureTableEditHistory() {
+  const sheets = captureSheetsForHistory(state.model.sheets.map((_, index) => index));
+  if (state.model.definedNames?.length) tableNameSnapshots.set(sheets, cloneDefinedNames(state.model.definedNames));
+  return sheets;
+}
 
 function captureSheetsForHistory(sheetIndexes) {
   const indexes = [...new Set((sheetIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index]))];
@@ -3030,6 +3070,16 @@ function workbookMemoryStats(model = state.model) {
 
 function pushHistory(entry) {
   if (state.isRestoringHistory || !hasHistoryPayload(entry)) return;
+  // Sheet snapshots include the table metadata and formulas, but the names
+  // that bind to those fields belong to the workbook.
+  const names = tableNameSnapshots.get(entry.sheetsBefore);
+  if (names) {
+    tableNameSnapshots.delete(entry.sheetsBefore);
+    if (!entry.definedNamesBefore && names.some((d, i) => d.refersTo !== state.model.definedNames?.[i]?.refersTo)) {
+      entry.definedNamesBefore = names;
+      entry.definedNamesAfter = cloneDefinedNames(state.model.definedNames);
+    }
+  }
   markWorkbookChanged();
   state.undoStack.push(entry);
   if (state.undoStack.length > HISTORY_LIMIT) {
@@ -3673,12 +3723,14 @@ export {
   captureCellsForHistoryRanges,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   cellCssColorLooksLight,
   cellDisplayForStorage,
   cellEffectiveCss,
   cellLooksExplicitlyStyled,
   clearSelectionContents,
   clearSelectionContentsForSheetGroup,
+  tableHeaderClearPlan,
   clipboardFormulaPasteOffset,
   clipboardHasDimensions,
   cloneCellModel,

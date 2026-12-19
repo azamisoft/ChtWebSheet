@@ -2,12 +2,12 @@ import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
 import { ErrorType } from "hyperformula";
 import { roundDisplayed } from "../formula/display-precision.js";
-import {binaryWorkbook,originalBinary,editedBinary} from "./excel-binary.js";
+import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
-import { excelReport, refreshManualResults } from "./excel-compatibility.js";
+import { excelReport, refreshManualResults, liveFormulaResult } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2633,9 +2633,17 @@ async function workbookBlobForSaveType(type, options = {}) {
     if(original) return original;
     const current=state.model,revision=state.workbookRevision;
     await loadXlsxModule();
-    const patched=await editedBinary(XLSX,current,type);
+    const patched=await editedBinary(XLSX,current,type,
+      (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {}));
     if(current!==state.model || revision!==state.workbookRevision)return null;
-    if(patched)return patched;
+    if(patched !== undefined)return patched;
+    // The generic writer emits only cached values. Never let that fallback
+    // silently replace formulas after a structural edit or an unsafe patch.
+    if (type.value === "xlsb" && current.sheets.some(sheet =>
+      Object.values(sheet.cells).some(cell => cell.formula || cell.dataTableFormula))) {
+      window.alert(binaryFormulaWarning());
+      return null;
+    }
   }
   const model = state.model;
   refreshWorkbookChartsFromSources();

@@ -55,6 +55,7 @@ for (const [scenario, [inputs, values, total, shown = values]] of Object.entries
     test("Amounts, durations and stored numbers over two saves / " + name, async (t) => {
       const editor = await ui(t, name);
       await enter(editor, mode, inputs);
+      const labels = scenario === "typedPercent" && mode !== "control" ? inputs : shown;
       const numeric = typeof values[0] === "number";
       const results = {
         C1: total,
@@ -67,7 +68,7 @@ for (const [scenario, [inputs, values, total, shown = values]] of Object.entries
         C8: numeric,
       };
       for (let round = 0; round < 2; round++)
-        await editor.cycle({ A1: shown[0], A2: shown[1], ...results }, (cells) => {
+        await editor.cycle({ A1: labels[0], A2: labels[1], ...results }, (cells) => {
           values.forEach((v, i) => saved(cells, "A" + (i + 1), v, false));
           for (const [a, v] of Object.entries(results)) saved(cells, a, v);
         });
@@ -168,6 +169,8 @@ const entries = {
   fmtpercent: [0.2, 0.01, 0.5, 0.12, 0.2, 0.25, -0.08, 1],
 };
 const presentation = {
+  ids: { ...entries.ids, 13: "12%" },
+  amounts: { ...entries.amounts, 1: "12%", 3: "-15%", 7: "0.05%" },
   fmtdurationhmmss: [
     "30:15:00",
     "0:30:00",
@@ -268,7 +271,7 @@ for (const locale of ["en-US", "ja-JP"])
         A6: "1¥23",
         A7: "12$34",
         A9: sequences[name][8],
-        A10: 0.2,
+        A10: "20%",
         ...results,
       },
       (cells) => {
