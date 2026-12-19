@@ -1,3 +1,4 @@
+import { referenceContext } from "../formula/reference-context.js";
 import { formulaReferenceTokensInText } from "../formula/dialogs-and-names.js";
 import { columnName, columnNumber } from "../ui/help-and-utilities.js";
 import { quoteSheetNameForFormula } from "../ui/ribbon-and-links.js";
@@ -27,13 +28,12 @@ export function moveFormulaReferences(formula, move, owner, carried = false) {
   const originalOwner = carried ? from.sheetIndex : owner;
   let output = "",
     last = 0;
-  for (const token of formulaReferenceTokensInText(formula)) {
+  for (const token of formulaReferenceTokensInText(referenceContext(formula))) {
     // A function such as LOG10, a table column or an external workbook
     // must not be interpreted as a local address.
     if (
       formula[token.end] === "(" ||
-      formula[token.start - 1] === "]" ||
-      formula.lastIndexOf("[", token.start) > formula.lastIndexOf("]", token.start)
+      formula[token.start - 1] === "]"
     )
       continue;
     const local = !token.sheetToken;

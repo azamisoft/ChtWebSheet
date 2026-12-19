@@ -218,7 +218,13 @@ test("Original protected cells and formula visibility survive XLSX and HTML", as
       archived = await inspect(await fixture("guard" + pass + ".xlsx"));
     for (const a of ["A1", "C1", "C2", "C3", "C4", "C22", "B1", "B2"]) {
       const content = (d) => d.cell(a).querySelector("f")?.textContent ?? d.value(a);
-      assert.equal(content(saved), content(archived), a);
+      // Compare editable percentage cells in the same units as the
+      // percentage the user entered. Keep all protected values unchanged.
+      if (a === "C1" || a === "C22") {
+        assert.equal(content(archived), String(69 + pass));
+        assert.equal(content(saved), String((69 + pass) / 100));
+        if (a === "C1") assert.equal(await p.locator('.sheet-cell[data-address="C1"] .cell-content').textContent(), (69 + pass) + ".00%");
+      } else assert.equal(content(saved), content(archived), a);
     }
     for (const a of ["F1", "F2", "F3"]) assert.equal(saved.value(a), "#N/A");
   }

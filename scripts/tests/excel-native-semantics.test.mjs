@@ -165,7 +165,15 @@ test("Guarded formulas, sparse permission defaults and explicit overrides surviv
       prior = await readSheet(await fixture("guard" + phase + ".xlsx"));
     for (const a of ["A1", "C1", "C2", "C3", "C4", "C22", "B1", "B2"]) {
       const content = (c) => c.querySelector("f")?.textContent ?? c.querySelector("v")?.textContent;
-      assert.equal(content(find(sheet, a)), content(find(prior, a)), a);
+      // C1 and C22 have an editable percentage format, including
+      // C22 inherited from the whole column. The archive stored 70 as 7000%.
+      const original = content(find(prior, a));
+      const rate = a === "C1" || a === "C22";
+      if (rate) {
+        assert.equal(original, String(69 + phase));
+        assert.equal(find(sheet, a).querySelector("f"), null);
+      }
+      assert.equal(content(find(sheet, a)), rate ? String((69 + phase) / 100) : original, a);
     }
     for (const a of ["F1", "F2", "F3"]) assert.equal(find(sheet, a).querySelector("v")?.textContent, "#N/A");
     await emit("guard" + phase, bytes);

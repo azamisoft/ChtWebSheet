@@ -1,3 +1,4 @@
+import { separatedNumber } from "./numeric-text.js";
 import { observeFormulaIdentity } from "./calculation-state.js";
 import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
@@ -1752,15 +1753,7 @@ function createWebSheetFormulaPluginClass() {
 
   numbervalue(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("NUMBERVALUE"), (text, decimalSeparator, groupSeparator) => {
-      let source = String(text ?? "").trim();
-      const percentCount = (source.match(/%/g) || []).length;
-      source = source.replace(/%/g, "");
-      const group = String(groupSeparator || ",");
-      if (group) source = source.split(group).join("");
-      const decimal = String(decimalSeparator || ".");
-      if (decimal && decimal !== ".") source = source.replace(decimal, ".");
-      const number = Number(source);
-      return Number.isFinite(number) ? number / (100 ** percentCount) : webSheetFormulaError(ErrorType.VALUE);
+      return separatedNumber(text, decimalSeparator, groupSeparator) ?? webSheetFormulaError(ErrorType.VALUE);
     });
   }
 

@@ -1,3 +1,4 @@
+import { numericText } from "./numeric-text.js";
 import { CellError, ErrorType } from "hyperformula";
 
 // Excel has no subnormal numbers. Apply this to operands before later
@@ -21,6 +22,11 @@ export function configureArithmetic(helper) {
   if (configured.has(helper)) return;
   configured.add(helper);
   helper.pow = excelPower;
+  // VALUE, numeric arguments and arithmetic operators enter through this
+  // instance. Do not change the type of a cell or of an aggregate range.
+  const coerce = helper.coerceToMaybeNumber.bind(helper);
+  const mac = helper.config.nullDate.year === 1904;
+  helper.coerceToMaybeNumber = (arg) => numericText(arg, mac) ?? coerce(arg);
   for (const name of ["multiply", "divide"]) {
     const original = helper[name];
     helper[name] = (a, b) => {

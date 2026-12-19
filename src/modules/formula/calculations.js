@@ -1,3 +1,4 @@
+import { numericText, parseAmount } from "./numeric-text.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
@@ -111,10 +112,7 @@ function webSheetFormulaNumber(value) {
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   if (typeof raw === "boolean") return raw ? 1 : 0;
   if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed.replace(/,/g, ""));
-    return Number.isFinite(parsed) ? parsed : null;
+    return numericText(raw, state.model?.workbookProperties?.date1904);
   }
   return null;
 }
@@ -313,11 +311,8 @@ function webSheetFormulaWildcardRegex(pattern) {
 // Criteria allow decimal and properly grouped numeric text. A separator
 // inside a code ("1,2") must never silently turn it into a different key.
 function criterionNumber(text) {
-  const percent = text.endsWith("%");
-  if (percent) text = text.slice(0, -1);
-  if (!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(text)) return null;
-  const n = Number(text.replaceAll(",", "")) / (percent ? 100 : 1);
-  return Number.isFinite(n) ? n : null;
+  if (text !== text.trim()) return null;
+  return parseAmount(text)?.number ?? null;
 }
 
 function webSheetFormulaCriteriaMatcher(criteria) {

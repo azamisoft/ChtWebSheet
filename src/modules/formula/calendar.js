@@ -113,3 +113,14 @@ export function calendarLiteral(text, mac, locale) {
   const serial = serialForCalendar(parts, mac) + fraction;
   return validCalendarSerial(serial, mac) ? { serial, clock: !!pair, date: true } : null;
 }
+
+// Elapsed hours have no civil date and can cross midnight. An invalid
+// minute or second must never roll over into a different hour.
+export function parseDuration(input) {
+  const m = /^([+-]?)(\d+):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/.exec(input);
+  if (!m) return null;
+  const hours=Number(m[2]), minutes=Number(m[3]), seconds=Number(m[4] ?? 0);
+  if (minutes >= 60 || seconds >= 60 || !Number.isFinite(hours)) return null;
+  const days=(hours*3600+minutes*60+seconds)/86400;
+  return Number.isFinite(days) ? (m[1]==="-" ? -days : days) : null;
+}

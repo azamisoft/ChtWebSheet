@@ -362,6 +362,10 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     await verifyValueSemantics(zip, model, report, {
       columnName, mac, spillFor, errorCode,
       ...(state.hf && !state.formulaEngineFallback && model.calcProperties?.calcMode !== "manual" && {
+        convertText(text) {
+          const value = state.hf.evaluator.interpreter.arithmeticHelper.coerceToMaybeNumber(text);
+          return value?.val ?? value;
+        },
         readOperand(sheet, cell) {
           return state.hf.getCellValue({sheet: getSheetId(sheet.name), row: cell.row - 1, col: cell.col - 1});
         },

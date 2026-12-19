@@ -1,3 +1,4 @@
+import { numericText } from "../formula/numeric-text.js";
 import { storedScalar } from "./cell-content.js";
 import { child, children, descendants, xml } from "./excel-xml.js";
 
@@ -89,10 +90,18 @@ function stringValue(si) {
   );
 }
 
+// XML doubles do not accept JS-only literals such as 0x10, empty
+// strings or Infinity, even when Number() yields the expected result.
+function numericValue(value, expected) {
+  const text = value?.trim();
+  return !!text && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(text)
+    && Number.isFinite(expected) && Number(text) === expected;
+}
+
 function valueMatches(node, expected, strings) {
   const type = node.getAttribute("t") || "n";
   const value = child(node, "v")?.textContent;
-  if (typeof expected === "number") return type === "n" && !!value?.trim() && Number(value) === expected;
+  if (typeof expected === "number") return type === "n" && numericValue(value, expected);
   if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
   if (typeof expected === "string") {
     if (type === "s" || type === "inlineStr") {
@@ -132,6 +141,14 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (api.readOperand && !cell.formula && cell.raw != null && !cell.dataTableFormula) {
           const value = storedScalar(cell);
           const scalar = typeof value === "number" ? unchangedSerial(cell, mac) ?? expectedSerial(cell) ?? value : value;
+          // IFERROR can conceal a failed conversion behind a plausible
+          // numeric cache. Check the live interpreter without changing the
+          // original literal, including strings explicitly formatted as text.
+          if (typeof value === "string" && api.convertText) {
+            const scalarValue = numericText(value, mac);
+            if (scalarValue != null && !sameOperand(scalarValue, api.convertText(value), errorCode))
+              loss(columnName(cell.col) + cell.row, "numeric text conversion");
+          }
           const actual = api.readOperand(sheet, cell);
           if (!sameOperand(api.precision?.(cell, scalar) ?? scalar, actual, errorCode)) {
             loss(columnName(cell.col) + cell.row, "calculation input");
@@ -217,8 +234,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           const raw = /<v>([^<]+)<\/v>/.exec(body)?.[1];
           if (
             (entry.date && epoch !== mac) ||
-            !raw?.trim() ||
-            Number(raw) !== entry.number ||
+            !numericValue(raw, entry.number) ||
             /\bt="(?!n")/.test(attrs) ||
             /<f\b/.test(body)
           )

@@ -98,8 +98,17 @@ async function openEditor(t, fixture, name, region) {
     await dialog.locator('[data-data-dialog-action="ok"]').click();
     await tick();
   }
+  async function jump(addr) {
+    const box = p.locator("#selectedCellLabel");
+    await box.click();
+    await box.fill(addr);
+    await box.press("Enter");
+    await tick();
+  }
   async function external(addr, text) {
-    await sel(addr);
+    // A completely empty cell can be painted on the grid with no DOM node.
+    if (await p.locator('.sheet-cell[data-address="' + addr + '"]').count()) await sel(addr);
+    else await jump(addr);
     assert.ok(
       await p.evaluate((text) => {
         const d = new DataTransfer();
@@ -137,7 +146,7 @@ async function openEditor(t, fixture, name, region) {
   await open(name + ".xlsx", original);
   await tick();
   t.after(() => assert.deepEqual([...x.errors, ...x.prompts], []));
-  return { ...x, original, cycle, display, format, paste, external, tick, sel, selectRange };
+  return { ...x, original, cycle, display, format, paste, external, tick, sel, jump, selectRange };
 }
 
 export { doc, column, same, inspect, saved, openEditor };

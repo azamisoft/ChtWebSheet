@@ -148,7 +148,9 @@ test("Protected formulas are hidden and sparse rows and columns inherit unlocks 
     assert.equal(xf(col).getAttribute("numFmtId"), "10");
     for (const a of ["D4", "C50", "C2", "B3"]) {
       const n = cell(sheet, a);
-      assert.equal(n?.querySelector("v")?.textContent, String(64 + phase), a);
+      const rate = a === "C2" || a === "C50";
+      if (rate) assert.equal(xf(n).getAttribute("numFmtId"), "10");
+      assert.equal(n?.querySelector("v")?.textContent, String((64 + phase) / (rate ? 100 : 1)), a);
       unlocked(n);
     }
     assert.equal(xf(cell(sheet, "C50")).getAttribute("numFmtId"), "10");
@@ -371,6 +373,7 @@ test("An explicit blank keeps its own alignment and General format after paste, 
         .evaluate((el) => getComputedStyle(el).whiteSpace === "pre-wrap");
     assert.equal(await wrap("B2"), false);
     assert.equal(await wrap("B3"), true);
+    assert.equal(await p.locator('.sheet-cell[data-address="B3"] .cell-content').textContent(), "19.00%");
   };
   await p.keyboard.press("ControlOrMeta+V");
   await verify();
@@ -383,6 +386,8 @@ test("An explicit blank keeps its own alignment and General format after paste, 
   const { xf } = sheetStyle(sheet, await xml(await JSZip.loadAsync(bytes), "xl/styles.xml"));
   assert.equal(+xf(cell(sheet, "B2")).getAttribute("numFmtId"), 0);
   assert.equal(+xf(cell(sheet, "B3")).getAttribute("numFmtId"), 10);
+  assert.equal(cell(sheet, "B2").querySelector("v").textContent, "17");
+  assert.equal(cell(sheet, "B3").querySelector("v").textContent, "0.19");
   await open("style-priority-again.xlsx", bytes);
   await verify();
   assert.deepEqual([...prompts, ...errors], []);

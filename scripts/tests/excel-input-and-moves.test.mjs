@@ -380,9 +380,11 @@ for (const mode of ["cut", "copy", "cutRange", "cutOverlap", "cutFormula", "cutE
     });
   });
 
+for (const revision of ["ad9527a", "450d31e"])
 for (const mode of ["move", "update", "copy"])
-  test("Cross-sheet cut, edited source and absolute dependency / " + mode, async (t) => {
-    const { sel, p, edit, display, cycle, tick } = await ui(t, "cross-" + mode);
+  test(revision + " cross-sheet cut, edited source and absolute dependency / " + mode, async (t) => {
+    const source = (file) => readFile(new URL("./fixtures/excel-" + revision + "/" + file, import.meta.url));
+    const { sel, p, edit, display, cycle, tick } = await openEditor(t, source, "cross-" + mode);
     const swap = async (name) => {
       await p.locator(".sheet-tab").filter({ hasText: name }).first().click();
       await p.waitForFunction((n) => document.querySelector(".sheet-tab.is-active")?.textContent === n, name);

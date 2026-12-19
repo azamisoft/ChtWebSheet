@@ -10,6 +10,23 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Monetary text, elapsed time and move dependencies
+
+The `450d31e` audit uses synthetic workbooks. Run `npm run test:excel-roundtrip` to include all interaction controls. For a focused run after building the app, use the following command.
+
+```sh
+node --test scripts/tests/excel-conversions.test.mjs scripts/tests/excel-move-context.test.mjs scripts/tests/excel-input-and-moves.test.mjs
+```
+
+- The six formula workbooks each have 42 checks. The sales workbook runs again after changing A4 to −1500. Each of the 294 observations checks the displayed result, saved expression, XML type and value, reopened result and recalculation of the corresponding archived export. The manifest records expected results independently of the old caches.
+- The audit covers 58 XLSX input files. The conversion suite runs the six formula inputs, 21 amount and time scenarios, eight entry sequences, two keyboard locales and two approval workbooks. The move suite exercises 15 cuts with undo and redo. The earlier move suite also runs the three cross-sheet controls against this revision's originals. The remaining theme input is byte-identical to `excel-25adeb0/formats.xlsx`. The separate XLSB control matches `excel-25adeb0/binary.xlsb`. Their existing regressions in `excel-edit-semantics` and `excel-typed-values` cover the original controls. The 83 XLSX save/reopen operations in the audit include second saves, theme preservation checks and the sales edit.
+- Entry uses the same style lookup as the writer. Explicit General on a blank cell wins over a percentage column. With an active percentage format, entering 20 or 20% writes 0.2. An imported numeric operand, a formula result or a format-only change keeps its workbook units. The rights and guard archives predate this distinction. Their editable rate cells now assert fractional XML values while preserving the locked cells and formula visibility checks.
+- For clocks and elapsed time, one day equals one workbook unit. A blank calendar cell receiving only a clock keeps that fraction, regardless of the current month. Its existing date-only format can display the calendar origin. A combined date and time cell with a real date keeps its day on a time edit. Elapsed hours can exceed 24. Changing the date system does not shift the length of a duration.
+- Formula conversion runs per interpreter. A text operand retains its original type for SUM and COUNT over ranges. VALUE and numeric operators request conversion separately. The save check compares the live converter with the parsed scalar even when IFERROR can hide a bad conversion. Tests also inject wrong input units, invalid XML numeric syntax and changed formula references. This check does not independently reimplement every Excel function.
+- Moving formulas distinguishes literal brackets, quoted sheet names, external workbooks and table columns. The text address in INDIRECT stays literal. The cross-sheet tests verify both the carried expression and dependent formulas, then reopen the serialized workbook.
+
+The long-number cases verify numeric storage and the explicit text alternative. Use text for identifiers exceeding spreadsheet numeric precision. The theme and XLSB controls continue to allow fixed colors and explicitly confirmed lossy binary conversion respectively. Desktop Excel validation remains separate.
+
 ## Input, cut and paste, and calendar audit
 
 After the app build, run `node --test scripts/tests/excel-input-and-moves.test.mjs`. This suite also runs with the rest of the round-trip tests. Its inputs are synthetic. The source corpus is the review of `ad9527a`.

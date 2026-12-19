@@ -1,8 +1,9 @@
+import { enteredAmount, parseAmount } from "../formula/numeric-text.js";
 import { modelLiteral } from "../workbook/typed-values.js";
-import { hiddenFormula, inheritedCell } from "../workbook/excel-style-state.js";
+import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
 import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
-import { calendarLiteral, parseClock } from "../formula/calendar.js";
+import { calendarLiteral, parseClock, parseDuration } from "../formula/calendar.js";
 import { storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
@@ -123,6 +124,7 @@ import {
   restoreSheetFromHistory,
   restoreSheetsFromHistory,
   storeCellModelForSheet,
+  sheetStyleRangeCell,
 } from "./structure-and-history.js";
 import {
   formulaReferenceColorClass,
@@ -2696,7 +2698,7 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
-  const target = sheet.cells[cellKey(row, col)] ?? inheritedCell(sheet, row, col);
+  const target = sheet.cells[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
   if (options.workbookValue) content = modelLiteral(content, target?.numFmt);
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   // ISFORMULA / FORMULATEXT observe model metadata synchronously while
@@ -2850,13 +2852,7 @@ function coerceUserInput(input, options = {}) {
   if (text.startsWith("=")) return formulaTextWithExcelAutoCompletion(text);
   if (preserveWhitespace && text !== text.trim()) return text;
   if (/^(true|false)$/i.test(text)) return /^true$/i.test(text);
-  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
-    const number = Number(text);
-    return Number.isFinite(number) ? number : text;
-  }
-  const formattedNumber = parseFormattedNumericInput(text);
-  if (formattedNumber) return formattedNumber.number;
-  return text;
+  return parseAmount(text)?.number ?? text;
 }
 
 
@@ -2880,7 +2876,7 @@ function inferredCalendarFormat(text, parsed) {
 // An explicitly typed operation (including Agent writes) already has a type.
 function prepareCellInput(sheet, row, col, input, options = {}) {
   if (options.agentInput) return { content: options.agentInput.content, options };
-  const cell = sheet?.cells?.[cellKey(row, col)] ?? inheritedCell(sheet, row, col);
+  const cell = sheet?.cells?.[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
   const text = String(input ?? "");
   const asText = cell?.numFmt?.trim() === "@";
   const quoted = (asText || options.preserveWhitespace ? text : text.trimStart()).startsWith("'");
@@ -2899,6 +2895,17 @@ function prepareCellInput(sheet, row, col, input, options = {}) {
       const inferredFormat = inferredCalendarFormat(trimmed, inputDate);
       return { content: modelLiteral(inputDate.serial, inferredFormat), options: { ...options, inferredFormat } };
     }
+  }
+  // Treat formatted numeric text as a complete number before trying
+  // locale-dependent partial dates (for example, 1.25 is a decimal).
+  const amount = typeof input === "string" && trimmed === trimmed.trim() && parseAmount(trimmed);
+  if (amount && !(isDateFormat(cell?.numFmt) && /^\d+$/.test(trimmed))) {
+    const value = options.workbookValue ? amount.number : enteredAmount(amount, cell?.numFmt);
+    return { content: modelLiteral(value, cell?.numFmt), options };
+  }
+  if (isElapsedTimeFormat(cell?.numFmt) && typeof input === "string") {
+    const elapsed = parseDuration(trimmed) ?? parseClock(trimmed);
+    if (elapsed != null) return { content: elapsed, options };
   }
   const serial = editedDateSerialForCell(cell, input);
   const content = serial ?? modelLiteral(coerceUserInput(input, options), cell?.numFmt);
@@ -2924,9 +2931,15 @@ function editedDateSerialForCell(cell, input) {
   const text = String(input).trim();
   if (!text || text.startsWith("'") || text.startsWith("=") || /[\r\n]/.test(text)) return null;
 
-  const timeSerial = editedTimeSerialForFormat(text, cell.numFmt);
-  if (timeSerial != null) return timeSerial;
-
+  const clock = parseClock(text);
+  if (clock != null) {
+    // A time-only entry cannot invent a month and day. Preserve a real
+    // existing date only for a combined date/time editor.
+    const hasTime = /[hs]/i.test(dateDetectionFormat(cell.numFmt));
+    const original = hasTime && !isTimeOnlyDateFormat(cell.numFmt) && !cell.formula && typeof cell.raw === "number"
+      ? Math.floor(cell.raw) : null;
+    return original == null ? modelLiteral(clock, cell.numFmt) : original + clock;
+  }
   // Resolve complete dates before partial edits or JS Date normalization.
   // Out-of-epoch dates and invalid dates remain text.
   if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/u.test(text)) {
@@ -2970,11 +2983,6 @@ function editedDateSerialForCell(cell, input) {
     match = text.match(/^(\d{1,2})[-/.](\d{1,2})$/);
     date = match ? build({ month: Number(match[1]), day: Number(match[2]) }, true) : null;
   }
-  if (!date) {
-    match = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-    date = match ? build({ hour: Number(match[1]), minute: Number(match[2]), second: Number(match[3] || 0) }, true) : null;
-  }
-
   const format = dateDetectionFormat(cell.numFmt).trim().toLowerCase();
   if (!date && /^y{1,4}$/.test(format) && /^\d{4}$/.test(text)) {
     date = build({ year: Number(text) });
@@ -2986,13 +2994,6 @@ function editedDateSerialForCell(cell, input) {
     date = build({ day: Number(text) }, true);
   }
   return date ? dateToExcelSerial(date) : null;
-}
-
-
-
-function editedTimeSerialForFormat(text, numFmt = "") {
-  if (!isTimeOnlyDateFormat(numFmt)) return null;
-  return parseClock(text);
 }
 
 
@@ -3009,43 +3010,8 @@ function isTimeOnlyDateFormat(numFmt = "") {
 
 
 function parseFormattedNumericInput(input) {
-  if (input === null || input === undefined || typeof input === "object") return null;
-  let text = String(input).trim();
-  if (!text || text.startsWith("'") || text.startsWith("=") || /[\r\n]/.test(text)) return null;
-  text = text.replace(/\u00a0/g, " ");
-  const currencyMatch = text.match(/[¥￥$€£]/);
-  const currency = currencyMatch ? (currencyMatch[0] === "￥" ? "¥" : currencyMatch[0]) : "";
-  const percent = /%$/.test(text);
-  let negative = false;
-  if (/^\s*[-−]/.test(text)) {
-    negative = true;
-    text = text.replace(/^\s*[-−]\s*/, "");
-  }
-  if (/^\(\s*.+\s*\)$/.test(text)) {
-    negative = true;
-    text = text.replace(/^\(\s*|\s*\)$/g, "");
-  }
-  if (currency) {
-    text = text.replace(/[¥￥$€£]/g, "");
-  }
-  text = text.replace(/円|税込|税抜/g, "");
-  if (currency && /-$/.test(text.trim())) {
-    text = text.trim().slice(0, -1);
-  }
-  if (percent) {
-    text = text.replace(/%$/, "");
-  }
-  text = text.replace(/\s+/g, "");
-  const usedGrouping = text.includes(",");
-  if (usedGrouping && !/^[+-]?(?:\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return null;
-  const normalized = text.replace(/,/g, "");
-  if (!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return null;
-  let number = Number(normalized);
-  if (!Number.isFinite(number)) return null;
-  if (negative) number *= -1;
-  if (percent) number /= 100;
-  if (!currency && !percent && !usedGrouping) return null;
-  return { number, currency, percent, usedGrouping };
+  const parsed = parseAmount(input);
+  return parsed && (parsed.currency || parsed.percent || parsed.usedGrouping) ? parsed : null;
 }
 
 
@@ -3811,7 +3777,6 @@ export {
   cssEscape,
   decodeFormulaRangeForSheet,
   editedDateSerialForCell,
-  editedTimeSerialForFormat,
   calculatedCellValue,
   evaluateExcelArraySpillFormula,
   evaluateExcelArraySpillFormulaCached,
