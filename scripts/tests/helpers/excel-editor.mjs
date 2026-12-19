@@ -150,3 +150,41 @@ async function openEditor(t, fixture, name, region) {
 }
 
 export { doc, column, same, inspect, saved, openEditor };
+
+const snapshot = (e) =>
+  e.p.evaluate(() =>
+    Object.fromEntries(
+      [..."ABCDEFG"].flatMap((c) =>
+        Array.from({ length: 13 }, (_, i) => {
+          const a = c + (i + 1);
+          return [
+            a,
+            document.querySelector('.sheet-cell[data-address="' + a + '"] .cell-content')?.textContent ?? "",
+          ];
+        }),
+      ),
+    ),
+  );
+async function press(e, key) {
+  await e.p.keyboard.press(key);
+  await e.tick();
+}
+async function roundTrip(e, action, expected, formulas = {}, verify = () => {}) {
+  const initial = await snapshot(e);
+  await action();
+  await e.tick();
+  await e.display(expected);
+  const changed = await snapshot(e);
+  await press(e, "Control+z");
+  assert.deepEqual(await snapshot(e), initial, "undo");
+  await press(e, "Control+y");
+  assert.deepEqual(await snapshot(e), changed, "redo");
+  await e.cycle(expected, async (cells, data) => {
+    for (const [a, f] of Object.entries(formulas)) {
+      if (f !== null) assert.equal(cells[a]?.f, f, a + " reference");
+      saved(cells, a, expected[a], f !== null);
+    }
+    await verify(cells, data);
+  });
+}
+export { snapshot, press, roundTrip };

@@ -1,3 +1,4 @@
+import { functionSpelling } from "../formula/function-spelling.js";
 import { planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
@@ -1793,7 +1794,7 @@ function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula
 
 
 function normalizeTableFormula(formula) {
-  const text = String(formula || "").trim();
+  const text = functionSpelling(String(formula || "").trim(), "display");
   if (!text) return "";
   return text.startsWith("=") ? text : `=${text}`;
 }
@@ -2666,7 +2667,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
   if (value.formula || value.sharedFormula || cell.formula) {
     const formula = String(value.formula || cell.formula || value.sharedFormula || "");
     const rawFormula = formula.startsWith("=") ? formula : `=${formula}`;
-    const normalizedFormula = normalizeCurrentCellReferenceFormula(rawFormula, row, col, sheetName);
+    const normalizedFormula = normalizeCurrentCellReferenceFormula(functionSpelling(rawFormula, "display"), row, col, sheetName);
     const cached = normalizeRawValue(value.result ?? cell.result ?? null, cell.numFmt, workbookProperties);
     return {
       ...base,

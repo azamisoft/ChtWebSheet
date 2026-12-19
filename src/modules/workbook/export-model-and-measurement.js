@@ -265,7 +265,7 @@ function excelWorkbookDefinedNameXmlEntries(model) {
         definition.hidden ? 'hidden="1"' : "",
         definition.comment ? `comment="${escapeAttr(definition.comment)}"` : "",
       ].filter(Boolean).join(" ");
-      return `<definedName ${attributes}>${escapeHtml(refersTo)}</definedName>`;
+      return `<definedName ${attributes}>${escapeHtml(excelFunctionNames(refersTo, true))}</definedName>`;
     })
     .filter(Boolean);
 }
@@ -1888,7 +1888,7 @@ function patchExcelTableColumnFormulasXml(xml, table) {
 
 
 function upsertTableColumnChildXml(columnXml, childName, formula) {
-  const text = String(formula || "").replace(/^=/, "");
+  const text = excelFunctionNames(String(formula || "").replace(/^=/, ""), true);
   if (!text) return columnXml;
   const namePattern = escapeRegExp(childName);
   const child = `<${childName}>${escapeHtml(text)}</${childName}>`;

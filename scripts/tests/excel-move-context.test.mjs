@@ -78,7 +78,7 @@ const moves = {
   quote: {
     end: "A4",
     want: { B1: "00123", B2: "=2+3", B3: "FALSE", B4: "2024-05-01", C1: true, C2: false, C3: true, C4: true },
-    source: { C2: "ISFORMULA(B2)" },
+    source: { C2: "_xlfn.ISFORMULA(B2)" },
   },
   merge: { want: { B1: 500, C1: 1000, C3: 500 }, source: { C3: "SUM(B1:B2)" } },
   mergeDest: { from: "D1", to: "A2", want: { A1: 41, C1: 82, C2: 42 }, source: { C1: "A1*2" } },

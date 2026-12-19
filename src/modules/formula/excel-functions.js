@@ -16,63 +16,11 @@ import { arrayCell, arrayTarget, trimMatrix } from "./excel-arrays.js";
 import { byteOperation, convertJapaneseWidth, phoneticReading } from "./excel-text.js";
 import { regexValue, wildcardSearch } from "./excel-regex.js";
 
-// Internal engine names must not leak into formulas displayed to the user.
-// Prefix only actual calls, leaving literal text, external names and sheet
-// qualifiers alone. Older Excel versions use JIS for the DBCS operation.
-const modern = new Set([
-  "STOCKHISTORY",
-  "TRANSLATE",
-  "DETECTLANGUAGE",
-  "VALUETOTEXT",
-  "ARRAYTOTEXT",
-  "REGEXTEST",
-  "REGEXREPLACE",
-  "REGEXEXTRACT",
-  "TRIMRANGE",
-  "RANDARRAY",
-  "GROUPBY",
-  "PIVOTBY",
-  "HSTACK",
-  "VSTACK",
-  "LAMBDA",
-  "LET",
-  "MAP",
-  "SCAN",
-  "REDUCE",
-  "BYROW",
-  "BYCOL",
-  "MAKEARRAY",
-  "SEQUENCE",
-  "UNIQUE",
-  "SORTBY",
-  "TAKE",
-  "DROP",
-  "TOCOL",
-  "TOROW",
-  "TEXTSPLIT",
-  "TEXTBEFORE",
-  "TEXTAFTER",
-  "WRAPROWS",
-  "WRAPCOLS",
-  "EXPAND",
-  "CHOOSECOLS",
-  "CHOOSEROWS",
-  "PERCENTOF",
-]);
+import { functionSpelling } from "./function-spelling.js";
+
 export function excelFunctionNames(text, output = false) {
   if (typeof text !== "string") return text;
-  if (output) text = exportSpillReferences(text);
-  return text.replace(
-    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\w.])(?:_xlfn\.)?(?:_xlws\.)?([A-Z][A-Z\d.]*)(?=\s*\()/gi,
-    (token, name) => {
-      if (!name) return token;
-      const key = name.toUpperCase();
-      if (key === "FILTER" || key === "SORT") return output ? "_xlfn._xlws." + key : key;
-      if (modern.has(key)) return output ? "_xlfn." + key : key;
-      if (key === "JIS" || key === "DBCS") return output ? "JIS" : "DBCS";
-      return token;
-    },
-  );
+  return output ? functionSpelling(exportSpillReferences(text), "xlsx") : functionSpelling(text, "engine");
 }
 
 export function registerExcelFunctions(Plugin, api) {

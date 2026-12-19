@@ -99,19 +99,28 @@ export function parseClock(text) {
 }
 
 export function calendarLiteral(text, mac, locale) {
+  const parsed = dateAndTime(text, locale);
+  if (!parsed) return null;
+  const { parts, fraction, clock } = parsed;
+  const serial = (parts ? serialForCalendar(parts, mac) : 0) + fraction;
+  return validCalendarSerial(serial, mac) ? { serial, clock, date: !!parts } : null;
+}
+
+// Keep the time component separate to avoid cancellation against a large
+// day serial. TIMEVALUE ignores a valid date, not an arbitrary prefix.
+export function dateAndTime(text, locale) {
   if (typeof text !== "string") return null;
   const time = parseClock(text);
-  if (time != null) return { serial: time, clock: true, date: false };
+  if (time != null) return { fraction: time, clock: true };
   const pair = text.match(
     /^(.+?)[T\s]+((?:午前|午後)?\s*\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?(?:\s*[AP]M?)?)(?:Z|[+-]\d\d:?\d\d)?$/iu,
   );
   const date = pair ? pair[1] : text;
   if (!/[./年\s-]/u.test(date)) return null;
-  const parts = parseCalendar(date, locale);
+  const parts = date.includes(":") ? null : parseCalendar(date, locale);
   const fraction = pair ? parseClock(pair[2]) : 0;
   if (!parts || fraction == null) return null;
-  const serial = serialForCalendar(parts, mac) + fraction;
-  return validCalendarSerial(serial, mac) ? { serial, clock: !!pair, date: true } : null;
+  return { parts, fraction, clock: !!pair };
 }
 
 // Elapsed hours have no civil date and can cross midnight. An invalid

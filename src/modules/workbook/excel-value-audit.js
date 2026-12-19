@@ -1,3 +1,5 @@
+import { verifySheetTables } from "./excel-table-audit.js";
+import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
 import { storedScalar } from "./cell-content.js";
@@ -131,7 +133,8 @@ function sameOperand(expected, actual, errorCode) {
 export async function verifyValueSemantics(zip, model, report, api, parse = xml) {
   const { columnName, mac, expectedSerial, spillFor, errorCode } = api;
   let strings, metadata, epoch;
-  const names = (model.definedNames || []).filter(n => n[editIntent] && !/^_xlnm\./i.test(n.name));
+  const names = (model.definedNames || []).filter(n => !/^_xlnm\./i.test(n.name) &&
+    (n[editIntent] || n.refersTo?.includes("(")));
   if (names.length) {
     const book = parse(await zip.file("xl/workbook.xml").async("text"));
     const bindings = new Map(descendants(book, "definedName").map(node => [
@@ -139,7 +142,12 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
     ]));
     for (const n of names) {
       const key = (n.scope === "sheet" ? n.sheetIndex : "book") + ":" + n.name;
-      if (n.refersTo !== n[editIntent] || bindings.get(key) !== n[editIntent].replace(/^=/, ""))
+      const source = bindings.get(key);
+      const invalid = source && invalidFunctionSpelling(source);
+      if (invalid) report("loss", key + " / function prefix " + invalid);
+      const planned = n[editIntent] ?? n.refersTo;
+      if (n.refersTo !== planned || source !== (api.serializeFormula?.(planned.replace(/^=/, "")) ??
+          functionSpelling(planned.replace(/^=/, ""), "xlsx")))
         report("loss", key + " / defined name reference edit");
     }
   }
@@ -215,7 +223,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           }),
         );
       }
-      if (!expected.size) continue;
+      if (!expected.size && !sheet.tables?.length) continue;
       if (dates && epoch == null) {
         const book = parse(await zip.file("xl/workbook.xml").async("text"));
         epoch = /^(1|true)$/i.test(child(book, "workbookPr")?.getAttribute("date1904"));
@@ -233,6 +241,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         strings = part ? children(parse(part), "si") : [];
       }
       const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
+      await verifySheetTables(zip, sheet, index, source, loss, columnName, parse);
       // Parse bounded batches of relevant rich / array cells. A per-cell
       // DOMParser call is expensive for a long spill, and full worksheet
       // parsing would duplicate large sparse workbooks.
@@ -273,6 +282,8 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           return;
         }
         const f = child(node, "f");
+        const invalid = f && invalidFunctionSpelling(f.textContent);
+        if (invalid) loss(key, "function prefix " + invalid);
         if (entry.formula !== undefined && (!f || normalized(f.textContent) !== normalized(entry.formula)))
           loss(key, "formula source");
         if (entry.kind) {

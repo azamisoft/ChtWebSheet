@@ -822,7 +822,7 @@ function shiftedClipboardFormulaTextForTarget(formula, context = {}) {
   const text = String(formula || "");
   if (!text.trim().startsWith("=")) return text;
   if (context.clipboard?.mode === "cut" || context.clipboard?.cut === true) return text;
-  const offset = clipboardFormulaPasteOffset(context);
+  const offset = context.referenceOffset ?? clipboardFormulaPasteOffset(context);
   if (!offset || (!offset.rowOffset && !offset.colOffset)) return text;
   return shiftFormulaReferences(text, offset.rowOffset, offset.colOffset);
 }
@@ -922,6 +922,22 @@ function pasteTextAtRange(text, range) {
 
 
 
+// A cell shift affects the entire tail of its band, even when the
+// selection itself is above or to the left of the table. Preflight every
+// selected sheet before changing cells, dependencies or history.
+function splitsTable(shift) {
+  if (!shift?.band) return false;
+  const { band, axis, start, targetSheetIndex } = shift;
+  const rows = axis === "row";
+  const tables = state.model.sheets[targetSheetIndex]?.tables || [];
+  const split = tables.some(({ range }) => range && !coversBand(shift, range) &&
+    (rows ? range.bottom : range.right) >= start &&
+    (rows ? range.left : range.top) <= band.high &&
+    (rows ? range.right : range.bottom) >= band.low);
+  if (split) showMessageBox("テーブルの一部だけを移動できません。行全体または列全体を選択してください。", { title: "Cht WebSheet" });
+  return split;
+}
+
 function applyCellStructureOperation(kind, option, range) {
   if (!range || range.sheetIndex !== state.activeSheetIndex) return false;
   const sheet = activeSheet();
@@ -931,6 +947,7 @@ function applyCellStructureOperation(kind, option, range) {
   if (!ensureStructureAllowedForProtection(kind, option)) return false;
 
   const referenceShift = structureReferenceShiftForOperation(kind, option, normalizedRange);
+  if (splitsTable(referenceShift)) return false;
   const affectedSheetIndexes = referenceShift ? state.model.sheets.map((_item, index) => index) : null;
   const sheetsBefore = affectedSheetIndexes ? captureSheetsForHistory(affectedSheetIndexes) : null;
   const definedNamesBefore = referenceShift ? cloneDefinedNames(state.model.definedNames) : null;
@@ -1012,6 +1029,7 @@ function applyCellStructureOperationToSheetGroup(kind, option, range) {
   const referenceShifts = items
     .map((item) => structureReferenceShiftForOperation(kind, option, item.range, item.sheetIndex))
     .filter(Boolean);
+  if (referenceShifts.some(splitsTable)) return true;
   const affectedSheetIndexes = referenceShifts.length
     ? state.model.sheets.map((_item, index) => index)
     : items.map((item) => item.sheetIndex);

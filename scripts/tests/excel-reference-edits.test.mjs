@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { openEditor, saved, column } from "./helpers/excel-editor.mjs";
+import { openEditor, saved, column, press, roundTrip } from "./helpers/excel-editor.mjs";
 import { session } from "./helpers/excel-session.mjs";
 const fixture = (name) => readFile(new URL("./fixtures/excel-c484907/" + name, import.meta.url));
 const matrix = JSON.parse(await fixture("matrix.json"));
@@ -26,42 +26,6 @@ for (const [name, { change, manifest }] of Object.entries(matrix)) {
         }
       });
     }
-  });
-}
-const snapshot = (e) =>
-  e.p.evaluate(() =>
-    Object.fromEntries(
-      [..."ABCDEFG"].flatMap((c) =>
-        Array.from({ length: 13 }, (_, i) => {
-          const a = c + (i + 1);
-          return [
-            a,
-            document.querySelector('.sheet-cell[data-address="' + a + '"] .cell-content')?.textContent ?? "",
-          ];
-        }),
-      ),
-    ),
-  );
-async function press(e, key) {
-  await e.p.keyboard.press(key);
-  await e.tick();
-}
-async function roundTrip(e, action, expected, formulas = {}, verify = () => {}) {
-  const initial = await snapshot(e);
-  await action();
-  await e.tick();
-  await e.display(expected);
-  const changed = await snapshot(e);
-  await press(e, "Control+z");
-  assert.deepEqual(await snapshot(e), initial, "undo");
-  await press(e, "Control+y");
-  assert.deepEqual(await snapshot(e), changed, "redo");
-  await e.cycle(expected, async (cells, data) => {
-    for (const [a, f] of Object.entries(formulas)) {
-      if (f !== null) assert.equal(cells[a]?.f, f, a + " reference");
-      saved(cells, a, expected[a], f !== null);
-    }
-    await verify(cells, data);
   });
 }
 const bindings = {

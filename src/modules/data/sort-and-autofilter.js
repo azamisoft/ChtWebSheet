@@ -8,6 +8,7 @@ import {
   sheetUsedRangeCacheBySheet,
   state,
 } from "../../app-core.js";
+import { planFormula, planSortedValue } from "../workbook/edit-intent.js";
 import {
   formatQueryTimestamp,
   openExistingConnectionsDialog,
@@ -53,6 +54,7 @@ import {
 } from "../drawing/charts-and-insertion.js";
 import {
   mergesIntersectingRange,
+  shiftFormulaReferences,
   rangeContains,
 } from "../editing/autofill.js";
 import {
@@ -1728,6 +1730,16 @@ function sortRangeRows(range, keyCol, direction = "asc", hasHeader = false) {
 
 
 
+// Build the intent from the immutable source record and its displacement.
+// The writer resolves the offset independently from the cell coordinates.
+function writeSortedCell(sheet, row, col, cell, dy, dx) {
+  if (cell?.formula) planFormula(cell, dy || dx ? shiftFormulaReferences(cell.formula, dy, dx) : cell.formula);
+  else planSortedValue(cell);
+  writeClonedCellContent(sheet, row, col, cell, {
+    referenceOffset: cell && { rowOffset: row - cell.row, colOffset: col - cell.col },
+  });
+}
+
 function sortRangeRowsByKeys(range, sortKeys, hasHeader = false, options = {}) {
   if (options.orientation === "columns") {
     return sortRangeColumnsByKeys(range, sortKeys, hasHeader, options);
@@ -1781,7 +1793,7 @@ function sortRangeRowsByKeys(range, sortKeys, hasHeader = false, options = {}) {
     const targetRow = firstRow + offset;
     sheet.rows[targetRow - 1] = cloneRowModelForMove(sheet, null, source.rowModel);
     source.cells.forEach((cell, colOffset) => {
-      writeClonedCellContent(sheet, targetRow, range.left + colOffset, cell);
+      writeSortedCell(sheet, targetRow, range.left + colOffset, cell, targetRow - source.row, 0);
     });
   });
   if (options.recordSortState !== false) {
@@ -1845,7 +1857,7 @@ function sortRangeColumnsByKeys(range, sortKeys, hasHeader = false, options = {}
     const targetCol = firstCol + offset;
     sheet.columns[targetCol - 1] = cloneColumnModelForMove(sheet, null, source.columnModel);
     source.cells.forEach((cell, rowOffset) => {
-      writeClonedCellContent(sheet, range.top + rowOffset, targetCol, cell);
+      writeSortedCell(sheet, range.top + rowOffset, targetCol, cell, 0, targetCol - source.col);
     });
   });
   if (options.recordSortState !== false) {
@@ -2856,19 +2868,29 @@ function reapplyAutoFilterForSheetGroup(options = {}) {
 
 
 
+// During import filters may only update visibility. Keep this guard at the
+// command boundary as well, including for tables with their own sort keys.
+const restoringFilters = new WeakSet();
+
 function reapplyImportedAutoFiltersOnLoad() {
   if (!state.model?.sheets?.length || !state.hf) return;
   let reapplied = false;
   state.model.sheets.forEach((sheet, sheetIndex) => {
     const hasCriteria = Boolean(sheet?.autoFilter?.range && Object.keys(sheet.autoFilter.criteria || {}).length);
-    const hasSortState = Boolean(sheet?.sortState?.range && sheet.sortState?.keys?.length);
+    // sortState remembers the last command. Subsequent edits may deliberately
+    // leave the records out of order until the user chooses Reapply.
     const unknown = unclassifiedHiddenRows(sheet);
-    if (hasCriteria || hasSortState) {
-      reapplyAutoFilter({ sheet, sheetIndex, silent: true, includeSort: hasSortState });
-      reapplied = true;
+    restoringFilters.add(sheet);
+    try {
+      if (hasCriteria) {
+        reapplyAutoFilter({ sheet, sheetIndex, silent: true });
+        reapplied = true;
+      }
+      if (reapplyTableAutoFiltersOnLoad(sheet)) reapplied = true;
+      finishFilterImport(unknown);
+    } finally {
+      restoringFilters.delete(sheet);
     }
-    if (reapplyTableAutoFiltersOnLoad(sheet)) reapplied = true;
-    finishFilterImport(unknown);
   });
   if (reapplied) state.hf = buildFormulaEngine(state.model);
 }
@@ -2917,9 +2939,7 @@ function visibleTableSortStates(sheet, options = {}) {
 
 
 function reapplyTableAutoFiltersOnLoad(sheet) {
-  const didFilter = reapplyVisibleTableAutoFilters(sheet, { criteriaOnly: true });
-  const didSort = reapplyVisibleTableSorts(sheet, { skipSheetSortRange: true });
-  return didFilter || didSort;
+  return reapplyVisibleTableAutoFilters(sheet, { criteriaOnly: true });
 }
 
 
@@ -2999,6 +3019,7 @@ function applyAutoFilterStateToRows(sheet, filter, options = {}) {
 
 
 function applyStoredSortState(sheet, sortState) {
+  if (restoringFilters.has(sheet)) return false;
   const range = sortState?.range;
   const keys = Array.isArray(sortState?.keys) ? sortState.keys : [];
   if (!sheet || !range || !keys.length) return false;

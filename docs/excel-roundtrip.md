@@ -1,6 +1,6 @@
 # Excel round-trip checks
 
-Run `npm ci` on a fresh checkout and install Chromium with `npx playwright install chromium`. Then run the following command from the repository root.
+Run `npm ci` on a fresh checkout and install Chromium with `npx playwright install chromium`. Install LibreOffice Calc for the independent recalculation cases. Put `soffice` on PATH or set `SOFFICE` to the executable path. On macOS the test also checks `/Applications/LibreOffice.app/Contents/MacOS/soffice`. Then run the following command from the repository root.
 
 ```sh
 npm run test:excel-roundtrip
@@ -9,6 +9,16 @@ npm run test:excel-roundtrip
 The command builds the app, checks source sizes and runs the browser and module tests in `scripts/tests`. It requires no private workbooks, API keys, Agent server, or installed copy of Microsoft Excel. The Playwright cases interact with a local preview. Downloads are checked as OOXML packages after saving and again after reopening. The test for image cropping also checks the actual bytes reached through the rewritten media relationship.
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
+
+## Sort, table identity and independent recalculation
+
+Run `node --test scripts/tests/excel-sort-and-recalculation.test.mjs` against a current build. All cases use synthetic workbooks in `scripts/tests/fixtures/excel-3c4ac2e`. The existing cross-sheet move, copy, intervening edit and percentage cases in `excel-reference-edits.test.mjs` reuse identical worksheet parts. Its theme and XLSB cases use the same `excel-25adeb0` workbooks as this audit.
+
+- Sort records in both directions and along both axes, including mixed absolute references, a formula key and a native table. Check individual line amounts, approval flags and SUMIF, then change a price after reopening. The sum of the entire column can stay correct when individual orders are wrong.
+- Opening a sorted file restores the saved record order, even if a sort key changed. Explicitly reapply the remembered sort to update the order. The editor suite checks this for a standalone range, a worksheet filter, table sort keys, colors and custom lists.
+- Reject shifts that would split the table before any cell or history mutation. Check all four directions, two header edits, a safe full-width shift, entire rows and columns, rename and delete. Check both the sheet cells and the table definition after saving.
+- Compare 42 formula positions in each of four books before and after a precedent edit (336 results). Cover both date systems, actual/actual year fractions, time parsing with valid and invalid dates, SUBTOTAL and AGGREGATE. Compare 22 future functions plus two controls entered by hand and imported with their file prefixes. Keep the expected file spellings independent of the exporter. See [MS-XLSX function names](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/5d1b6d44-6fc1-4ecd-8fef-0b27406cc2bf).
+- The helper `scripts/tests/helpers/excel-recalculate.mjs` removes formula caches from temporary copies of the twelve single-sheet exports. It checks the cache is absent at every target, runs Calc headlessly in a disposable profile, then checks each recalculated cell's formula presence, type and value. A missing engine or result fails the test. Desktop Excel acceptance remains a separate check.
 
 ## Formula edits, table fields and partial cell shifts
 

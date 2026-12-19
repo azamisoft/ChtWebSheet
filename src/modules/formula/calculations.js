@@ -3,7 +3,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
-import { calendarLiteral, parseClock, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
+import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -46,7 +46,6 @@ import {
 import {
   compareDateParts,
   datePartsForDatedif,
-  datePartsToUtcDay,
 } from "../workbook/saving-and-export.js";
 
 
@@ -524,9 +523,8 @@ function webSheetFormulaParseTimeText(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
   const text = String(raw ?? "").trim();
-  const time = parseClock(text) ?? parseClock(text.replace(/^.+[T ](?=\d{1,2}:)/u, ""));
-  return time ?? webSheetFormulaError(ErrorType.VALUE);
-
+  const parsed = dateAndTime(text, globalThis.navigator?.language);
+  return parsed?.clock ? parsed.fraction : webSheetFormulaError(ErrorType.VALUE);
 }
 
 
@@ -608,17 +606,24 @@ function webSheetFormulaYearFrac(startDate, endDate, basis = 0) {
   if (end instanceof CellError) return end;
   if (compareDateParts(start, end) > 0) return webSheetFormulaYearFrac(endDate, startDate, basis);
   const mode = Math.trunc(Number(basis) || 0);
-  const days = datePartsToUtcDay(end) - datePartsToUtcDay(start);
+  if (mode < 0 || mode > 4) return webSheetFormulaError(ErrorType.NUM);
+  const mac = state.model?.workbookProperties?.date1904;
+  const days = serialForCalendar(end, mac) - serialForCalendar(start, mac);
   if (mode === 0) return webSheetFormulaDays360(startDate, endDate, false) / 360;
   if (mode === 2) return days / 360;
   if (mode === 3) return days / 365;
   if (mode === 4) return webSheetFormulaDays360(startDate, endDate, true) / 360;
+  // Actual/actual uses one denominator for the whole interval. For
+  // longer intervals it is the mean length of all calendar years touched.
   if (start.year === end.year) return days / daysInYearUtc(start.year);
-  let total = 0;
-  total += (datePartsToUtcDay(datePartsForDatedif(start.year + 1, 1, 1)) - datePartsToUtcDay(start)) / daysInYearUtc(start.year);
-  for (let year = start.year + 1; year < end.year; year += 1) total += 1;
-  total += (datePartsToUtcDay(end) - datePartsToUtcDay(datePartsForDatedif(end.year, 1, 1))) / daysInYearUtc(end.year);
-  return total;
+  if (end.year === start.year + 1 &&
+      (end.month < start.month || (end.month === start.month && end.day <= start.day))) {
+    const leapDay = (daysInYearUtc(start.year) === 366 && start.month <= 2) ||
+      (daysInYearUtc(end.year) === 366 && (end.month > 2 || (end.month === 2 && end.day === 29)));
+    return days / (leapDay ? 366 : 365);
+  }
+  const span = (Date.UTC(end.year + 1, 0, 1) - Date.UTC(start.year, 0, 1)) / 86400000;
+  return days * (end.year - start.year + 1) / span;
 }
 
 

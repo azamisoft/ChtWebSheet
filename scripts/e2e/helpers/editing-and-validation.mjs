@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { clickSheetCell } from "./grid-cell.mjs";
 // Sequential E2E feature module.
 import {
@@ -2101,16 +2102,16 @@ async function exerciseImportedAutoFilterCriteria(context) {
     const averageFilter = await importedAutoFilterSheetState(page, "平均", [2, 3, 4, 5], 2);
     const dateGroupFilter = await importedAutoFilterSheetState(page, "日付グループ", [2, 3, 4, 5], 1);
     const blankFilter = await importedAutoFilterSheetState(page, "空白インポート", [2, 3, 4, 5], 1);
-    const savedSort = await importedAutoFilterSheetState(page, "保存済み並べ替え", [2, 3, 4, 5], 2);
-    const standaloneSort = await importedAutoFilterSheetState(page, "単独並べ替え", [2, 3, 4, 5], 1, { expectFilterButton: false });
+    const savedSort = await reappliedSortSheetState(page, "保存済み並べ替え", [2, 3, 4, 5], 2);
+    const standaloneSort = await reappliedSortSheetState(page, "単独並べ替え", [2, 3, 4, 5], 1, { expectFilterButton: false });
     const tableFilter = await importedAutoFilterSheetState(page, "テーブルフィルター", [2, 3, 4, 5], 1);
     const tableSortOnly = await importedTableSortOnlyState(page, "テーブル並べ替え");
     const importedCellColorFilter = await importedAutoFilterSheetState(page, "セル色フィルター", [2, 3, 4, 5], 2);
     const importedFontColorFilter = await importedAutoFilterSheetState(page, "フォント色フィルター", [2, 3, 4, 5], 2);
     const importedTableColorFilter = await importedAutoFilterSheetState(page, "テーブル色フィルター", [2, 3, 4, 5], 2);
-    const importedCellColorSort = await importedAutoFilterSheetState(page, "セル色並べ替え", [2, 3, 4, 5], 2);
-    const importedFontColorSort = await importedAutoFilterSheetState(page, "フォント色並べ替え", [2, 3, 4, 5], 2);
-    const importedCustomListSort = await importedAutoFilterSheetState(page, "リスト並べ替え", [2, 3, 4, 5], 1);
+    const importedCellColorSort = await reappliedSortSheetState(page, "セル色並べ替え", [2, 3, 4, 5], 2);
+    const importedFontColorSort = await reappliedSortSheetState(page, "フォント色並べ替え", [2, 3, 4, 5], 2);
+    const importedCustomListSort = await reappliedSortSheetState(page, "リスト並べ替え", [2, 3, 4, 5], 1);
     const importedTextContainsFilter = await importedAutoFilterSheetState(page, "文字含むフィルター", [2, 3, 4, 5], 1);
     const importedTextBeginsFilter = await importedAutoFilterSheetState(page, "文字始まりフィルター", [2, 3, 4, 5], 1);
     const importedTextNotEndsFilter = await importedAutoFilterSheetState(page, "文字終わり除外", [2, 3, 4, 5], 1);
@@ -2143,6 +2144,20 @@ async function exerciseImportedAutoFilterCriteria(context) {
 }
 
 
+
+async function reappliedSortSheetState(page, sheetName, ...args) {
+  const initial = await importedAutoFilterSheetState(page, sheetName, ...args);
+  const original = {
+    "単独並べ替え": ["Delta", "Alpha", "Charlie", "Bravo"],
+    "リスト並べ替え": ["3月", "12月", "1月", "2月"],
+    "セル色並べ替え": ["A", "B", "C", "D"],
+    "フォント色並べ替え": ["A", "B", "C", "D"],
+  };
+  assert.deepEqual(initial.rows.map(row => row.name), original[sheetName] ?? ["A", "C", "B", "D"], sheetName);
+  await page.locator('[data-ribbon-tab="data"]').click();
+  await page.locator('[data-ribbon-command="data-reapply-filter"]').click();
+  return importedAutoFilterSheetState(page, sheetName, ...args);
+}
 
 async function importedAutoFilterSheetState(page, sheetName, rows, filteredCol, options = {}) {
   await page.evaluate((name) => window.__webSheetDevSetActiveSheet?.(name), sheetName);
@@ -2210,7 +2225,7 @@ async function importedTableSortOnlyState(page, sheetName) {
     { timeout: 5000 },
   );
   await page.waitForSelector('.cell-filter-button[data-filter-col="2"].is-sorted[data-sort-direction="desc"]', { timeout: 5000 });
-  const before = await importedAutoFilterSheetState(page, sheetName, [2, 3, 4, 5], 2);
+  const before = await reappliedSortSheetState(page, sheetName, [2, 3, 4, 5], 2);
   await page.locator('[data-ribbon-tab="data"]').click();
   const ribbonBeforeClear = await page.evaluate((name) => {
     const stateFor = (command) => {

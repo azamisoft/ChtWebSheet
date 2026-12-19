@@ -371,6 +371,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
         },
         precision: (cell, value) => typeof value === "number" ? precisionInput(model, cell, value) : value,
       }),
+      serializeFormula: text => excelFunctionNames(text, true),
       expectedFormula(cell) {
         if (!cell.dataTableFormula) return excelFunctionNames(cell.formula.replace(/^=/, ""), true);
       },

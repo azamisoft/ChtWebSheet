@@ -394,7 +394,7 @@ test("Save audit rejects equal-valued formula substitution, stale metadata reads
         mac: false,
         spillFor: () => null,
         expectedSerial: () => undefined,
-        expectedFormula: (c) => c.formula.slice(1),
+        expectedFormula: (c) => "_xlfn." + c.formula.slice(1),
         expectedCache: () => false,
         currentReads: () => formulaReadsCurrent(hf, at),
       },
@@ -402,7 +402,7 @@ test("Save audit rejects equal-valued formula substitution, stale metadata reads
     );
     return problems.sort();
   };
-  const good = '<c r="B1" t="b"><f>ISFORMULA(A1)</f><v>0</v></c><c r="C1" t="inlineStr"><is><t/></is></c>';
+  const good = '<c r="B1" t="b"><f>_xlfn.ISFORMULA(A1)</f><v>0</v></c><c r="C1" t="inlineStr"><is><t/></is></c>';
   assert.deepEqual(await audit(good), ["Sales!B1 / stale formula dependency"]);
   read(sheet.cells["1:1"]);
   assert.deepEqual(await audit(good), []);

@@ -9,6 +9,13 @@ export function planFormula(cell, formula) {
   cell[editIntent] = { formula };
 }
 
+export function planSortedValue(cell) {
+  if (!cell || cell.formula || cell.raw == null || cell[editIntent]) return;
+  const value = storedScalar(cell);
+  if (typeof value !== "object") cell[editIntent] = { sorted: value };
+  else if (value?.error) cell[editIntent] = { error: value.error };
+}
+
 export function planOperation(cell, result) {
   cell[editIntent] = result?.error ? { error: result.error } : { number: result };
 }
@@ -18,6 +25,10 @@ export function editDifference(cell, workbookValue) {
   if (!plan) return;
   if (plan.formula !== undefined) {
     if (cell.formula !== plan.formula) return "formula reference edit";
+    return;
+  }
+  if ("sorted" in plan) {
+    if (cell.formula || storedScalar(cell) !== plan.sorted) return "sort record";
     return;
   }
   if (cell.formula) return "paste operation type";
