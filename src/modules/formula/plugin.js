@@ -1,3 +1,4 @@
+import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
 import { observeFormulaIdentity } from "./calculation-state.js";
 import { FunctionArgumentType } from "hyperformula";
@@ -101,7 +102,6 @@ import {
   webSheetFormulaCoupNum,
   webSheetFormulaCoupPcd,
   webSheetFormulaCovariance,
-  webSheetFormulaDatabaseAggregate,
   webSheetFormulaDateParts,
   webSheetFormulaDateSerial,
   webSheetFormulaDateValue,
@@ -3322,70 +3322,8 @@ function createWebSheetFormulaPluginClass() {
     return this.runFunction(ast.args, state, this.metadata("BESSELY"), (x, n) => webSheetFormulaBesselY(x, n));
   }
 
-  dsum(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSUM"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "sum"),
-    );
-  }
-
-  dcount(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DCOUNT"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "count"),
-    );
-  }
-
-  dcounta(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DCOUNTA"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "counta"),
-    );
-  }
-
-  daverage(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DAVERAGE"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "average"),
-    );
-  }
-
-  dmax(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DMAX"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "max"),
-    );
-  }
-
-  dmin(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DMIN"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "min"),
-    );
-  }
-
-  dproduct(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DPRODUCT"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "product"),
-    );
-  }
-
-  dstdev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSTDEV"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "stdev"),
-    );
-  }
-
-  dstdevp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSTDEVP"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "stdevp"),
-    );
-  }
-
-  dvar(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DVAR"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "var"),
-    );
-  }
-
-  dvarp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DVARP"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "varp"),
-    );
+  database(ast, context) {
+    return databaseFunction(this, ast, context);
   }
 };
 }

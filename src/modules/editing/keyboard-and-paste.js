@@ -160,6 +160,7 @@ import {
   captureSheetForHistory,
   captureSheetsForHistory,
   captureTableEditHistory,
+  tableHeaderWritePlan,
   clearSelectionContents,
   cloneCellModel,
   cloneImages,
@@ -2138,14 +2139,17 @@ function fillSelectionByKeyboard(direction) {
 
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = rawActiveSelectionRanges().map((item) => ({ ...item }));
-  const before = captureCellsForHistory(sheet, fillRange);
+  const headers = tableHeaderWritePlan([{ sheet, ranges: [fillRange] }]);
+  const sheetsBefore = headers && captureSheetsForHistory(headers.indexes);
+  const before = !headers && captureCellsForHistory(sheet, fillRange);
   const mergesBefore = cloneMerges(sheet.merges);
   ensureSheetSize(sheet, fillRange.bottom, fillRange.right);
   removeIntersectingMerges(sheet, fillRange);
   writeHomeFillCells(sheet, sourceRange, fillRange, fillDirection);
   applyAutoFillMerges(sheet, sourceRange, fillRange, fillDirection);
+  const names = headers?.apply();
   state.hf = buildFormulaEngine(state.model);
-  const after = captureCellsForHistory(sheet, fillRange);
+  const after = !headers && captureCellsForHistory(sheet, fillRange);
   const mergesAfter = cloneMerges(sheet.merges);
 
   state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -2158,10 +2162,9 @@ function fillSelectionByKeyboard(direction) {
   state.selectedImages = [];
   pushHistory({
     sheetIndex: state.activeSheetIndex,
-    before,
-    after,
-    mergesBefore,
-    mergesAfter,
+    ...(headers
+      ? { ...names, sheetsBefore, sheetsAfter: captureSheetsForHistory(headers.indexes) }
+      : { before, after, mergesBefore, mergesAfter }),
     selectionBefore,
     selectionAfter: range,
     selectionBeforeRanges,

@@ -61,8 +61,46 @@ export function observeFormulaIdentity(graph, at, ast, ref, text) {
   });
 }
 
+// A criterion expression is run for each record. Two different expressions
+// can return the same first-row Boolean and therefore cause no normal
+// dependency notification. Invalidate just the formulas using that predicate.
+export function observePredicate(graph, reader, source) {
+  const tracker = run(graph);
+  tracker.predicates ??= new Map();
+  let readers = tracker.predicates.get(id(source));
+  if (!readers) tracker.predicates.set(id(source), readers = new Map());
+  readers.set(id(reader), reader);
+  tracker.sourcesByReader ??= new Map();
+  let sources = tracker.sourcesByReader.get(id(reader));
+  if (!sources) tracker.sourcesByReader.set(id(reader), sources = new Set());
+  sources.add(id(source));
+}
+
+function forgetPredicates(tracker, key) {
+  if (!tracker?.predicates) return;
+  for (const source of tracker.sourcesByReader.get(key) || []) {
+    const readers = tracker.predicates.get(source);
+    readers.delete(key);
+    if (!readers.size) tracker.predicates.delete(source);
+  }
+  tracker.sourcesByReader.delete(key);
+  tracker.refresh?.delete(key);
+}
+
+// Runtime uncertainty is tied to one evaluation. Keep it separate from
+// permanently unknown calls and non-converging dynamic dependencies.
+export function unverifiedCalculation(graph, at) {
+  const tracker = run(graph);
+  tracker.unverified ??= new Map();
+  tracker.unverified.set(id(at), at);
+  tracker.affected = null;
+}
+
 export function resetFormulaReads(graph, at) {
-  runs.get(graph)?.identities?.delete(id(at));
+  const tracker = runs.get(graph);
+  tracker?.identities?.delete(id(at));
+  forgetPredicates(tracker, id(at));
+  if (tracker?.unverified?.delete(id(at))) tracker.affected = null;
 }
 
 export function formulaReadsCurrent(hf, at) {
@@ -80,10 +118,17 @@ export function forgetCalculation(hf, at) {
   if (!state) return;
   if (state.validated) state.edits.set(id(at), at);
   const key = id(at);
+  const readers = state.predicates?.get(key);
+  if (readers) {
+    state.refresh ??= new Map();
+    for (const [k, reader] of readers) state.refresh.set(k, reader);
+  }
+  forgetPredicates(state, key);
   state.identities?.delete(key);
   state.pending.delete(key);
   state.bound.delete(key);
   state.invalid.delete(key);
+  state.unverified?.delete(key);
   state.affected = null;
 }
 
@@ -92,6 +137,19 @@ export function settleReferences(hf) {
     tracker = runs.get(graph);
   if (!tracker) return;
   tracker.affected = null;
+  if (tracker.refresh?.size) {
+    const readers = [...tracker.refresh.values()];
+    tracker.refresh.clear();
+    hf.batch(() => {
+      for (const at of readers) {
+        const formula = hf.getCellFormula(at);
+        if (!formula) continue;
+        // A scalar database call can be the root without a CWSCELL wrapper.
+        resetFormulaReads(graph, at);
+        hf.setCellContents(at, [[formula]]);
+      }
+    });
+  }
   // A cyclic vertex is not evaluated, so a selector edit cannot clear its
   // former edge by itself. Detach only the cyclic runtime edges and let
   // the original formulas discover their current targets again.
@@ -196,9 +254,9 @@ export function setSpillDependencies(hf, rectangles) {
 export function trustedCalculation(hf, at, model) {
   const tracker = run(hf.dependencyGraph);
   if (!tracker.validated || tracker.edits.size) auditCalls(hf, model, tracker);
-  if (!tracker.invalid.size) return true;
+  if (!tracker.invalid.size && !tracker.unverified?.size) return true;
   if (!tracker.affected) {
-    const pending = [...tracker.invalid.values()],
+    const pending = [...tracker.invalid.values(), ...(tracker.unverified?.values() ?? [])],
       visited = new Set();
     for (const address of pending) {
       const key = address.start ? id(address.start) + "-" + id(address.end) : id(address);

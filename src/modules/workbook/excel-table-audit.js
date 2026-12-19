@@ -104,7 +104,7 @@ export async function verifySheetTables(
       if (!actualName || seen.has(tableKey(actualName))) loss(key, "table field identity");
       seen.add(tableKey(actualName));
       if (expected && actualName !== expected) loss(key, "table field");
-      if (header && expected && String(value ?? "") !== expected) loss(key, "table header");
+      if (header && expected && value !== expected) loss(key, "table header");
       if (
         table.showTotalsRow &&
         ((field.getAttribute("totalsRowFunction") || "none") !== (metadata.totalsRowFunction || "none") ||

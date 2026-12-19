@@ -141,7 +141,7 @@ import {
   captureCellsForHistoryRanges,
   captureSheetForHistory,
   captureSheetsForHistory,
-  tableHeaderClearPlan,
+  tableHeaderWritePlan,
   cloneCellModel,
   cloneCellScalarValue,
   cloneJsonLikeValue,
@@ -2555,7 +2555,11 @@ function homeFillPlanForRange(sheet, range, fillDirection, sheetIndex = state.ac
 
 function fillSelectionFromHomeSheetGroup(fill) {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1 || !fill?.range) return false;
+  if (!fill?.range) return false;
+  if (!sheetIndexes.length) {
+    if (!tableHeaderIntersectsRange(activeSheet(), fill.fillRange)) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const items = [];
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
@@ -2575,7 +2579,8 @@ function fillSelectionFromHomeSheetGroup(fill) {
     items.push({ sheetIndex, sheet, ...plan, ranges: [plan.range] });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items.map(item => ({ sheet: item.sheet, ranges: [item.fillRange] })));
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
@@ -2585,6 +2590,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
       applyAutoFillMerges(item.sheet, item.sourceRange, item.fillRange, item.fillDirection);
       internCellsInRange(item.sheet, item.range);
     });
+    const names = headers?.apply();
     refreshChartsForGroupedRanges(items);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: fill.range.top, col: fill.range.left };
@@ -2597,6 +2603,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
     state.selectedImages = [];
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore: fill.selectionBefore,
@@ -2611,6 +2618,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
     setStatus(`${sheetIndexes.length} 個のシートの${rangeToLabel(fill.range)} にフィルを適用しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`フィルを適用できませんでした：${error.message || error}`);
   }
@@ -2731,7 +2739,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     items.push({ sheetIndex, sheet, ranges: targetRanges });
   }
   if (!items.length) return true;
-  const headers = tableHeaderClearPlan(items, normalizedMode);
+  const headers = tableHeaderWritePlan(items, normalizedMode);
   const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {

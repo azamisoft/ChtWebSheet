@@ -121,6 +121,7 @@ import {
   captureSheetForHistory,
   captureSheetsForHistory,
   captureTableEditHistory,
+  tableHeaderWritePlan,
   cellEffectiveCss,
   pushHistory,
   restoreSheetFromHistory,
@@ -272,6 +273,7 @@ import {
 } from "../workbook/saving-and-export.js";
 import {
   applyTableEditBehaviors,
+  tableHeaderForCell,
   parseFormulaFunctionCall,
   splitFormulaArguments,
   splitFormulaTopLevel,
@@ -2325,12 +2327,16 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol },
   );
   if (!ensureEditableRangeForProtection(sheet, protectedRange, "変更")) return;
-  const sheetBefore = captureSheetForHistory(sheet);
+  const headers = tableHeaderWritePlan([{ sheet, ranges }]);
+  const sheetsBefore = headers && captureSheetsForHistory(headers.indexes);
+  const sheetBefore = headers ? null : captureSheetForHistory(sheet);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   const sheetId = getSheetId(sheet.name);
   try {
     targets.forEach((target) => writeCellContent(sheet, sheetId, target.row, target.col, target.input.content, target.input.options));
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshWorkbookChartsAfterSourceEdit(state.activeSheetIndex, protectedRange);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
     state.selectionRange = selectionBefore;
@@ -2340,8 +2346,9 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     state.selectionDrag = null;
     pushHistory({
       sheetIndex: state.activeSheetIndex,
-      sheetBefore,
-      sheetAfter: captureSheetForHistory(sheet),
+      ...(headers
+        ? { ...names, sheetsBefore, sheetsAfter: captureSheetsForHistory(headers.indexes) }
+        : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
       selectionBefore,
       selectionAfter: activeSelectionRange(),
       selectionBeforeRanges,
@@ -2355,7 +2362,10 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     setStatus(`${targets.length} 個のセルに入力しました。`);
   } catch (error) {
     console.error(error);
-    restoreSheetFromHistory(sheet, sheetBefore);
+    if (headers) {
+      headers.restore();
+      restoreGroupedSheetsAfterFailure(sheetsBefore);
+    } else restoreSheetFromHistory(sheet, sheetBefore);
     state.hf = buildFormulaEngine(state.model);
     renderSheet();
     showMessageBox("選択範囲に入力できませんでした。", { title: "Cht WebSheet" });
@@ -2494,12 +2504,15 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
   }
 
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
       item.targets.forEach((target) => writeCellContent(item.sheet, item.sheetId, target.row, target.col, target.input.content, target.input.options));
     });
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshChartsForGroupedRanges(items);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
     state.selectionRange = selectionBefore;
@@ -2509,6 +2522,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     state.selectionDrag = null;
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore,
@@ -2524,6 +2538,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     setStatus(`${sheetIndexes.length} 個のシートの${rangesToLabel(selectionBeforeRanges)}に入力しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     showMessageBox("選択したシート グループに入力できませんでした。", { title: "Cht WebSheet" });
   }
@@ -2886,6 +2901,14 @@ function inferredCalendarFormat(text, parsed) {
 // All text entry points resolve the destination format before parsing.
 // An explicitly typed operation (including Agent writes) already has a type.
 function prepareCellInput(sheet, row, col, input, options = {}) {
+  // A field label is text even when it looks like a date, number or formula.
+  // Preserve the user's spelling before scalar conversion or format inference.
+  if (tableHeaderForCell(sheet, row, col)) {
+    const value = options.agentInput?.content ?? input;
+    const text = String(value?.error ?? value ?? "");
+    const label = options.agentInput ? text : text.replace(/^'/, "");
+    return { content: label || null, options: { ...options, literal: true } };
+  }
   if (options.agentInput) return { content: options.agentInput.content, options };
   const cell = sheet?.cells?.[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
   const text = String(input ?? "");

@@ -9,8 +9,8 @@ import {
 
 // Only calendar literals use the editor's 1900 timeline. Clipboard numbers,
 // calculation results and file values are in workbook units, including times.
-export function modelLiteral(value, format) {
-  return typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(format)
+export function modelLiteral(value, format, mac = workbookUses1904DateSystem()) {
+  return typeof value === "number" && mac && isCalendarFormat(format)
     ? excelSerial1904To1900(value)
     : value;
 }

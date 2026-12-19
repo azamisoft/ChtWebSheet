@@ -314,7 +314,7 @@ function criterionNumber(text) {
   return parseAmount(text)?.number ?? null;
 }
 
-function webSheetFormulaCriteriaMatcher(criteria) {
+function webSheetFormulaCriteriaMatcher(criteria, { database = false } = {}) {
   // Empty references are zero criteria. Explicit empty text still matches blanks.
   const rawCriteria = webSheetFormulaIsBlankCell(criteria) ? 0 : webSheetFormulaRawValue(criteria);
   if (typeof rawCriteria === "boolean") return (value) => webSheetFormulaRawValue(value) === rawCriteria;
@@ -333,6 +333,10 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const dateOperand = numberOperand === null && !hasWildcard && operand === operand.trim()
     ? calendarOperand(operand) : null;
   const numericTarget = numberOperand ?? dateOperand;
+  if (database && typeof rawCriteria === "string" && !match && !hasWildcard && numericTarget === null && text) {
+    const prefix = text.toUpperCase();
+    return value => typeof value === "string" && value.toUpperCase().startsWith(prefix);
+  }
   return (value) => {
     if (value instanceof CellError) {
       const equal = errorCode(value) === targetText.toUpperCase();
@@ -4604,82 +4608,6 @@ function webSheetFormulaConvertTemperature(number, fromUnit, toUnit) {
 
 
 
-function webSheetFormulaDatabaseFieldIndex(database, field) {
-  const headers = database[0] || [];
-  const numericField = webSheetFormulaNumber(field);
-  if (Number.isFinite(numericField)) {
-    const index = Math.trunc(numericField) - 1;
-    return index >= 0 && index < headers.length ? index : -1;
-  }
-  const fieldText = webSheetFormulaText(field);
-  if (fieldText instanceof CellError) return -1;
-  const normalized = String(fieldText).trim().toLocaleLowerCase();
-  return headers.findIndex((header) => String(webSheetFormulaRawValue(header) ?? "").trim().toLocaleLowerCase() === normalized);
-}
-
-
-
-function webSheetFormulaDatabaseRowMatches(row, headers, criteria) {
-  if (!criteria.length || criteria.length < 2) return true;
-  const criteriaHeaders = criteria[0] || [];
-  const criteriaRows = criteria.slice(1).filter((criteriaRow) => criteriaRow.some((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))));
-  if (!criteriaRows.length) return true;
-  return criteriaRows.some((criteriaRow) =>
-    criteriaRow.every((criterion, colIndex) => {
-      if (webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(criterion))) return true;
-      const headerText = String(webSheetFormulaRawValue(criteriaHeaders[colIndex]) ?? "").trim().toLocaleLowerCase();
-      const fieldIndex = headers.findIndex((header) => String(webSheetFormulaRawValue(header) ?? "").trim().toLocaleLowerCase() === headerText);
-      if (fieldIndex < 0) return false;
-      return webSheetFormulaCriteriaMatcher(criterion)(row[fieldIndex]);
-    }),
-  );
-}
-
-
-
-function webSheetFormulaDatabaseValues(databaseRange, field, criteriaRange) {
-  const database = webSheetFormulaMatrix(databaseRange);
-  const criteria = webSheetFormulaMatrix(criteriaRange);
-  if (database.length < 2) return webSheetFormulaError(ErrorType.VALUE);
-  const headers = database[0] || [];
-  const fieldIndex = webSheetFormulaDatabaseFieldIndex(database, field);
-  if (fieldIndex < 0) return webSheetFormulaError(ErrorType.VALUE);
-  const values = [];
-  for (const row of database.slice(1)) {
-    if (webSheetFormulaDatabaseRowMatches(row, headers, criteria)) values.push(row[fieldIndex]);
-  }
-  return values;
-}
-
-
-
-function webSheetFormulaDatabaseAggregate(databaseRange, field, criteriaRange, mode) {
-  const values = webSheetFormulaDatabaseValues(databaseRange, field, criteriaRange);
-  if (values instanceof CellError) return values;
-  if (mode === "counta") return values.filter((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))).length;
-  const numbers = [];
-  for (const value of values) {
-    const number = webSheetFormulaNumber(value);
-    if (number instanceof CellError) return number;
-    if (Number.isFinite(number)) numbers.push(number);
-  }
-  if (mode === "count") return numbers.length;
-  if (mode === "sum") return numbers.reduce((sum, value) => sum + value, 0);
-  if (mode === "average") return numbers.length ? numbers.reduce((sum, value) => sum + value, 0) / numbers.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  if (mode === "max") return numbers.length ? Math.max(...numbers) : 0;
-  if (mode === "min") return numbers.length ? Math.min(...numbers) : 0;
-  if (mode === "product") return numbers.length ? numbers.reduce((product, value) => product * value, 1) : 0;
-  if (mode === "var" || mode === "stdev" || mode === "varp" || mode === "stdevp") {
-    const sample = mode === "var" || mode === "stdev";
-    const variance = webSheetFormulaVariance(numbers, sample);
-    if (variance instanceof CellError) return variance;
-    return mode === "stdev" || mode === "stdevp" ? Math.sqrt(variance) : variance;
-  }
-  return webSheetFormulaError(ErrorType.VALUE);
-}
-
-
-
 function webSheetFormulaUnwrapAstParenthesis(arg) {
   let current = arg;
   while (current?.type === "PARENTHESES" || current?.type === "PARENTHESIS") current = current.expression;
@@ -4894,10 +4822,6 @@ export {
   webSheetFormulaCovariance,
   webSheetFormulaCriteriaMatcher,
   webSheetFormulaCriteriaPairs,
-  webSheetFormulaDatabaseAggregate,
-  webSheetFormulaDatabaseFieldIndex,
-  webSheetFormulaDatabaseRowMatches,
-  webSheetFormulaDatabaseValues,
   webSheetFormulaDateParts,
   webSheetFormulaDatePartsToSerial,
   webSheetFormulaDateSerial,

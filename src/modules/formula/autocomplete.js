@@ -97,7 +97,7 @@ function formulaEngineFunctionCategory(name) {
   const text = String(name || "").toUpperCase();
   const inSet = (items) => items.includes(text);
   if (
-    inSet(["DSUM", "DCOUNT", "DCOUNTA", "DAVERAGE", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP"])
+    inSet(["DSUM", "DGET", "DCOUNT", "DCOUNTA", "DAVERAGE", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP"])
   ) return "データベース";
   if (
     inSet(["FORMULATEXT", "ISFORMULA", "ISBLANK", "ISERROR", "ISERR", "ISNA", "ISNUMBER", "ISTEXT", "ISNONTEXT", "ISLOGICAL", "ISREF", "ISEVEN", "ISODD", "ERROR.TYPE", "N", "NA", "TYPE", "INFO", "CELL"])

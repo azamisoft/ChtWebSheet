@@ -2888,50 +2888,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "bessely",
     parameters: [WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER],
   },
-  DSUM: {
-    method: "dsum",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DCOUNT: {
-    method: "dcount",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DCOUNTA: {
-    method: "dcounta",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DAVERAGE: {
-    method: "daverage",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DMAX: {
-    method: "dmax",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DMIN: {
-    method: "dmin",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DPRODUCT: {
-    method: "dproduct",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DSTDEV: {
-    method: "dstdev",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DSTDEVP: {
-    method: "dstdevp",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DVAR: {
-    method: "dvar",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DVARP: {
-    method: "dvarp",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
+  ...Object.fromEntries(
+    ["DSUM", "DGET", "DCOUNT", "DCOUNTA", "DAVERAGE", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP"].map(name => [
+      name, { method: "database", parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
+        vectorizationForbidden: true },
+    ]),
+  ),
 };
 
 
@@ -5088,6 +5050,7 @@ const FORMULA_ENGINE_DESCRIPTION_OVERRIDES = {
   CELL: "セルの書式、位置、内容に関する情報を返します。",
   INFO: "現在の環境に関する情報を返します。",
   DSUM: "条件に一致するデータベース列の合計を返します。",
+  DGET: "条件に一致する一件の値を返します。",
   DCOUNT: "条件に一致する数値セルの個数を返します。",
   DCOUNTA: "条件に一致する空白でないセルの個数を返します。",
   DAVERAGE: "条件に一致するデータベース列の平均を返します。",
@@ -5481,6 +5444,7 @@ const FORMULA_ENGINE_SYNTAX_OVERRIDES = {
   DEC2HEX: "DEC2HEX(number, [places])",
   HEX2DEC: "HEX2DEC(number)",
   DSUM: "DSUM(database, field, criteria)",
+  DGET: "DGET(database, field, criteria)",
   DCOUNT: "DCOUNT(database, field, criteria)",
   DCOUNTA: "DCOUNTA(database, field, criteria)",
   DAVERAGE: "DAVERAGE(database, field, criteria)",
@@ -5793,6 +5757,7 @@ const FORMULA_ENGINE_ARGUMENT_OVERRIDES = {
   WEIBULLDIST: ["x", "alpha", "beta", "cumulative"],
   ZTEST: ["array", "x", "sigma"],
   DSUM: ["database", "field", "criteria"],
+  DGET: ["database", "field", "criteria"],
   DCOUNT: ["database", "field", "criteria"],
   DCOUNTA: ["database", "field", "criteria"],
   DAVERAGE: ["database", "field", "criteria"],
@@ -6242,6 +6207,7 @@ const FORMULA_ARGUMENT_DEFAULT_OVERRIDES = {
   WEIBULLDIST: ["1", "1", "1", "TRUE"],
   ZTEST: [formulaTemplateReference, () => firstCellReferenceFromRangeLabel(formulaTemplateReference())],
   DSUM: [formulaTemplateReference, "1", formulaTemplateReference],
+  DGET: [formulaTemplateReference, "1", formulaTemplateReference],
   DCOUNT: [formulaTemplateReference, "1", formulaTemplateReference],
   DCOUNTA: [formulaTemplateReference, "1", formulaTemplateReference],
   DAVERAGE: [formulaTemplateReference, "1", formulaTemplateReference],

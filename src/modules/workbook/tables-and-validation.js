@@ -1801,7 +1801,7 @@ function syncTableColumnNamesFromHeaders(sheet, table, ranges) {
     originals.add(key);
     if (!edited) return;
     const header = sheet.cells[cellKey(top, col)];
-    if (String(header?.raw ?? "") !== name || header?.formula) {
+    if (header?.raw !== name || header?.formula || header?.cached?.error) {
       updateCellModel(sheet, top, col, name, { literal: true });
       changed = true;
     }
@@ -1824,7 +1824,9 @@ function tableHeaderForCell(sheet, row, col) {
 function tableHeaderText(sheet, table, offset) {
   if (!table?.range || table.showHeaderRow === false) return "";
   const cell = sheet.cells[cellKey(table.range.top, table.range.left + offset)];
-  return String(cell?.raw ?? cell?.display ?? "").trim();
+  if (!cell) return "";
+  if (typeof cell.raw === "string") return cell.raw;
+  return String(cellDisplayText(cell) || cell.raw || "").trim();
 }
 
 
@@ -2729,8 +2731,7 @@ function normalizeRawValue(value, numFmt = "", workbookProperties = {}) {
   if (value instanceof Date) {
     // ExcelJS constructs Date even for elapsed times, adding the workbook
     // epoch. Undo that shift for non-calendar numeric values.
-    const serial = excelDateObjectToSerial(value);
-    return mac && !isCalendarFormat(numFmt) ? excelSerial1900To1904(serial) : serial;
+    return excelDateObjectToSerial(value, mac && !isCalendarFormat(numFmt));
   }
   if (typeof value === "number" && mac && isCalendarFormat(numFmt)) {
     return excelSerial1904To1900(value);

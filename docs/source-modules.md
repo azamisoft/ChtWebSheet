@@ -36,6 +36,7 @@ This is a source-organization change, not yet a complete elimination of shared a
 
 ## Excel compatibility and tests
 
+- `src/modules/formula/database.js` resolves typed fields, record filters, calculated predicates and aggregates. `formula/calculation-state.js` tracks predicate readers and propagates uncertain results to the save audit. `editing/structure-and-history.js` coordinates table header writes. `workbook/excel-value-audit.js` restores original numeric date and time serials before display. See `scripts/tests/excel-database.test.mjs` and `scripts/tests/excel-header-clock.test.mjs`.
 - `src/modules/workbook/ooxml-drawings.js` reads DrawingML. `excel-drawings.js` retains the anchor, `excel-drawing-assets.js` follows owned parts, `excel-drawing-edits.js` patches changed properties and `excel-drawing-style.js` writes effects and text formatting.
 - `src/modules/drawing/smart-art.js` reads ordered nodes, lays out processes, hierarchies, cycles, radial diagrams, grids and pyramids and maps outline indentation to parents. `src/modules/workbook/excel-smart-art.js` edits native nodes, relationships and presentation caches.
 - `src/modules/drawing/drawing-geometry.js` maps nested coordinate systems. `orthogonal-route.js` finds detours when shapes move. `advanced-charts.js` draws stacked areas and mixed series, handles ChartEx and renders waterfalls, treemaps, sunbursts, funnels and box plots. `src/modules/workbook/excel-charts.js` writes classic charts and updates linked caches.

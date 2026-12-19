@@ -1,3 +1,4 @@
+import { modelLiteral } from "./typed-values.js";
 import { excelWorksheetDataValidationsXml } from "./export-model-and-measurement.js";
 import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
 import { spillFor } from "../formula/excel-arrays.js";
@@ -150,7 +151,7 @@ export async function captureExcelParts(buffer, model, theme) {
       readPermissions(sheet,root);
       sheet.excelMetadata = readSheetMetadata(root, fonts);
       captureProperties(sheet, text);
-      rememberSerials(sheet, text, columnName, isDateFormat, workbookUses1904DateSystem(model));
+      rememberSerials(sheet, text, columnName, isDateFormat, workbookUses1904DateSystem(model), modelLiteral);
       // ExcelJS reads a link's target but discards its tooltip.
       for (const link of children(child(root,"hyperlinks"),"hyperlink")) {
         if (!link.hasAttribute("tooltip")) continue;

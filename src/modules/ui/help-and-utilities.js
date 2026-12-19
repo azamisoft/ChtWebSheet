@@ -1232,9 +1232,12 @@ function dateToExcelSerial(date) {
 
 
 
-function excelDateObjectToSerial(date) {
+function excelDateObjectToSerial(date, macDuration = false) {
+  // Combine whole days before adding the fraction. A large epoch offset
+  // applied to a floating day can turn a whole minute into 59.999999 seconds.
   const utc = date.getTime();
-  return utc / 86400000 + 25569;
+  const days = Math.floor(utc / 86400000);
+  return days + 25569 - (macDuration ? 1462 : 0) + (utc - days * 86400000) / 86400000;
 }
 
 

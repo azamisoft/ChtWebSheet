@@ -10,6 +10,21 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Database calculations, table headers and clock values
+
+Run `npm run test:excel-roundtrip` to include these cases. For a focused pass after building the app, use the following command.
+
+```sh
+node --test scripts/tests/excel-database.test.mjs scripts/tests/excel-header-clock.test.mjs scripts/tests/excel-clock-display.test.mjs
+```
+
+The 75 synthetic inputs under `scripts/tests/fixtures/excel-4f88758` reproduce the 4f88758 audit. The tests check the rendered grid, the saved worksheet and the reopened workbook.
+
+- The 23 calculation workbooks cover 1,174 matrix checks, 320 isolated checks and 28 order checks across two passes. The coverage test matches the expected addresses to the original formula cells. Numeric text and logical values in database fields do not become numbers. Numeric selectors and text labels resolve separately. Omitted count fields count qualifying records. A bare text criterion matches prefixes. Calculated criteria follow relative and absolute references across edits.
+- `controls.json` holds independent engine values for ordinary formula controls. The tests derive database results from the qualifying records and check that formula expressions survive. Six workbooks also run in Calc after both exports with the caches removed. For semantics where Calc differs, including relative predicates and bare text prefixes, keep explicit expectations.
+- A predicate with unsupported dynamic addressing makes the affected calculation and its dependents unverified. Cancel must prevent a download. Continuing keeps the expressions and omits unverified caches, including a fallback hidden behind IFERROR. Editing the predicate to a supported expression must restore calculated caches even when the first record's Boolean stays unchanged.
+- The 52 other workbooks include 16 typed and pasted label cases, 22 editor actions, all 1,440 whole minutes, six date and time batches, manual entry and six clock editing and clipboard cases. Check both the header cells and the table column identities. Exercise keyboard and ribbon fill, blocked cuts, undo and redo. Preserve original numeric time values across both workbook calendars, including those produced by adding hours and minutes separately. Keep the just-before-midnight and subsecond controls.
+
 ## Native formulas, table headings, theme colors and percentages
 
 Run `node --test scripts/tests/excel-formats-and-headers.test.mjs scripts/tests/excel-table-intent.test.mjs scripts/tests/excel-conversions.test.mjs` after building. The normal round-trip suite discovers all three test files.

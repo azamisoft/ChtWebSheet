@@ -3709,6 +3709,7 @@ function additionalFormulaCatalogDefinitions(item) {
     item("DEC2HEX", "エンジニアリング", "DEC2HEX(number, [places])", "10 進数を 16 進数に変換します。", 180),
     item("HEX2DEC", "エンジニアリング", "HEX2DEC(number)", "16 進数を 10 進数に変換します。", 181),
     item("DSUM", "データベース", "DSUM(database, field, criteria)", "条件に一致するデータベース列の合計を返します。", 182),
+    item("DGET", "データベース", "DGET(database, field, criteria)", "条件に一致する一件の値を返します。", 183),
     item("DCOUNT", "データベース", "DCOUNT(database, field, criteria)", "条件に一致する数値セルの個数を返します。", 183),
     item("DCOUNTA", "データベース", "DCOUNTA(database, field, criteria)", "条件に一致する空白でないセルの個数を返します。", 184),
     item("DAVERAGE", "データベース", "DAVERAGE(database, field, criteria)", "条件に一致するデータベース列の平均を返します。", 185),

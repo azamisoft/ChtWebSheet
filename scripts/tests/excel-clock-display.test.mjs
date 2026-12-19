@@ -13,6 +13,9 @@ test("Clock formatting preserves every minute without rounding up a real fractio
     for (const day of [0, 1, 60, 45000, 2958465]) {
       const expected = day * 86400 + i * 60;
       assert.equal(roundedClock(day + value, "hh:mm").seconds, expected, text);
+      const h = Math.floor(i / 60) / 24, m = (i % 60) / 1440;
+      assert.equal(roundedClock(day + (h + m), "hh:mm").seconds, expected, text);
+      assert.equal(roundedClock(day + h + m, "hh:mm").seconds, expected, text);
       if (i > 0) assert.equal(roundedClock(day + value - 0.001 / 86400, "hh:mm").seconds, expected - 1, text);
     }
   }

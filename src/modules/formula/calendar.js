@@ -136,6 +136,17 @@ export function parseDuration(input) {
 
 // Round once in the requested unit before splitting days, clock fields and
 // fractions. Compensate only for the precision of the source serial at ties.
+function exactSecond(serial, next) {
+  const day = Math.floor(serial);
+  const clock = next - day * 86400;
+  if (next / 86400 === serial || day + clock / 86400 === serial) return true;
+  // Some writers add the hour and minute fractions separately. Recreate
+  // that representation exactly, without snapping nearby subsecond values.
+  if (clock % 60 !== 0) return false;
+  const h = Math.floor(clock / 3600) / 24, m = ((clock / 60) % 60) / 1440;
+  return day + (h + m) === serial || day + h + m === serial;
+}
+
 export function roundedClock(serial, format) {
   const tokens = format.replace(/"[^"]*"|\\./g, " ");
   const seconds = tokens.match(/(?:\[s+\]|ss?)(?:\.(0{1,3}))?/i);
@@ -146,10 +157,9 @@ export function roundedClock(serial, format) {
   // candidate second maps back to the supplied serial. Preserve actual
   // subsecond inputs, including the instant immediately before midnight.
   const next = Math.ceil(ticks);
-  const day = Math.floor(serial);
   const rounded = seconds
     ? Math.round(ticks + Math.abs(ticks) * Number.EPSILON)
-    : next / 86400 === serial || day + (next - day * 86400) / 86400 === serial
+    : exactSecond(serial, next)
       ? next
       : Math.floor(ticks);
   const whole = Math.floor(rounded / scale);

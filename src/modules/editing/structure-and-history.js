@@ -1956,9 +1956,9 @@ function syncHfDataFromCells(sheet) {
 
 
 
-// Clearing a table header is a rename. Include names and dependent sheets
-// in the same undo entry, but only regenerate headers inside the cleared areas.
-function tableHeaderClearPlan(items, mode = "contents") {
+// Writing or clearing a header is a rename. Include names and dependent sheets
+// in the same undo entry, but only regenerate headers within the write ranges.
+function tableHeaderWritePlan(items, mode = "contents") {
   if (mode !== "contents" && mode !== "all") return null;
   const edits = items.filter(({ sheet, ranges }) => ranges.some(r => tableHeaderIntersectsRange(sheet, r)));
   if (!edits.length) return null;
@@ -1997,7 +1997,7 @@ function clearSelectionContentsForSheetGroup(label = "クリア") {
     if (cells.length) items.push({ sheetIndex, sheet, sheetId: getSheetId(sheet.name), targetRanges, ranges: targetRanges, cells });
   }
   if (!items.length) return true;
-  const headers = tableHeaderClearPlan(items);
+  const headers = tableHeaderWritePlan(items);
   const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
@@ -3730,7 +3730,7 @@ export {
   cellLooksExplicitlyStyled,
   clearSelectionContents,
   clearSelectionContentsForSheetGroup,
-  tableHeaderClearPlan,
+  tableHeaderWritePlan,
   clipboardFormulaPasteOffset,
   clipboardHasDimensions,
   cloneCellModel,

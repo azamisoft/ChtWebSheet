@@ -16,7 +16,7 @@ function visitCells(source, wanted, visit, other) {
   }
 }
 
-export function rememberSerials(sheet, source, columnName, dateFormat, mac) {
+export function rememberSerials(sheet, source, columnName, dateFormat, mac, toModel) {
   const dates = new Map();
   for (const cell of Object.values(sheet.cells || {})) {
     if (!cell.formula && typeof cell.raw === "number" && dateFormat(cell.numFmt))
@@ -28,7 +28,12 @@ export function rememberSerials(sheet, source, columnName, dateFormat, mac) {
     const v = /<(?:[\w.-]+:)?v\b[^>]*>([^<]+)</.exec(body)?.[1];
     if (!v?.trim() || !Number.isFinite(+v)) return;
     const cell = dates.get(key);
-    cell.excelSerial = { value: +v, raw: cell.raw, format: cell.numFmt, mac };
+    // ExcelJS has already passed the value through a JS Date. Restore the
+    // original fractional day before display, filtering and clipboard reads.
+    const raw = toModel(+v, cell.numFmt, mac);
+    if (cell.cached === cell.raw) cell.cached = raw;
+    cell.raw = raw;
+    cell.excelSerial = { value: +v, raw, format: cell.numFmt, mac };
   });
 }
 
