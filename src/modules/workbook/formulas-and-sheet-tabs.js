@@ -1,3 +1,4 @@
+import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
@@ -1218,64 +1219,23 @@ function isDefinedNameTokenChar(char) {
 
 
 function translateStructuredReferencesForFormulaEngine(formula, model, sheetIndex = 0, context = {}) {
-  if (typeof formula !== "string" || !formula.includes("[") || !model?.sheets?.length) return formula;
+  if (typeof formula !== "string" || !model?.sheets?.length) return formula;
+  if (!model.sheets.some(s => s.tables?.length)) return formula;
   const refs = workbookStructuredTableRefs(model);
   if (!refs.length) return formula;
-  const namedRefs = refs
-    .filter((ref) => ref.name)
-    .sort((left, right) => right.name.length - left.name.length);
-  let output = "";
-  let index = 0;
-  while (index < formula.length) {
-    const char = formula[index];
-    if (char === '"') {
-      const end = consumeFormulaDoubleQuotedText(formula, index);
-      output += formula.slice(index, end);
-      index = end;
-      continue;
+  const owners = new Map();
+  for (const ref of refs) {
+    for (const name of [ref.name, ref.table.name]) {
+      if (name) owners.set(tableKey(name), ref);
     }
-    if (char === "'") {
-      const end = consumeFormulaSingleQuotedSheetName(formula, index);
-      output += formula.slice(index, end);
-      index = end;
-      continue;
-    }
-    if (char === "[") {
-      const token = structuredReferenceTokenAt(formula, index);
-      if (token) {
-        const tableRef = structuredReferenceContextTable(refs, sheetIndex, context);
-        const replacement = tableRef ? structuredReferenceToA1(token.text, tableRef, context) : "";
-        if (replacement) {
-          output += replacement;
-          index = token.end;
-          continue;
-        }
-      }
-    }
-    const namedRef = namedRefs.find((ref) =>
-      structuredReferenceNameMatches(formula, index, ref.name) &&
-      formula[index + ref.name.length] === "[" &&
-      isDefinedNameTokenBoundary(formula, index, ref.name.length)
-    );
-    if (namedRef) {
-      const token = structuredReferenceTokenAt(formula, index + namedRef.name.length);
-      const replacement = token ? structuredReferenceToA1(token.text, namedRef, context) : "";
-      if (token) {
-        const qualifier=output.match(/('(?:[^']|'')+'|[\p{L}\p{N}_.]+)!$/u);
-        if(qualifier) output=output.slice(0,-qualifier[0].length);
-        const valid=!qualifier||qualifier[1].replace(/^'|'$/g,"").replaceAll("''","'").toLowerCase()===namedRef.sheet.name.toLowerCase();
-        output += valid ? (replacement||"#REF!") : "#REF!";
-        index = token.end;
-        continue;
-      }
-    }
-    output += char;
-    index += 1;
   }
-  return output;
+  return transformTableReferences(formula, (name, spec, qualifier) => {
+    const ref = name ? owners.get(tableKey(name)) : structuredReferenceContextTable(refs, sheetIndex, context);
+    if (!ref || (!spec && (ref.table.pivotSource || ref.table.pivotNative))) return;
+    if (qualifier && tableKey(qualifier) !== tableKey(ref.sheet.name)) return "#REF!";
+    return structuredReferenceToA1(spec || "[#Data]", ref, context) || "#REF!";
+  }, true);
 }
-
-
 
 function workbookStructuredTableRefs(model) {
   const refs = [];
@@ -1315,26 +1275,6 @@ function tableColumnNamesForStructuredRef(sheet, table) {
 
 function structuredReferenceNameMatches(formula, index, name) {
   return formula.slice(index, index + name.length).toLocaleLowerCase("ja-JP") === String(name || "").toLocaleLowerCase("ja-JP");
-}
-
-
-
-function structuredReferenceTokenAt(formula, start) {
-  if (formula[start] !== "[") return null;
-  let depth = 0;
-  for (let index = start; index < formula.length; index += 1) {
-    const char = formula[index];
-    if (char === "'" && index + 1 < formula.length) {
-      index += 1;
-      continue;
-    }
-    if (char === "[") depth += 1;
-    else if (char === "]") {
-      depth -= 1;
-      if (depth === 0) return { text: formula.slice(start, index + 1), end: index + 1 };
-    }
-  }
-  return null;
 }
 
 

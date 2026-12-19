@@ -226,7 +226,7 @@ for (const [kind, addr, option] of [
     (drop ? ["#REF!", "#REF!", "#REF!", "#REF!", 6, -1] : [600, "review", 600, 200, 6, 600]).forEach(
       (v, i) => (expected[pos(i)] = v),
     );
-    const arg = rename ? "SalesData[[NewFee]]" : "SalesData[Fee]";
+    const arg = drop ? "#REF!" : rename ? "SalesData[[NewFee]]" : "SalesData[Fee]";
     formulas[pos(0)] = "SUM(" + arg + ")";
     formulas[pos(2)] = "SUM(" + (drop ? "#REF!" : whole ? "C2:C4" : move ? "B3:B5" : "B2:B4") + ")";
     formulas[pos(3)] = "SUMIF(SalesData[ID],2," + arg + ")";

@@ -491,6 +491,12 @@ run("resize cycle", async ({ s, p, grid, edit, save, start, open }) => {
       z.file(/^xl\/tables\/.*xml$/).map(async (f) => (await f.async("string")).match(/ ref="(.+?)"/)[1]),
     );
     assert.deepEqual(refs.sort(), ["A1:B4", key ? "D1:E2" : "D1:E1"]);
+    for (const part of z.file(/^xl\/tables\/.*xml$/)) {
+      const table = await part.async("string");
+      const ref = table.match(/<table\b[^>]*\bref="([^"]+)"/)?.[1];
+      assert.ok(ref);
+      assert.equal(table.match(/<autoFilter\b[^>]*\bref="([^"]+)"/)?.[1], ref);
+    }
     await open("cycle" + i + ".xlsx", bytes);
     assert.equal(await grid("D1"), "Key");
     assert.equal(await grid("F6"), String(qty));

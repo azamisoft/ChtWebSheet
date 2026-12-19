@@ -2,6 +2,7 @@ import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties }
 import { spillFor } from "../formula/excel-arrays.js";
 import { rememberSerials, verifyValueSemantics } from "./excel-value-audit.js";
 import {verifyExportedStyles} from "./excel-style-audit.js";
+import { explicitTableData } from "./table-identity.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { trustedCalculation, formulaReadsCurrent } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
@@ -371,9 +372,9 @@ export async function writeExcelParts(zip, model, report, newPivots) {
         },
         precision: (cell, value) => typeof value === "number" ? precisionInput(model, cell, value) : value,
       }),
-      serializeFormula: text => excelFunctionNames(text, true),
+      serializeFormula: text => excelFunctionNames(explicitTableData(text, model), true),
       expectedFormula(cell) {
-        if (!cell.dataTableFormula) return excelFunctionNames(cell.formula.replace(/^=/, ""), true);
+        if (!cell.dataTableFormula) return excelFunctionNames(explicitTableData(cell.formula.replace(/^=/, ""), model), true);
       },
       currentReads(sheet, cell) {
         return model.calcProperties?.calcMode === "manual" || formulaReadsCurrent(state.hf, {

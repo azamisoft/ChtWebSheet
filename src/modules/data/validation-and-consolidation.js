@@ -25,7 +25,7 @@ import {
   workbookRangeFromFormulaReference,
 } from "./filter-and-text-tools.js";
 import {
-  comparableDateSerial,
+  writeRelocatedCell,
   currentRegionFromPoint,
   inferHeaderRow,
   rangeHasUserData,
@@ -87,7 +87,6 @@ import {
   pushHistory,
   restoreSheetFromHistory,
   storeCellModelForSheet,
-  writeClonedCellContent,
 } from "../editing/structure-and-history.js";
 import {
   ensureCellModel,
@@ -157,6 +156,8 @@ import {
   validationListOptions,
   validationOptionsFromReference,
   validationReferenceFromFormula,
+  setTableRange,
+  syncTableAutoFilterRanges,
 } from "../workbook/tables-and-validation.js";
 
 
@@ -223,7 +224,8 @@ function openRemoveDuplicatesDialog(initialRange = null) {
     showMessageBox("重複を削除するデータがありません。", { title: "Cht WebSheet" });
     return;
   }
-  const hasHeader = inferHeaderRow(sheet, range);
+  const scope = duplicateScope(sheet, range, inferHeaderRow(sheet, range));
+  const hasHeader = scope.hasHeader;
   const sheetId = getSheetId(sheet.name);
   const columns = [];
   for (let col = range.left; col <= range.right; col += 1) {
@@ -240,7 +242,7 @@ function openRemoveDuplicatesDialog(initialRange = null) {
       <div class="excel-mini-titlebar" id="removeDuplicatesDialogTitle">重複の削除</div>
       <div class="excel-mini-body data-dialog-body">
         <div class="data-dialog-note">重複を削除するには、重複している値を含む列を選択します。</div>
-        <label class="data-dialog-check"><input type="checkbox" data-data-field="header" data-remove-duplicates-sync ${hasHeader ? "checked" : ""} />先頭行をデータの見出しとして使用する</label>
+        <label class="data-dialog-check"><input type="checkbox" data-data-field="header" data-remove-duplicates-sync ${scope.table ? "disabled" : ""} ${hasHeader ? "checked" : ""} />先頭行をデータの見出しとして使用する</label>
         <div class="data-dialog-inline-actions">
           <button class="excel-mini-button" type="button" data-data-dialog-action="select-all-columns">すべて選択</button>
           <button class="excel-mini-button" type="button" data-data-dialog-action="unselect-all-columns">すべて選択解除</button>
@@ -332,21 +334,40 @@ function selectedRemoveDuplicateColumnsFromDialog(dialog) {
 
 
 
+// The selection supplies the comparison keys. A table owns whole records,
+// including the fields outside the selected columns. A partial vertical
+// selection also moves the remaining records and totals, without testing
+// them for equality or moving unrelated cells next to the table.
+function duplicateScope(sheet, range, hasHeader) {
+  const tables = (sheet.tables || []).filter(({ range: r, pivotSource, pivotNative }) =>
+    r && !pivotSource && !pivotNative && r.left <= range.right && r.right >= range.left &&
+      r.top <= range.bottom && r.bottom >= range.top);
+  const table = tables[0];
+  if (!table) return { range, hasHeader, last: range.bottom };
+  const r = table.range;
+  if (tables.length > 1 || range.left < r.left || range.right > r.right ||
+      range.top < r.top || range.bottom > r.bottom) {
+    return { error: "テーブルの内側にある範囲を選択してください。" };
+  }
+  return {
+    table,
+    range: { ...range, left: r.left, right: r.right, bottom: r.bottom },
+    last: Math.min(range.bottom, r.bottom - (table.showTotalsRow ? 1 : 0)),
+    hasHeader: table.showHeaderRow !== false && range.top === r.top,
+  };
+}
+
 function removeDuplicatesPreview(sheet, range, selectedCols, hasHeader) {
+  const scope = duplicateScope(sheet, range, hasHeader);
+  if (scope.error) return { warning: true, blocked: true, message: scope.error };
+  ({ range, hasHeader } = scope);
   if (!selectedCols.length) return { warning: true, message: "比較する列を1つ以上選択してください。" };
   const mergeConflict = removeDuplicatesMergeConflict(sheet, range, hasHeader);
   if (mergeConflict) return { warning: true, blocked: true, message: mergeConflict };
   const startRow = hasHeader ? range.top + 1 : range.top;
-  const total = Math.max(0, range.bottom - startRow + 1);
+  const total = Math.max(0, scope.last - startRow + 1);
   if (!total) return { warning: true, message: "重複を削除するデータがありません。" };
-  const sheetId = getSheetId(sheet.name);
-  const seen = new Set();
-  let removed = 0;
-  for (let row = startRow; row <= range.bottom; row += 1) {
-    const key = selectedCols.map((col) => removeDuplicatesComparableValue(sheet, sheetId, row, col)).join("\u0001");
-    if (seen.has(key)) removed += 1;
-    else seen.add(key);
-  }
+  const { removed } = collectRemoveDuplicateRows(sheet, scope, selectedCols, false);
   return {
     warning: false,
     message: removed
@@ -359,12 +380,15 @@ function removeDuplicatesPreview(sheet, range, selectedCols, hasHeader) {
 
 function removeDuplicateRows(range, selectedCols, hasHeader) {
   const sheet = activeSheet();
+  const scope = duplicateScope(sheet, range, hasHeader);
+  if (scope.error || !ensureEditableRangeForProtection(sheet, scope.range, "削除")) return;
+  ({ range, hasHeader } = scope);
   const mergeConflict = removeDuplicatesMergeConflict(sheet, range, hasHeader);
   if (mergeConflict) {
     showMessageBox(mergeConflict, { title: "Cht WebSheet" });
     return;
   }
-  const preview = collectRemoveDuplicateRows(sheet, range, selectedCols, hasHeader);
+  const preview = collectRemoveDuplicateRows(sheet, scope, selectedCols);
   if (!preview.removed) {
     showMessageBox("重複する値は見つかりませんでした。", { title: "Cht WebSheet" });
     return;
@@ -372,50 +396,56 @@ function removeDuplicateRows(range, selectedCols, hasHeader) {
   const sheetBefore = captureSheetForHistory(sheet);
   applyCollectedRemoveDuplicateRows(sheet, range, preview);
   commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} 重複の削除`, `${preview.removed}個の重複値を削除しました。`);
-  showMessageBox(`重複する値が ${preview.removed} 個見つかり、削除されました。\n一意の値が ${preview.uniqueRows.length} 個残っています。`, { title: "Cht WebSheet" });
+  showMessageBox(`重複する値が ${preview.removed} 個見つかり、削除されました。\n一意の値が ${preview.remaining} 個残っています。`, { title: "Cht WebSheet" });
 }
 
 
 
-function collectRemoveDuplicateRows(sheet, range, selectedCols, hasHeader) {
+function collectRemoveDuplicateRows(sheet, scope, selectedCols, capture = true) {
+  const { range, hasHeader, last, table } = scope;
   const startRow = hasHeader ? range.top + 1 : range.top;
   const sheetId = getSheetId(sheet.name);
   const seen = new Set();
   const uniqueRows = [];
   let removed = 0;
   for (let row = startRow; row <= range.bottom; row += 1) {
+    if (row <= last) {
+      const key = duplicateRecordKey(sheet, sheetId, row, selectedCols);
+      if (seen.has(key)) {
+        removed += 1;
+        continue;
+      }
+      seen.add(key);
+    }
+    if (!capture) continue;
     const cells = [];
     for (let col = range.left; col <= range.right; col += 1) {
       cells.push(cloneCellModel(sheet.cells[cellKey(row, col)]));
     }
-    const signature = selectedCols.map((col) => removeDuplicatesComparableValue(sheet, sheetId, row, col));
-    const key = signature.join("\u0001");
-    if (seen.has(key)) {
-      removed += 1;
-    } else {
-      seen.add(key);
-      uniqueRows.push({
-        cells,
-        rowModel: removeDuplicatesCloneRowModel(sheet, row),
-      });
-    }
+    uniqueRows.push({ row, cells, rowModel: table ? null : removeDuplicatesCloneRowModel(sheet, row) });
   }
-  return { startRow, uniqueRows, removed };
+  return { startRow, uniqueRows, removed, table, remaining: seen.size };
 }
 
-
-
 function applyCollectedRemoveDuplicateRows(sheet, range, collected) {
+  if (!collected.removed) return;
   const startRow = collected.startRow;
   const height = range.bottom - startRow + 1;
   for (let offset = 0; offset < height; offset += 1) {
     const targetRow = startRow + offset;
     const source = collected.uniqueRows[offset] || null;
     const sourceCells = source?.cells || [];
-    sheet.rows[targetRow - 1] = source?.rowModel ? { ...defaultRowModel(sheet), ...source.rowModel } : defaultRowModel(sheet);
+    if (source?.row === targetRow) continue;
+    if (!collected.table) sheet.rows[targetRow - 1] = source?.rowModel ? { ...defaultRowModel(sheet), ...source.rowModel } : defaultRowModel(sheet);
     for (let col = range.left; col <= range.right; col += 1) {
-      writeClonedCellContent(sheet, targetRow, col, sourceCells[col - range.left] || null);
+      writeRelocatedCell(sheet, targetRow, col, sourceCells[col - range.left] || null,
+        source ? targetRow - source.row : 0, 0);
     }
+  }
+  if (collected.table) {
+    const old = collected.table.range;
+    setTableRange(collected.table, { ...old, bottom: old.bottom - collected.removed });
+    syncTableAutoFilterRanges(sheet, collected.table, old);
   }
   internCellsInRange(sheet, range);
 }
@@ -431,13 +461,14 @@ function removeDuplicateRowsForSheetGroup(range, selectedCols, hasHeader) {
     if (!sheet) continue;
     const targetRange = materializeSelectionRangeForSheet(sheet, range, sheetIndex);
     if (!targetRange) continue;
-    if (!ensureEditableRangeForProtection(sheet, targetRange, "削除")) return true;
-    const mergeConflict = removeDuplicatesMergeConflict(sheet, targetRange, hasHeader);
+    const scope = duplicateScope(sheet, targetRange, hasHeader);
+    if (!scope.error && !ensureEditableRangeForProtection(sheet, scope.range, "削除")) return true;
+    const mergeConflict = scope.error || removeDuplicatesMergeConflict(sheet, scope.range, scope.hasHeader);
     if (mergeConflict) {
       showMessageBox(`${sheet.name}：${mergeConflict}`, { title: "Cht WebSheet" });
       return true;
     }
-    items.push({ sheetIndex, sheet, range: targetRange, collected: collectRemoveDuplicateRows(sheet, targetRange, selectedCols, hasHeader) });
+    items.push({ sheetIndex, sheet, range: scope.range, collected: collectRemoveDuplicateRows(sheet, scope, selectedCols) });
   }
   if (!items.length) return true;
   const removed = items.reduce((total, item) => total + item.collected.removed, 0);
@@ -462,7 +493,7 @@ function removeDuplicateRowsForSheetGroup(range, selectedCols, hasHeader) {
     renderWorkbook();
     updateFormulaBarForSelection();
     setStatus(`${items.length} 個のシートで${removed}個の重複値を削除しました。`);
-    const remaining = items.reduce((total, item) => total + item.collected.uniqueRows.length, 0);
+    const remaining = items.reduce((total, item) => total + item.collected.remaining, 0);
     showMessageBox(`重複する値が ${removed} 個見つかり、削除されました。\n一意の値が ${remaining} 個残っています。`, { title: "Cht WebSheet" });
   } catch (error) {
     console.error(error);
@@ -495,29 +526,16 @@ function removeDuplicatesCloneRowModel(sheet, row) {
 
 
 function removeDuplicatesComparableValue(sheet, sheetId, row, col) {
-  const cell = sheet.cells[cellKey(row, col)];
-  const rawValue = cell?.formula ? cell?.cached : cell?.raw ?? cell?.cached;
-  const normalizedValue = removeDuplicatesNormalizedScalar(rawValue);
-  if (normalizedValue) return normalizedValue;
-  const display = String(getDisplayForCell(sheet, sheetId, row, col) ?? "");
-  const displayDate = comparableDateSerial(display);
-  if (displayDate != null) return `d:${displayDate}`;
-  return `s:${display.toLocaleLowerCase("ja-JP")}`;
+  // Excel compares displayed values for Remove Duplicates, including number
+  // formats. Never read an imported formula result after a precedent changed.
+  const text = String(getDisplayForCell(sheet, sheetId, row, col) ?? "");
+  if (text === "#NAME?" && sheet.cells[cellKey(row, col)]?.formula) return { unresolved: row };
+  return text.toLocaleLowerCase("ja-JP");
 }
 
-
-
-function removeDuplicatesNormalizedScalar(value) {
-  if (value == null || value === "") return null;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `d:${comparableDateSerial(value)}`;
-  }
-  if (typeof value === "number" && Number.isFinite(value)) return `n:${value}`;
-  if (typeof value === "boolean") return `b:${value ? 1 : 0}`;
-  return null;
+function duplicateRecordKey(sheet, sheetId, row, selectedCols) {
+  return JSON.stringify(selectedCols.map((col) => removeDuplicatesComparableValue(sheet, sheetId, row, col)));
 }
-
-
 
 function openDataValidationMenu(trigger = null) {
   if (!trigger) {
@@ -3551,7 +3569,6 @@ export {
   removeDuplicatesComparableValue,
   removeDuplicatesFromSelection,
   removeDuplicatesMergeConflict,
-  removeDuplicatesNormalizedScalar,
   removeDuplicatesPreview,
   removeSubtotalRows,
   removeSubtotalRowsForSheetGroup,

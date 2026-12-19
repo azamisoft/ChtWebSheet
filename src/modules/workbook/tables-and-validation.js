@@ -1,5 +1,6 @@
 import { functionSpelling } from "../formula/function-spelling.js";
-import { planFormula } from "../workbook/edit-intent.js";
+import { transformTableReferences, tableKey } from "./table-identity.js";
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
@@ -90,9 +91,10 @@ import {
   mergedEdgeBorders,
   splitStructuredReferenceParts,
   structuredReferenceColumnRangePart,
-  structuredReferenceNameMatches,
+  structuredReferencePartHasEscapedSpecial,
+  structuredReferenceCurrentRowColumnRangePart,
+  structuredReferenceWrappedCurrentRowColumnPart,
   structuredReferenceRows,
-  structuredReferenceTokenAt,
   styleToCss,
   tableColumnNamesForStructuredRef,
   unescapeStructuredReferencePart,
@@ -1627,6 +1629,9 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
 function setTableRange(table, range) {
   table.range = { sheetIndex: table.range?.sheetIndex ?? state.activeSheetIndex, ...range };
   table.ref = rangeToLabel(table.range);
+  // An imported query can shrink to its header and then produce rows again.
+  // Retain filter criteria, but never carry the old extent to the next load.
+  if (table.autoFilterState) table.autoFilterState.range = tableAutoFilterRange(table);
 }
 
 
@@ -1914,91 +1919,91 @@ function uniqueTableColumnName(columns, preferred, ignoreIndex = -1) {
 
 
 function renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName) {
-  const oldName = String(previousName || "").trim();
-  const newName = String(nextName || "").trim();
-  if (!oldName || !newName || oldName === newName || !state.model?.sheets?.length) return false;
-  const owningSheetIndex = state.model.sheets.indexOf(sheet);
-  const tableSheetIndex = owningSheetIndex >= 0 ? owningSheetIndex : table.range?.sheetIndex;
+  if (!previousName || !nextName || previousName === nextName) return false;
+  return rebindTableReferences(sheet, table, { previousName, nextName });
+}
+
+// Resolve references against the old owner before its name or a deleted
+// field can be reused. A deleted edge must stay broken after save/reopen.
+function rebindTableReferences(sheet, table, change) {
+  const { previousName, nextName, removed, destroyed } = change;
+  const owns = (row, col) => isCellInRange(table.range, row, col);
+  const rewrite = (text, local = false) => rewriteTableBinding(text, table, local, (spec) => {
+    if (destroyed) return "#REF!";
+    if (!spec) return;
+    if (removed) {
+      if (removed.some(name => rewriteStructuredReferenceTokenColumn(spec, name, "").changed)) return "#REF!";
+      return;
+    }
+    const result = rewriteStructuredReferenceTokenColumn(spec, previousName, nextName);
+    if (result.changed) return result.text;
+  }, sheet.name);
   let changed = false;
-  state.model.sheets.forEach((targetSheet, sheetIndex) => {
-    Object.values(targetSheet.cells || {}).forEach((cell) => {
-      const formula = storedFormula(cell);
-      if (!formula) return;
-      const contextTable = sheetIndex === tableSheetIndex && isCellInRange(table.range, cell.row, cell.col);
-      const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
-      if (!result.changed) return;
-      planFormula(cell, result.formula);
-      cell.formula = result.formula;
-      cell.raw = result.formula;
-      cell.cached = null;
-      cell.display = "";
-      storeCellModelForSheet(targetSheet, cellKey(cell.row, cell.col), cell);
-      changed = true;
-    });
-    (targetSheet.tables || []).forEach((targetTable) => {
-      const contextTable = targetTable === table;
-      (targetTable.columns || []).forEach((column) => {
-        const formula = normalizeTableFormula(column?.calculatedColumnFormula || "");
-        if (!formula) return;
-        const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
-        if (!result.changed) return;
-        column.calculatedColumnFormula = result.formula.startsWith("=") ? result.formula.slice(1) : result.formula;
+  for (const def of state.model.definedNames || []) {
+    const next = rewrite(def.refersTo);
+    if (next === def.refersTo) continue;
+    def[editIntent] = def.refersTo = next;
+    changed = true;
+  }
+  for (const target of state.model.sheets) {
+    for (const cell of Object.values(target.cells || {})) {
+      const local = target === sheet && owns(cell.row, cell.col);
+      const original = storedFormula(cell);
+      const next = rewrite(original, local);
+      let touched = false;
+      if (original && next !== original) {
+        planFormula(cell, next);
+        cell.raw = cell.formula = next;
+        cell.cached = null;
+        cell.display = "";
+        touched = true;
+      }
+      if (cell.validation) {
+        const v = cell.validation;
+        const formula = rewrite(v.formula, local);
+        const formulae = v.formulae?.map(x => rewrite(x, local));
+        if (formula !== v.formula || formulae?.some((x,i) => x !== v.formulae[i])) {
+          cell.validation = { ...v, formula, formulae };
+          touched = true;
+        }
+      }
+      if (touched) {
+        storeCellModelForSheet(target, cellKey(cell.row, cell.col), cell);
         changed = true;
-      });
-    });
-  });
+      }
+    }
+    for (const owner of target.tables || []) for (const column of owner.columns || []) {
+      for (const field of ["calculatedColumnFormula", "totalsRowFormula"]) {
+        const next = rewrite(column[field], owner === table);
+        if (next !== column[field]) {
+          column[field] = next;
+          changed = true;
+        }
+      }
+    }
+  }
   return changed;
 }
 
-
-
-function rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable = false) {
-  const text = String(formula || "");
-  const tableNames = [table.displayName, table.name]
-    .filter(Boolean)
-    .map(String)
-    .sort((left, right) => right.length - left.length);
-  if (!text || !tableNames.length) return { formula: text, changed: false };
-  let output = "";
-  let index = 0;
-  let changed = false;
-  while (index < text.length) {
-    if (text[index] === '"') {
-      const literal = formulaStringLiteralAt(text, index);
-      output += literal.text;
-      index = literal.end;
-      continue;
-    }
-    let replaced = false;
-    for (const tableName of tableNames) {
-      if (!structuredReferenceNameMatches(text, index, tableName)) continue;
-      const token = structuredReferenceTokenAt(text, index + tableName.length);
-      if (!token) continue;
-      const rewritten = rewriteStructuredReferenceTokenColumn(token.text, oldName, newName);
-      output += tableName + rewritten.text;
-      index = token.end;
-      changed = changed || rewritten.changed;
-      replaced = true;
-      break;
-    }
-    if (replaced) continue;
-    if (contextTable && text[index] === "[") {
-      const token = structuredReferenceTokenAt(text, index);
-      if (token) {
-        const rewritten = rewriteStructuredReferenceTokenColumn(token.text, oldName, newName);
-        output += rewritten.text;
-        index = token.end;
-        changed = changed || rewritten.changed;
-        continue;
-      }
-    }
-    output += text[index];
-    index += 1;
-  }
-  return { formula: changed ? output : text, changed };
+function rewriteTableBinding(text, table, local, replace, sheetName) {
+  if (typeof text !== "string" || !text.length) return text;
+  const names = [table.name, table.displayName].filter(Boolean).map(tableKey);
+  return transformTableReferences(text, (name, spec, qualifier) => {
+    if (qualifier && sheetName && tableKey(qualifier) !== tableKey(sheetName)) return;
+    if (name ? !names.includes(tableKey(name)) : !local) return;
+    const replacement = replace(spec);
+    if (replacement != null) return replacement === "#REF!" ? replacement : name + replacement;
+  });
 }
 
-
+function rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable = false) {
+  const next = rewriteTableBinding(formula,table,contextTable,spec => {
+    if (!spec) return;
+    const result = rewriteStructuredReferenceTokenColumn(spec,oldName,newName);
+    if (result.changed) return result.text;
+  });
+  return { formula: next, changed: next !== formula };
+}
 
 function formulaStringLiteralAt(text, start) {
   let index = start + 1;
@@ -2036,20 +2041,23 @@ function rewriteStructuredReferencePartColumn(part, oldName, newName) {
   const leading = raw.match(/^\s*/)?.[0] || "";
   const trailing = raw.match(/\s*$/)?.[0] || "";
   const trimmed = raw.trim();
-  const range = structuredReferenceColumnRangePart(trimmed);
+  const currentRange = structuredReferenceCurrentRowColumnRangePart(trimmed);
+  const range = currentRange || structuredReferenceColumnRangePart(trimmed);
   if (range) {
     const left = rewriteStructuredReferenceColumnName(range.start, oldName, newName);
     const right = rewriteStructuredReferenceColumnName(range.end, oldName, newName);
     if (!left.changed && !right.changed) return { text: raw, changed: false };
     return {
-      text: `${leading}[${left.name}]:[${right.name}]${trailing}`,
+      text: `${leading}${currentRange ? "@" : ""}[${left.name}]:[${right.name}]${trailing}`,
       changed: true,
     };
   }
+  const wrapped = structuredReferenceWrappedCurrentRowColumnPart(trimmed);
+  const escaped = structuredReferencePartHasEscapedSpecial(trimmed);
   const item = cleanStructuredReferencePart(trimmed);
-  if (!item || item.replace(/^'/, "").startsWith("#")) return { text: raw, changed: false };
-  const currentRow = item.startsWith("@");
-  const columnNameText = currentRow ? cleanStructuredReferencePart(item.slice(1)) : item;
+  if (!item || (!escaped && item.startsWith("#"))) return { text: raw, changed: false };
+  const currentRow = Boolean(wrapped) || (!escaped && item.startsWith("@"));
+  const columnNameText = wrapped || (currentRow ? cleanStructuredReferencePart(item.slice(1)) : item);
   const rewritten = rewriteStructuredReferenceColumnName(columnNameText, oldName, newName);
   if (!rewritten.changed) return { text: raw, changed: false };
   return {
@@ -3681,6 +3689,7 @@ export {
   rangeIntersectsWorksheetTable,
   rangeRectEquals,
   refreshImportedTableVisualStyleForTableMutation,
+  rebindTableReferences,
   renameStructuredReferencesForTableColumn,
   restoreScrollRecordForView,
   revokeWorksheetImageRenderObjectUrls,

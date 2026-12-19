@@ -133,8 +133,9 @@ function sameOperand(expected, actual, errorCode) {
 export async function verifyValueSemantics(zip, model, report, api, parse = xml) {
   const { columnName, mac, expectedSerial, spillFor, errorCode } = api;
   let strings, metadata, epoch;
+  const tableOwners = new Set();
   const names = (model.definedNames || []).filter(n => !/^_xlnm\./i.test(n.name) &&
-    (n[editIntent] || n.refersTo?.includes("(")));
+    (n[editIntent] || /[\[(]/.test(n.refersTo) || (api.serializeFormula && n.refersTo && api.serializeFormula(n.refersTo) !== n.refersTo)));
   if (names.length) {
     const book = parse(await zip.file("xl/workbook.xml").async("text"));
     const bindings = new Map(descendants(book, "definedName").map(node => [
@@ -241,7 +242,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         strings = part ? children(parse(part), "si") : [];
       }
       const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
-      await verifySheetTables(zip, sheet, index, source, loss, columnName, parse);
+      await verifySheetTables(zip, sheet, index, source, loss, columnName, parse, api.serializeFormula, tableOwners);
       // Parse bounded batches of relevant rich / array cells. A per-cell
       // DOMParser call is expensive for a long spill, and full worksheet
       // parsing would duplicate large sparse workbooks.

@@ -10,6 +10,19 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Table references, sorting and duplicate removal
+
+Run `node --test scripts/tests/excel-table-identity.test.mjs` against a current build. The 65 synthetic inputs in `scripts/tests/fixtures/excel-cff7166` cover the table and calendar cases. The four cross-sheet and percentage controls reuse the inputs in `excel-c484907`. The theme and binary controls use `excel-25adeb0`. The six control workbooks have identical Excel parts in both sets. Their interactions remain in `excel-reference-edits.test.mjs`.
+
+- Check 42 positions in eight workbooks before and after a change to an input, for 672 results. Compare grid values, formula text, cached types and values, reopened cells and independent recalculation. The fixtures include the 1900 and 1904 calendars, punctuation, spaces and non-ASCII table and column names.
+- Check direct, named and cross-sheet references after deleting, renaming or reusing a field. Reverse the order of two tables that used to collide on export. Confirm the reference still belongs to the same data after a second edit. Reject shifts that would remove just a table header.
+- Sort on the live typed value, including the fraction hidden by a date or number format. [Duplicate removal](https://support.microsoft.com/en-us/excel/get-started/filter-for-unique-values-or-remove-duplicate-values) uses displayed keys. Compare only the selected fields and compact the complete records inside a table. Check formulas, ordinary ranges, partial selections, totals, neighbours, filter bounds, reapplication, undo and redo.
+- Inject an incorrect defined name, table identity or filter extent with plausible cached values. Verify the loss report and confirm a cancelled export produces no download before a clean retry.
+
+[Excel structured references](https://support.microsoft.com/en-us/excel/using-structured-references-with-excel-tables) treat the bare table name as its data body. [ROWS](https://support.microsoft.com/en-us/excel/functions/rows-function) therefore counts three rows for a table with three records, a header and a total. The explicit `[#All]` counts five. Emit `[#Data]` for a bare table reference to keep this meaning in readers that count the header.
+
+The independent helper strips cached formula values on every worksheet of a temporary copy, including cells referenced across sheets. Calc 26.8 can return `#NAME?` for the standalone formula `SUM(#REF!)`. The editor, saved XML and reopened workbook must return `#REF!`. In this specific external-engine check, require a reference or name error and the exact fallback value for IFERROR. A numeric value from a newly created field always fails.
+
 ## Sort, table identity and independent recalculation
 
 Run `node --test scripts/tests/excel-sort-and-recalculation.test.mjs` against a current build. All cases use synthetic workbooks in `scripts/tests/fixtures/excel-3c4ac2e`. The existing cross-sheet move, copy, intervening edit and percentage cases in `excel-reference-edits.test.mjs` reuse identical worksheet parts. Its theme and XLSB cases use the same `excel-25adeb0` workbooks as this audit.

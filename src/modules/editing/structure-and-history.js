@@ -171,6 +171,7 @@ import {
   normalizedCellDisplayText,
 } from "../workbook/saving-and-export.js";
 import {
+  rebindTableReferences,
   applyTableRangeEditBehaviors,
   copyTableCalculatedColumnFormula,
   copyTableCellFormatting,
@@ -926,10 +927,17 @@ function pasteTextAtRange(text, range) {
 // selection itself is above or to the left of the table. Preflight every
 // selected sheet before changing cells, dependencies or history.
 function splitsTable(shift) {
-  if (!shift?.band) return false;
+  if (!shift) return false;
   const { band, axis, start, targetSheetIndex } = shift;
   const rows = axis === "row";
   const tables = state.model.sheets[targetSheetIndex]?.tables || [];
+  if (rows && shift.action === "delete" && tables.some(({ range: r, showHeaderRow }) =>
+    r && showHeaderRow !== false && start <= r.top && start + shift.amount > r.top &&
+    start + shift.amount <= r.bottom && coversBand(shift, r))) {
+    showMessageBox("テーブルの見出し行だけを削除できません。", { title: "Cht WebSheet" });
+    return true;
+  }
+  if (!band) return false;
   const split = tables.some(({ range }) => range && !coversBand(shift, range) &&
     (rows ? range.bottom : range.right) >= start &&
     (rows ? range.left : range.top) <= band.high &&
@@ -1460,6 +1468,7 @@ function shiftTablesForRows(sheet, startRow, amount, action, band = null) {
       if (!affected(oldRange)) return table;
       const nextRange = shiftRangeRows(oldRange, startRow, amount, action);
       checkReportDestination(table,nextRange);
+      if (!nextRange) rebindTableReferences(sheet, table, { destroyed: true });
       if (!nextRange) { rebindTableControls(table,null); return null; }
       const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
       if (table.autoFilterState?.range) {
@@ -1544,6 +1553,11 @@ function shiftTablesForColumns(sheet, startCol, amount, action, band = null) {
       if (!affected(oldRange)) return table;
       const nextRange = shiftRangeColumns(oldRange, startCol, amount, action);
       checkReportDestination(table,nextRange);
+      if (action === "delete") {
+        const removed = (table.columns || []).filter((_,i) =>
+          oldRange.left + i >= startCol && oldRange.left + i < startCol + amount).map(c => c.name);
+        if (!nextRange || removed.length) rebindTableReferences(sheet, table, { removed, destroyed: !nextRange });
+      }
       if (!nextRange) { rebindTableControls(table,null); return null; }
       const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
       if (action === "insert" && oldRange && startCol > oldRange.left && startCol <= oldRange.right) {
@@ -2074,8 +2088,13 @@ function captureCellsForHistoryRanges(sheet, ranges) {
 
 
 
+// Structured edits can also change workbook- and sheet-scoped names.
+const tableNamesSnapshot = Symbol("table dependencies");
 function captureSheetForHistory(sheet) {
   return {
+    ...(sheet.tables?.length && state.model?.definedNames?.length && {
+      [tableNamesSnapshot]: cloneDefinedNames(state.model.definedNames),
+    }),
     pivotIdentity: cloneJsonLikeValue(sheet.pivotIdentity),
     name: sheet.name,
     state: sheet.state || "visible",
@@ -2140,6 +2159,7 @@ function captureSheetForHistory(sheet) {
 
 
 function restoreSheetFromHistory(sheet, snapshot) {
+  if (snapshot?.[tableNamesSnapshot]) state.model.definedNames = cloneDefinedNames(snapshot[tableNamesSnapshot]);
   if (!snapshot) return;
   if (snapshot.name != null) sheet.name = snapshot.name;
   sheet.pivotIdentity = cloneJsonLikeValue(snapshot.pivotIdentity);

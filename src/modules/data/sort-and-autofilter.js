@@ -8,6 +8,7 @@ import {
   sheetUsedRangeCacheBySheet,
   state,
 } from "../../app-core.js";
+import { workbookLiteral } from "../workbook/typed-values.js";
 import { planFormula, planSortedValue } from "../workbook/edit-intent.js";
 import {
   formatQueryTimestamp,
@@ -63,6 +64,7 @@ import {
   activeSheetGroupEditIndexes,
   fallbackSingleCellRangeForSheet,
   getDisplayForCell,
+  calculatedCellValue,
   isCellInRange,
   isSingleCellRange,
   materializeSelectionRangeForSheet,
@@ -1732,7 +1734,7 @@ function sortRangeRows(range, keyCol, direction = "asc", hasHeader = false) {
 
 // Build the intent from the immutable source record and its displacement.
 // The writer resolves the offset independently from the cell coordinates.
-function writeSortedCell(sheet, row, col, cell, dy, dx) {
+function writeRelocatedCell(sheet, row, col, cell, dy, dx) {
   if (cell?.formula) planFormula(cell, dy || dx ? shiftFormulaReferences(cell.formula, dy, dx) : cell.formula);
   else planSortedValue(cell);
   writeClonedCellContent(sheet, row, col, cell, {
@@ -1793,7 +1795,7 @@ function sortRangeRowsByKeys(range, sortKeys, hasHeader = false, options = {}) {
     const targetRow = firstRow + offset;
     sheet.rows[targetRow - 1] = cloneRowModelForMove(sheet, null, source.rowModel);
     source.cells.forEach((cell, colOffset) => {
-      writeSortedCell(sheet, targetRow, range.left + colOffset, cell, targetRow - source.row, 0);
+      writeRelocatedCell(sheet, targetRow, range.left + colOffset, cell, targetRow - source.row, 0);
     });
   });
   if (options.recordSortState !== false) {
@@ -1857,7 +1859,7 @@ function sortRangeColumnsByKeys(range, sortKeys, hasHeader = false, options = {}
     const targetCol = firstCol + offset;
     sheet.columns[targetCol - 1] = cloneColumnModelForMove(sheet, null, source.columnModel);
     source.cells.forEach((cell, rowOffset) => {
-      writeSortedCell(sheet, range.top + rowOffset, targetCol, cell, 0, targetCol - source.col);
+      writeRelocatedCell(sheet, range.top + rowOffset, targetCol, cell, 0, targetCol - source.col);
     });
   });
   if (options.recordSortState !== false) {
@@ -1957,7 +1959,12 @@ function sortComparableValue(sheet, row, col, sortKey = "values") {
   if (sortOn === "cellColor" || sortOn === "fontColor") {
     return sortComparableColorValue(sheet, cell, sortOn === "cellColor" ? "backgroundColor" : "color", sortKey);
   }
-  const value = cell?.formula ? getDisplayForCell(sheet, getSheetId(sheet.name), row, col) : cell?.raw ?? cell?.cached ?? cellDisplayText(cell);
+  // Compare the value before applying the number format. Currency signs,
+  // rounding and date-only formats must not change the order of records.
+  const manual = state.model?.calcProperties?.calcMode === "manual";
+  const value = cell?.formula
+    ? manual && cell.cached != null ? cell.cached : calculatedCellValue(sheet, getSheetId(sheet.name), cell)
+    : workbookLiteral(cell) ?? cell?.cached ?? cellDisplayText(cell);
   if (value == null || String(value).trim() === "") return { type: "blank", value: "" };
   if (typeof value === "number") return { type: "number", value };
   const rawDate = comparableDateSerial(value);
@@ -3367,6 +3374,7 @@ function autoFilterColumnColors(sheet, col) {
 }
 
 export {
+  writeRelocatedCell,
   activateAutoFilterForHeaderCell,
   activateAutoFilterTable,
   activeWorkbookRefreshCount,

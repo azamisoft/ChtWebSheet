@@ -30,10 +30,12 @@ export async function recalculate(cases) {
     await mkdir(out);
     const files = [];
     for (const [i, { zip, values }] of cases.entries()) {
-      const path = "xl/worksheets/sheet1.xml";
-      const xml = await zip.file(path).async("text");
-      const noCache = xml.replace(/(<\/f>\s*)<v\b[^>]*>[^<]*<\/v>/g, "$1");
-      zip.file(path, noCache);
+      // Clear every sheet. A cached precedent on a second sheet would
+      // otherwise hide stale table bindings in a cross-sheet calculation.
+      for (const part of zip.file(/^xl\/worksheets\/sheet\d+\.xml$/)) {
+        const xml = await part.async("text");
+        zip.file(part.name, xml.replace(/(<\/f>\s*)<v\b[^>]*>[^<]*<\/v>/g, "$1"));
+      }
       const bytes = await zip.generateAsync({ type: "nodebuffer" });
       const { cells } = await inspect(bytes);
       for (const a of Object.keys(values)) {
@@ -57,9 +59,10 @@ export async function recalculate(cases) {
       ],
       { cwd: dir, timeout: 90000 },
     );
-    for (const [i, { values }] of cases.entries()) {
+    for (const [i, { values, verify }] of cases.entries()) {
       const { cells } = await inspect(await readFile(join(out, files[i])));
       for (const [a, want] of Object.entries(values)) saved(cells, a, want);
+      if (verify) await verify(cells);
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

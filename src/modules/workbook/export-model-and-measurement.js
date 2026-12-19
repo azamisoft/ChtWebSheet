@@ -8,6 +8,7 @@ import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
 import { unchangedSerial } from "./excel-value-audit.js";
 import { arrayCell, spillFor } from "../formula/excel-arrays.js";
+import { tableIdentifier, uniqueTableIdentifier, explicitTableData } from "./table-identity.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
 import { nativeObject } from "./excel-drawings.js";
@@ -168,6 +169,7 @@ import {
   normalizeNote,
   normalizeOutlineSettings,
   topLeftCellFromScrollRecord,
+  tableAutoFilterRange,
 } from "./tables-and-validation.js";
 import {
   normalizedPageLayoutSettings,
@@ -265,7 +267,7 @@ function excelWorkbookDefinedNameXmlEntries(model) {
         definition.hidden ? 'hidden="1"' : "",
         definition.comment ? `comment="${escapeAttr(definition.comment)}"` : "",
       ].filter(Boolean).join(" ");
-      return `<definedName ${attributes}>${escapeHtml(excelFunctionNames(refersTo, true))}</definedName>`;
+      return `<definedName ${attributes}>${escapeHtml(excelFunctionNames(explicitTableData(refersTo, model), true))}</definedName>`;
     })
     .filter(Boolean);
 }
@@ -1811,9 +1813,10 @@ function excelModelTableLookup(model) {
     (sheet.tables || []).forEach((table, tableIndex) => {
       if (!table?.range) return;
       const ref = rangeToLabel(table.range);
-      const names = [table.name, table.displayName, `Table${tableIndex + 1}`]
-        .map((name) => String(name || "").trim())
-        .filter(Boolean);
+      // An ordinal fallback must not capture a real Table1 on a different
+      // sheet. Use it only when the model has no explicit identifier.
+      const names = [table.name, table.displayName].filter(Boolean).map(tableIdentifier);
+      if (!names.length) names.push("Table" + (tableIndex + 1));
       entries.push({ sheetIndex, sheet, table, tableIndex, ref, names });
     });
   });
@@ -1834,7 +1837,8 @@ function excelModelTableForXml(xml, lookup) {
     }),
   );
   if (byName) return byName.table;
-  return lookup.entries.find((entry) => entry.ref === ref)?.table || null;
+  const candidates = lookup.entries.filter((entry) => entry.ref === ref);
+  return candidates.length === 1 ? candidates[0].table : null;
 }
 
 
@@ -1852,11 +1856,9 @@ function patchExcelTableAutoFilterXml(xml, table, exportContext = null) {
   if (table.showFilterButton === false) {
     return xml.replace(/<autoFilter\b[\s\S]*?<\/autoFilter>|<autoFilter\b[^>]*\/>/, "");
   }
-  const filter = table.autoFilterState?.range
-    ? table.autoFilterState
-    : { range: table.range, criteria: {}, hiddenButtons: {} };
-  if (!filter?.range) return xml;
-  const tableFilter = { ...filter };
+  const range = tableAutoFilterRange(table);
+  if (!range) return xml;
+  const tableFilter = { ...table.autoFilterState, range };
   delete tableFilter.sortState;
   const autoFilterXml = excelAutoFilterXmlForState(tableFilter, null, exportContext);
   if (!autoFilterXml) return xml;
@@ -1888,7 +1890,7 @@ function patchExcelTableColumnFormulasXml(xml, table) {
 
 
 function upsertTableColumnChildXml(columnXml, childName, formula) {
-  const text = excelFunctionNames(String(formula || "").replace(/^=/, ""), true);
+  const text = excelFunctionNames(explicitTableData(String(formula || "").replace(/^=/, ""), state.model), true);
   if (!text) return columnXml;
   const namePattern = escapeRegExp(childName);
   const child = `<${childName}>${escapeHtml(text)}</${childName}>`;
@@ -2024,7 +2026,7 @@ function excelTableCellValue(sheet, row, col, options = {}) {
   const cell = sheet.cells?.[cellKey(row, col)];
   if (!cell) return null;
   const formula = storedFormula(cell);
-  if (formula) return { formula: excelFunctionNames(formula.replace(/^=/, ""), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
+  if (formula) return { formula: excelFunctionNames(explicitTableData(formula.replace(/^=/, ""), options.model ?? state.model), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
   if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
   return cell.display || "";
@@ -2072,22 +2074,12 @@ function excelTableStyleModel(table = {}) {
 
 
 function excelSafeTableName(value) {
-  const text = String(value || "Table1").replace(/[^\p{L}\p{N}_\\.]/gu, "_").replace(/^[^A-Za-z_]/, "_").slice(0, 240);
-  return text && !/^[A-Z]{1,3}\d+$/i.test(text) ? text : `Table_${text || "1"}`;
+  return tableIdentifier(value);
 }
 
 
-
 function uniqueExcelTableName(value, usedNames = new Set()) {
-  const base = excelSafeTableName(value);
-  let name = base;
-  let index = 1;
-  while (usedNames.has(name.toLocaleLowerCase("ja-JP"))) {
-    index += 1;
-    name = `${base}_${index}`;
-  }
-  usedNames.add(name.toLocaleLowerCase("ja-JP"));
-  return name;
+  return uniqueTableIdentifier(value, usedNames);
 }
 
 
@@ -2142,7 +2134,7 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   const formula = storedFormula(cell);
   if (formula) {
     return {
-      formula: excelFunctionNames(formula.replace(/^=/, ""), true),
+      formula: excelFunctionNames(explicitTableData(formula.replace(/^=/, ""), options.model ?? state.model), true),
       result: excelExportScalarValue(liveFormulaResult(sheet,sheetId,cell,options), cell, options),
     };
   }

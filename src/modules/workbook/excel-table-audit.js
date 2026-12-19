@@ -1,10 +1,21 @@
+import { tableKey } from "./table-identity.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { child, children, relativePart, relsPath } from "./excel-xml.js";
 
 // Bind through the sheet's relationships. Table part numbering can change
 // after an insertion and is not an identity. Check worksheet header values
 // separately from the table fields (Excel can replace one with the other).
-export async function verifySheetTables(zip, sheet, index, source, loss, columnName, parse) {
+export async function verifySheetTables(
+  zip,
+  sheet,
+  index,
+  source,
+  loss,
+  columnName,
+  parse,
+  serializeFormula,
+  owners = new Set(),
+) {
   const tables = (sheet.tables || []).filter((t) => t.range && !t.pivotSource && !t.pivotNative);
   if (!tables.length) return;
   const path = "xl/worksheets/sheet" + (index + 1) + ".xml";
@@ -41,19 +52,28 @@ export async function verifySheetTables(zip, sheet, index, source, loss, columnN
       (hit.getAttribute("totalsRowCount") === "1") !== (table.showTotalsRow === true)
     )
       loss(address, "table bounds");
+    const savedName = hit.getAttribute("name") || hit.getAttribute("displayName");
+    // Do not reuse the writer's sanitizer to check the original name.
     if (
       name &&
-      /^[a-z_][\w.]{0,239}$/i.test(name) &&
-      !/^[a-z]{1,3}\d+$/i.test(name) &&
-      hit.getAttribute("name") !== name
+      (savedName !== name || (hit.getAttribute("displayName") || savedName) !== (table.displayName || name))
     )
       loss(address, "table name");
+    if (owners.has(tableKey(savedName))) loss(address, "ambiguous table identity");
+    owners.add(tableKey(savedName));
+    const filter = child(hit, "autoFilter");
+    const filterBottom = bottom - (table.showTotalsRow === true ? 1 : 0);
+    if (filter && filter.getAttribute("ref") !== address + ":" + columnName(right) + filterBottom)
+      loss(address, "table filter bounds");
+    const seen = new Set();
     for (const [i, field] of fields.entries()) {
       const key = columnName(left + i) + top;
       const metadata = table.columns?.[i];
       const expected = metadata?.name;
       const value = sheet.cells?.[top + ":" + (left + i)]?.raw;
       const actualName = field.getAttribute("name");
+      if (!actualName || seen.has(tableKey(actualName))) loss(key, "table field identity");
+      seen.add(tableKey(actualName));
       if (expected && actualName !== expected) loss(key, "table field");
       if (header && expected && String(value ?? "") !== expected) loss(key, "table header");
       for (const tag of ["calculatedColumnFormula", "totalsRowFormula"]) {
@@ -61,10 +81,13 @@ export async function verifySheetTables(zip, sheet, index, source, loss, columnN
         const planned = metadata?.[tag];
         if (
           (formula && invalidFunctionSpelling(formula)) ||
-          (planned && functionSpelling(String(planned).replace(/^=/, ""), "xlsx") !== formula)
+          (planned &&
+            (serializeFormula?.(String(planned).replace(/^=/, "")) ??
+              functionSpelling(String(planned).replace(/^=/, ""), "xlsx")) !== formula)
         )
           loss(key, "table " + tag);
       }
     }
   }
+  if (actual.length) loss("A1", "unexpected table");
 }

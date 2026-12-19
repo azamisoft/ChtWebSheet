@@ -2847,7 +2847,7 @@ async function exerciseRemoveDuplicatesDialog(context) {
       { timeout: 5000 },
     );
     await page.locator('.sheet-cell[data-address="F1"]').click();
-    await page.locator('.sheet-cell[data-address="G4"]').click({ modifiers: ["Shift"] });
+    await page.locator('.sheet-cell[data-address="G5"]').click({ modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-remove-duplicates"]').click();
     await page.waitForSelector('[data-data-dialog="remove-duplicates"]', { timeout: 5000 });
     await page.locator('[data-data-dialog-action="ok"]').click();
@@ -2855,7 +2855,7 @@ async function exerciseRemoveDuplicatesDialog(context) {
     const dateValueDuplicates = await page.evaluate(() => ({
       title: document.querySelector("#messageBoxTitle")?.textContent || "",
       message: document.querySelector("#messageBoxText")?.textContent || "",
-      rows: [2, 3, 4].map((row) => ({
+      rows: [2, 3, 4, 5].map((row) => ({
         date: document.querySelector(`.sheet-cell[data-address="F${row}"] .cell-content`)?.textContent || "",
         group: document.querySelector(`.sheet-cell[data-address="G${row}"] .cell-content`)?.textContent || "",
       })),

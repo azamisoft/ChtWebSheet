@@ -1515,9 +1515,14 @@ async function createRemoveDuplicatesWorkbook() {
   sheet.getCell("F3").value = new Date(Date.UTC(2026, 4, 20));
   sheet.getCell("F3").numFmt = 'mm/dd/yyyy;@';
   sheet.getCell("G3").value = "Same";
-  sheet.getCell("F4").value = new Date(Date.UTC(2026, 4, 21));
+  // Excel compares displayed dates. F2 and F3 are distinct, F4 repeats
+  // F2 exactly, and F5 must move together with its neighbouring field.
+  sheet.getCell("F4").value = new Date(Date.UTC(2026, 4, 20));
   sheet.getCell("F4").numFmt = 'yyyy/mm/dd;@';
-  sheet.getCell("G4").value = "Other";
+  sheet.getCell("G4").value = "Same";
+  sheet.getCell("F5").value = new Date(Date.UTC(2026, 4, 21));
+  sheet.getCell("F5").numFmt = 'yyyy/mm/dd;@';
+  sheet.getCell("G5").value = "Other";
   await workbook.xlsx.writeFile(outputPath);
   return outputPath;
 }

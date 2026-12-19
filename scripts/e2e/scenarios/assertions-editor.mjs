@@ -1945,10 +1945,10 @@ async function runAssertionsEditor(scenarioState) {
     !removeDuplicatesDialog.formulaDisplayDuplicates?.status?.includes("重複") ||
     removeDuplicatesDialog.dateValueDuplicates?.title !== "Cht WebSheet" ||
     !removeDuplicatesDialog.dateValueDuplicates?.message?.includes("重複する値が 1 個") ||
-    removeDuplicatesDialog.dateValueDuplicates?.rows?.map((row) => `${row.date}:${row.group}`).join("|") !== "2026/05/20:Same|2026/05/21:Other|:" ||
+    removeDuplicatesDialog.dateValueDuplicates?.rows?.map((row) => `${row.date}:${row.group}`).join("|") !== "2026/05/20:Same|05/20/2026:Same|2026/05/21:Other|:" ||
     !removeDuplicatesDialog.dateValueDuplicates?.status?.includes("重複")
   ) {
-    throw new Error("Remove Duplicates should update column labels, compare calculated/date values, ignore case like Excel, and show Excel-like result message.");
+    throw new Error("Remove Duplicates should update column labels, compare displayed formula results and dates, ignore case like Excel, and show Excel-like result message.");
   }
 
 
