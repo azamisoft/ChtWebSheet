@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
 
-export async function session(t, peer) {
+export async function session(t, peer, region = {}) {
   const start = async () => {
     const server = await preview({
       logLevel: "error",
@@ -13,7 +13,7 @@ export async function session(t, peer) {
     const browser = await chromium.launch();
     t.after(() => browser.close());
     return {
-      context: await browser.newContext({ acceptDownloads: true, viewport: { width: 1420, height: 900 } }),
+      context: await browser.newContext({ ...region, acceptDownloads: true, viewport: { width: 1420, height: 900 } }),
       origin: "http://127.0.0.1:" + server.httpServer.address().port,
     };
   };

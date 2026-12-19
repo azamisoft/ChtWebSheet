@@ -1,3 +1,4 @@
+import { intersectingSpills } from "../formula/excel-arrays.js";
 import { errorCode } from "../formula/excel-values.js";
 import { workbookLiteral, modelLiteral } from "../workbook/typed-values.js";
 import {hiddenFormula} from "../workbook/excel-style-state.js";
@@ -169,6 +170,7 @@ import {
   pasteInternalClipboardAtRange,
   pasteSpecialModeLabel,
   pasteSpecialModeWritesContent,
+  snapshotPasteOperands,
   pasteSpecialModeWritesFormula,
   pasteTextAtRange,
   pushHistory,
@@ -3354,6 +3356,33 @@ function captureRangeForClipboard(range, text, options = {}) {
     cell.col = sourceCell.col - range.left + 1;
     cellEntries.push(cell);
   });
+  // Followers may have physical styles but no physical value. A copy
+  // including the anchor must keep them virtual on a formula paste. A
+  // partial selection without it is an independent block of typed values.
+  const captured = new Map(cellEntries.map(cell => [cellKey(cell.row, cell.col), cell]));
+  for (const {top, left, data} of intersectingSpills(sheet, range)) {
+    const withAnchor = isCellInRange(range, top, left) && !hiddenFormula(sheet, top, left);
+    const bottom = Math.min(range.bottom, top + data.length - 1);
+    const right = Math.min(range.right, left + data[0].length - 1);
+    for (let r = Math.max(range.top, top); r <= bottom; r++) {
+      for (let c = Math.max(range.left, left); c <= right; c++) {
+        if (r === top && c === left) continue;
+        const row = r - range.top + 1, col = c - range.left + 1;
+        let cell = captured.get(cellKey(row, col));
+        if (!cell) {
+          cell = { row, col, numFmt: sheet.cells[cellKey(top, left)]?.numFmt || "" };
+          cellEntries.push(cell);
+        }
+        const value = data[r - top][c - left];
+        const error = errorCode(value);
+        cell.pasteScalar = error ? { error } : value;
+        cell.spillFollower = withAnchor;
+        cell.raw = withAnchor ? null : error ?? modelLiteral(value, cell.numFmt);
+        cell.cached = withAnchor ? null : cell.pasteScalar;
+        cell.display = "";
+      }
+    }
+  }
   cellEntries.sort((left, right) => left.row - right.row || left.col - right.col);
   return {
     text,
@@ -3527,7 +3556,9 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
     { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left },
     { sheetIndex: state.activeSheetIndex, row: targetRows, col: targetCols },
   );
-  if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け")) return;
+  if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け", pasteSpecialModeWritesContent(special.mode))) return;
+  if (special.operation !== "none" && pasteSpecialModeWritesContent(special.mode))
+    special.operands = snapshotPasteOperands(sheet, targetRange);
   const entriesByOffset = new Map();
   clipboardCellEntries(clipboard).forEach((sourceCell) => {
     entriesByOffset.set(cellKey(sourceCell.row, sourceCell.col), sourceCell);
@@ -3566,9 +3597,9 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
             pasteClipboardCellComments(sheet, row, col, sourceCell);
           } else if (special.mode === "validation") {
             pasteClipboardCellValidation(sheet, row, col, sourceCell);
-          } else if (special.mode === "allExceptBorders") {
+          } else if (special.mode === "allExceptBorders" && special.operation === "none") {
             pasteClipboardCellAllExceptBorders(sheet, row, col, sourceCell, clipboard, sourceOffset);
-          } else if (special.mode === "all" || special.mode === "allUsingSourceTheme") {
+          } else if (["all", "allUsingSourceTheme", "allExceptBorders"].includes(special.mode)) {
             pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special);
           } else {
             pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special);

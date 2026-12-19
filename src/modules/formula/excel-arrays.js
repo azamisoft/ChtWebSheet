@@ -17,6 +17,26 @@ export function beforeArrayEdit(sheet, row, col, source) {
 export function afterArrayEdit(sheet) {
   pending.delete(sheet);
 }
+// Share the live spill extents between permission checks and copy. A
+// blocked formula has no followers, and stale entries cannot own cells.
+export function* intersectingSpills(sheet, range) {
+  if (!range) return;
+  for (const [key, entry] of matrices.get(sheet) || []) {
+    if (entry.blocked || entry.source !== sheet.cells[key]?.formula) continue;
+    const { top, left, data } = entry;
+    if (range.bottom < top || range.right < left ||
+        range.top >= top + data.length || range.left >= left + data[0].length) continue;
+    yield entry;
+  }
+}
+
+export function splitsSpill(sheet, range) {
+  for (const {top, left} of intersectingSpills(sheet, range)) {
+    if (top < range.top || left < range.left) return true;
+  }
+  return false;
+}
+
 export function arrayCell(sheet, row, col) {
   const cache = matrices.get(sheet);
   if (!cache) return null;

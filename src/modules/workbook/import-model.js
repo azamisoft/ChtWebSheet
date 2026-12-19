@@ -2682,7 +2682,12 @@ function normalizePersistedSheetDateCells(sheet, legacy = false) {
     // A date mask alone cannot distinguish a literal string from an old
     // serialized Date. Even a newer snapshot can contain a contaminated
     // ISO value paired with Date.toString() for the same instant.
-    if (legacy || cell?.raw instanceof Date || cell?.cached instanceof Date) {
+    // Older snapshots serialized Date objects as ISO timestamps with
+    // milliseconds. A calendar mask alone cannot promote an XLSX string.
+    const legacyDate = legacy && [cell?.raw, cell?.cached, cell?.display].some(
+      value => isJsDateDisplayString(value) || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+    );
+    if (legacyDate || cell?.raw instanceof Date || cell?.cached instanceof Date) {
       normalizePersistedCellDateValues(cell);
       continue;
     }
@@ -2764,7 +2769,9 @@ function persistedDateDisplayValue(value) {
 function parsePersistedDateString(text) {
   const source = String(text || "").trim();
   if (!source) return null;
-  if (isIsoDateTimeString(source) || isJsDateDisplayString(source)) {
+  // Date.parse treats a date without a time as UTC. A worksheet date
+  // without a zone denotes a local calendar day, including at UTC-08:00.
+  if ((isIsoDateTimeString(source) && /(?:Z|[+-]\d\d:?\d\d)$/i.test(source)) || isJsDateDisplayString(source)) {
     const date = new Date(source);
     return Number.isNaN(date.getTime()) ? null : date;
   }

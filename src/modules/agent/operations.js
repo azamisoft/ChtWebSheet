@@ -2278,11 +2278,11 @@ function applyCwsAgentSetCellOp(op) {
   const sheet = state.model.sheets[op.sheetIndex];
   const before = getCellRawInput(sheet, op.row, op.col);
   const coerced = cwsAgentCoerceInputForCell(sheet, op.row, op.col, op.value);
-  if (coerced.numFmt !== '@') coerced.content = coerceCellInput(sheet, op.row, op.col, op.value, { preserveWhitespace: true });
   commitCellValue(op.row, op.col, op.value, {
     preserveWhitespace: true,
     skipSheetGroup: true,
     agentInput: coerced,
+    literal: coerced.literal,
   });
 
   const updatedSheet = state.model.sheets[op.sheetIndex];
@@ -2334,7 +2334,7 @@ function applyCwsAgentSetRangeOp(op) {
       if (!validation.valid) {
         throw new Error(`${columnName(col)}${row}: ${validation.message || "入力規則に違反しています。"}`);
       }
-      writes.push({ row, col, content, numFmt: coerced.numFmt });
+      writes.push({ row, col, content, numFmt: coerced.numFmt, literal: coerced.literal });
     }
   }
 
@@ -2345,7 +2345,7 @@ function applyCwsAgentSetRangeOp(op) {
       cell.numFmt = item.numFmt;
       storeCellModelForSheet(sheet, cellKey(item.row, item.col), cell);
     }
-    writeCellContent(sheet, sheetId, item.row, item.col, item.content, { preserveWhitespace: true });
+    writeCellContent(sheet, sheetId, item.row, item.col, item.content, { preserveWhitespace: true, literal: item.literal });
   });
   internCellsInRange(sheet, range);
   refreshWorkbookChartsAfterSourceEdit(op.sheetIndex, range);
@@ -2376,9 +2376,20 @@ function applyCwsAgentSetRangeOp(op) {
 function cwsAgentCoerceInputForCell(sheet, row, col, value) {
   // JSON strings with significant leading zeros/unsafe integer precision are
   // identifiers. Preserve them identically in initial ranges and later patches.
-  const existing = String(sheet?.cells?.[cellKey(row, col)]?.numFmt || "");
+  const existing = String(sheet?.cells?.[cellKey(row, col)]?.numFmt ??
+    sheet?.rows?.[row - 1]?.excelStyle?.native?.numFmt ??
+    sheet?.columns?.[col - 1]?.excelStyle?.native?.numFmt ?? "");
   if (typeof value === "string" && (existing === "@" || /^[+-]?0\d+$/.test(value) || (/^[+-]?\d+$/.test(value) && !Number.isSafeInteger(Number(value))))) {
-    return { content: value, numFmt: "@" };
+    return { content: value, numFmt: "@", literal: true };
+  }
+  // Resolve date units and quoting for a range and a subsequent single-cell
+  // patch in the same place. Currency inference is for unformatted cells.
+  if (existing || (typeof value === "string" && value.startsWith("'"))) {
+    return {
+      content: coerceCellInput(sheet, row, col, value, { preserveWhitespace: true }),
+      literal: typeof value === "string" && value.startsWith("'"),
+      numFmt: "",
+    };
   }
   const content = coerceUserInput(value, { preserveWhitespace: true });
   const formatted = parseFormattedNumericInput(value);

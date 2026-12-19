@@ -10,6 +10,19 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Editing, formula identity and clipboard regression
+
+After building, run `node --test scripts/tests/excel-edit-semantics.test.mjs` for the audit of `5360b23`. It runs as part of the full suite. The 27 synthetic input workbooks in `scripts/tests/fixtures/excel-5360b23/` include all six formula groups. The tests regenerate the simulated version 8 HTML through Save As. They reuse the original theme and XLSB controls from `excel-25adeb0/`. The XLSB warning, cancellation and confirmed conversion check lives in `excel-typed-values.test.mjs`. The color control checks appearance through an unrelated edit. It allows an equivalent fixed RGB and does not certify native theme linkage.
+
+Each row of `formulas.json` has an address, the input formula without its leading equals sign and an expected result. The suite checks all 240 addresses in the original inputs, the grid, exported XML types and values, and the reopened workbook. The groups cover 120 time extractions and comparisons, 70 calendar and date criteria cases, 20 array shape cases and 30 criteria, error and empty-text cases. Never regenerate expected results from a CWS export.
+
+The following decisions cover the 16 cases that required review.
+
+- For each date system, the recognized calendar string `2024/02/29` yields year 2024, month 2 and day 29. EDATE by one month gives March 29 and EOMONTH gives March 31. DATEDIF to March 1 gives one day. Check both epochs independently. A separate LibreOffice Calc run agreed on these twelve results. See [DATEDIF](https://support.microsoft.com/en-us/excel/functions/datedif-function) and [EDATE](https://support.microsoft.com/en-us/excel/functions/edate-function). Localized inputs have their own Japanese, Chinese and US controls.
+- A5 in `criteriaErrors.xlsx` contains a valid index into the shared strings table with an empty text node. Preserve the text type. COUNTA, SUBTOTAL with function 3 and AGGREGATE with function 3 count nine entries, or seven when AGGREGATE ignores both errors. Calc discarded this empty string on import, so the expected values follow the [Excel COUNTA rule](https://support.microsoft.com/en-us/excel/functions/counta-function) and the source XML. The separate `zero.xlsx` control compares an absent cell with an explicit empty string and empty formula results.
+
+The UI checks use keyboard copy, paste and Paste Special. They dispatch browser clipboard events for external plain text and HTML. Spilled results are writable only through the anchor. A separate TRIMRANGE check places a blocker before creating the array and clears it afterwards. For an automatic workbook the save check compares the identity seen by ISFORMULA and FORMULATEXT with the current model and verifies formula source as well as typed caches in final XML. Fault injection covers cancellation and retry. Manual calculation retains its existing cache policy.
+
 ## Preserving original worksheet objects
 
 The thirteen synthetic workbooks under `scripts/tests/fixtures/office/` reproduce the audit of commit `42b2abf`. Twelve were written with XlsxWriter. The GETPIVOTDATA case adds a worksheet formula to a generated PivotTable. The button fixture stores only a macro name. There is no VBA project. The regression changes Sales!H2, inspects the saved package, reopens it in CWS and saves again.

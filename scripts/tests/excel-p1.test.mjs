@@ -169,6 +169,12 @@ test("Excel to HTML to Excel retains live Japanese text, PCRE2 spills, grouping,
   await edit("D6", "20");
   await check({ G1: "28", G2: "56", G3: "35" });
   await edit("B10", "blocked");
+  await check({ B9: "Red", B10: "Blue", B11: "Red" });
+  // A genuine obstruction must predate the spill. Keep testing both
+  // creation and removal of a blocked TRIMRANGE, after a rejected edit.
+  await edit("B9", "");
+  await edit("B10", "blocked");
+  await edit("B9", "=TRIMRANGE(A5:A9)");
   await check({ B9: "#SPILL!", B10: "blocked" });
   await edit("B10", "");
   await check({ B9: "Red", B10: "Blue", B11: "Red" });

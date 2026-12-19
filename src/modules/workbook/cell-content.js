@@ -18,7 +18,7 @@ export function storedScalar(cell) {
 export function engineLiteral(value) {
   if (value?.error === "#NULL!" || value?.error === "#CALC!") return "=" + engineError(value.error);
   if (typeof value?.error === "string") return value.error;
-  return typeof value === "string" && value !== "" ? "'" + value : value;
+  return typeof value === "string" ? "'" + value : value;
 }
 
 // These Excel errors do not have native HyperFormula tokens. The

@@ -95,8 +95,11 @@ function valueMatches(node, expected, strings) {
   if (typeof expected === "number") return type === "n" && !!value?.trim() && Number(value) === expected;
   if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
   if (typeof expected === "string") {
-    if (type === "s") return value != null && normalized(stringValue(strings[+value])) === normalized(expected);
-    if (type === "inlineStr") return normalized(stringValue(child(node, "is"))) === normalized(expected);
+    if (type === "s" || type === "inlineStr") {
+      const si = type === "s" ? (/^\d+$/.test(value) && strings[+value]) : child(node, "is");
+      // A missing shared-string record is not the same as a present empty string.
+      return !!si && normalized(stringValue(si)) === normalized(expected);
+    }
     return type === "str" && value != null && normalized(value) === normalized(expected);
   }
   return !!expected?.error && type === "e" && value === expected.error;
@@ -120,7 +123,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           if (serial != null) dates = true;
           if (!cell.hyperlink)
             expected.set(columnName(cell.col) + cell.row, { number: serial ?? cell.raw, date: serial != null });
-        } else if (!cell.formula && !cell.hyperlink && cell.raw != null && cell.raw !== "") {
+        } else if (!cell.formula && !cell.hyperlink && cell.raw != null) {
           const value = storedScalar(cell);
           if (typeof value === "string") needStrings = true;
           expected.set(columnName(cell.col) + cell.row, { value, kind: "literal" });
@@ -133,12 +136,15 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           }
         }
         if (!cell.formula) continue;
+        const key = columnName(cell.col) + cell.row;
+        const formula = api.expectedFormula?.(cell);
+        if (api.currentReads?.(sheet, cell) === false) loss(key, "stale formula dependency");
         const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
         if (!matrix) {
-          const key = columnName(cell.col) + cell.row;
           if (cell.excelArray?.formula === cell.formula) loss(key, "array " + cell.excelArray.ref);
           const value = api.expectedCache?.(sheet, cell);
-          if (value !== undefined) expected.set(key, { value, kind: "formula cache" });
+          if (value !== undefined || formula !== undefined)
+            expected.set(key, { formula, value, kind: "formula cache" });
           continue;
         }
         arrays = true;
@@ -150,6 +156,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
             if (typeof item === "string") needStrings = true;
             expected.set(columnName(cell.col + x) + (cell.row + y), {
               ref: x || y ? null : ref,
+              formula: x || y ? undefined : formula,
               value: code ? { error: code } : item,
             });
           }),
@@ -214,7 +221,10 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           return;
         }
         const f = child(node, "f");
+        if (entry.formula !== undefined && (!f || normalized(f.textContent) !== normalized(entry.formula)))
+          loss(key, "formula source");
         if (entry.kind) {
+          if (entry.value === undefined) return;
           if (
             (entry.kind === "formula cache" ? !f?.textContent : !!f) ||
             !valueMatches(node, entry.value, strings)

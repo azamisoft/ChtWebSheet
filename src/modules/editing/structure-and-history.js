@@ -1,3 +1,4 @@
+import { errorCode } from "../formula/excel-values.js";
 import { workbookLiteral, setNumberFormat } from "../workbook/typed-values.js";
 import { inheritedCell } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -68,7 +69,8 @@ import {
   activeSelectionRanges,
   activeSheetGroupEditIndexes,
   affectedSheetIndexesForGroupedRanges,
-  coerceUserInput,
+  prepareCellInput,
+  formulaScalarValueForCell,
   expandRangeForMerges,
   invalidateFormulaSpillAnchorCache,
   invalidateSheetUsedRangeCache,
@@ -248,7 +250,7 @@ function sourceOffsetForPasteSpecial(rowOffset, colOffset, transpose = false) {
 
 function isBlankClipboardCell(sourceCell) {
   if (!sourceCell) return true;
-  const values = [sourceCell.raw, sourceCell.formula, sourceCell.cached, sourceCell.display];
+  const values = [sourceCell.pasteScalar, sourceCell.raw, sourceCell.formula, sourceCell.cached, sourceCell.display];
   return values.every((value) => value == null || value === "");
 }
 
@@ -259,9 +261,12 @@ function pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, so
     writeClonedClipboardCellContent(sheet, row, col, clipboard, sourceCell, sourceOffset);
     return;
   }
+  const keepBorders = special.mode === "allExceptBorders";
+  const borders = keepBorders ? sheet.cells[cellKey(row, col)]?.borders : null;
   pasteClipboardCellFormat(sheet, row, col, sourceCell);
+  if (keepBorders) ensureCellModel(sheet, row, col).borders = borders || {};
   const value = pasteScalarFromClipboardCell(sourceCell);
-  const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation);
+  const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation, special.operands);
   if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value, { literal: true, workbookValue: true });
 }
 
@@ -269,12 +274,19 @@ function pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, so
 
 function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special) {
   const valuesOnly = special.mode === "values" || special.mode === "valuesNumberFormats";
-  const content = valuesOnly ? pasteScalarFromClipboardCell(sourceCell) : pasteValueFromClipboardCell(sourceCell, {
+  const content = valuesOnly || special.operation !== "none" ? pasteScalarFromClipboardCell(sourceCell) : pasteValueFromClipboardCell(sourceCell, {
     clipboard, targetRow: row, targetCol: col, sourceOffset,
   });
-  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation);
+  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation, special.operands);
   if (["formulasNumberFormats", "valuesNumberFormats"].includes(special.mode)) {
     setNumberFormat(ensureCellModel(sheet, row, col), sourceCell?.numFmt);
+  }
+  if (!valuesOnly && !computed.ok && sourceCell?.spillFollower) {
+    // The pasted anchor owns this position. Remove any previous physical
+    // value, but never write to its just-created engine child. The paste
+    // transaction rebuilds the array once the whole block is in place.
+    updateCellModel(sheet, row, col, null);
+    return;
   }
   writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
     literal: computed.ok || valuesOnly || !storedFormula(sourceCell),
@@ -284,26 +296,42 @@ function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard
 
 
 
-function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation) {
+// Capture before changing any cells or formats: a later target can depend
+// on an earlier target, or even on the source of an overlapping paste.
+function pasteOperand(sheet, sheetId, row, col) {
+  const cell = sheet.cells[cellKey(row, col)];
+  if (!cell?.formula && cell?.raw != null) return workbookLiteral(cell);
+  if (cell?.formula && state.model?.calcProperties?.calcMode === "manual" && cell.cached != null)
+    return cell.cached;
+  return formulaScalarValueForCell(sheet, sheetId, row, col);
+}
+
+function snapshotPasteOperands(sheet, range) {
+  const operands = new Map();
+  const sheetId = getSheetId(sheet.name);
+  forEachCellInRange(range, (row, col) => {
+    operands.set(cellKey(row, col), pasteOperand(sheet, sheetId, row, col));
+  });
+  return operands;
+}
+
+function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation, operands) {
   if (operation === "none") return { ok: false, value: sourceValue };
-  const sourceNumber = pasteSpecialNumericValue(sourceValue);
-  if (!Number.isFinite(sourceNumber)) return { ok: false, value: sourceValue };
-  const targetCell = sheet.cells[cellKey(row, col)];
-  const targetNumber = pasteSpecialNumericValue(targetCell?.formula ? targetCell.cached : workbookLiteral(targetCell) ?? 0);
-  const base = Number.isFinite(targetNumber) ? targetNumber : 0;
-  if (operation === "add") return { ok: true, value: base + sourceNumber };
-  if (operation === "subtract") return { ok: true, value: base - sourceNumber };
-  if (operation === "multiply") return { ok: true, value: base * sourceNumber };
-  if (operation === "divide") {
-    if (sourceNumber === 0) return { ok: true, value: { error: "#DIV/0!" } };
-    return { ok: true, value: base / sourceNumber };
-  }
-  return { ok: false, value: sourceValue };
+  const target = operands ? operands.get(cellKey(row, col)) : pasteOperand(sheet, getSheetId(sheet.name), row, col);
+  const error = errorCode(target) || errorCode(sourceValue);
+  if (error) return { ok: true, value: { error } };
+  const source = pasteSpecialNumericValue(sourceValue);
+  const base = pasteSpecialNumericValue(target);
+  if (!Number.isFinite(source) || !Number.isFinite(base)) return { ok: true, value: { error: "#VALUE!" } };
+  if (operation === "divide" && source === 0) return { ok: true, value: { error: "#DIV/0!" } };
+  const value = operation === "add" ? base + source : operation === "subtract" ? base - source :
+    operation === "multiply" ? base * source : base / source;
+  return { ok: true, value: Number.isFinite(value) ? value : { error: "#NUM!" } };
 }
 
 
-
 function pasteSpecialNumericValue(value) {
+  if (typeof value === "boolean") return Number(value);
   if (typeof value === "number") return value;
   if (value instanceof Date && !Number.isNaN(value.getTime())) return dateToExcelSerial(value);
   const text = String(value ?? "").trim();
@@ -715,7 +743,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
 
 
 function pasteValueFromClipboardCell(sourceCell, context = {}) {
-  if (!sourceCell) return null;
+  if (!sourceCell || sourceCell.spillFollower) return null;
   const formula = shiftedClipboardFormulaForTarget(sourceCell, context);
   if (formula) return formula;
   return pasteScalarFromClipboardCell(sourceCell);
@@ -838,7 +866,8 @@ function pasteTextAtRange(text, range) {
       values.forEach((value, colOffset) => {
         const row = range.top + rowOffset;
         const col = range.left + colOffset;
-        writeCellContent(sheet, sheetId, row, col, coerceUserInput(value));
+        const input = prepareCellInput(sheet, row, col, value, { preserveWhitespace: true });
+        writeCellContent(sheet, sheetId, row, col, input.content, input.options);
         changed += 1;
       });
     });
@@ -3638,6 +3667,7 @@ export {
   pasteSpecialModeWritesFormula,
   pasteSpecialNumericValue,
   pasteSpecialOperatedValue,
+  snapshotPasteOperands,
   pasteTextAtRange,
   pasteValueFromClipboardCell,
   pushHistory,

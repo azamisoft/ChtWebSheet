@@ -332,7 +332,11 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const hasWildcard = (operator === "=" || operator === "<>") && /[*?]|~~/u.test(targetText);
   const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
   // Only ignore spacing after the operator for a valid numeric operand.
-  const numericTarget = criterionNumber(match ? targetText.trimStart() : targetText);
+  const operand = match ? targetText.trimStart() : targetText;
+  // Preserve numeric codes, wildcards and exact text. Only a valid calendar
+  // operand uses the workbook epoch, just as in DATEVALUE.
+  const numericTarget = criterionNumber(operand) ??
+    (!hasWildcard && operand === operand.trim() ? calendarOperand(operand) : null);
   return (value) => {
     if (value instanceof CellError) {
       const equal = errorCode(value) === targetText.toUpperCase();
@@ -450,13 +454,22 @@ function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = fal
   return average ? sum / values.length : sum;
 }
 
+function calendarOperand(text) {
+  if (typeof text !== "string" || !/[./年\s-]/u.test(text)) return null;
+  const parts = parseCalendar(text, globalThis.navigator?.language);
+  if (!parts) return null;
+  const mac = state.model?.workbookProperties?.date1904;
+  const serial = serialForCalendar(parts, mac);
+  return validCalendarSerial(serial, mac) ? serial : null;
+}
+
 function webSheetFormulaDateSerial(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
   const mac = state.model?.workbookProperties?.date1904;
   const number = raw instanceof Date
     ? serialForCalendar({ year: raw.getFullYear(), month: raw.getMonth() + 1, day: raw.getDate() }, mac)
-    : typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+    : typeof raw === "number" ? raw : calendarOperand(raw) ?? Number(String(raw ?? "").trim());
   if (!Number.isFinite(number)) return webSheetFormulaError(ErrorType.VALUE);
   return validCalendarSerial(number, mac) ? Math.trunc(number) : webSheetFormulaError(ErrorType.NUM);
 }
@@ -563,7 +576,10 @@ function webSheetFormulaTimeSerial(value) {
 function webSheetFormulaTimeUnit(value, unit) {
   const fraction = webSheetFormulaTimeSerial(value);
   if (fraction instanceof CellError) return fraction;
-  const totalSeconds = Math.floor(fraction * 86400 + 1e-9) % 86400;
+  // Excel serials include the integer day. Removing it can leave an exact
+  // second a few microseconds short. Normalize to the millisecond used by
+  // date input and display before extracting whole seconds.
+  const totalSeconds = Math.floor(Math.round(fraction * 86400000) / 1000) % 86400;
   if (unit === "hour") return Math.floor(totalSeconds / 3600);
   if (unit === "minute") return Math.floor((totalSeconds % 3600) / 60);
   return totalSeconds % 60;
@@ -4357,6 +4373,9 @@ function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0
   if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode)) {
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   }
+  const matrix = webSheetFormulaMatrix(lookupArray);
+  if (matrix.length > 1 && matrix[0]?.length > 1)
+    return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   const values = webSheetFormulaFlattenValues(lookupArray).map(webSheetFormulaRawValue);
   if (Math.abs(normalizedSearchMode) === 2 && normalizedMatchMode !== 2) {
     return { index: webSheetFormulaBinaryMatchIndex(lookupValue, values, normalizedMatchMode, normalizedSearchMode < 0) };

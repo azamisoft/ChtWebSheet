@@ -1,4 +1,5 @@
-import { validCalendarSerial } from "./calendar.js";
+import { observeFormulaIdentity } from "./calculation-state.js";
+import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
@@ -318,9 +319,12 @@ export function registerExcelMatch(engine) {
   for (const method of ["year", "month", "day"]) {
     const name = method.toUpperCase();
     ExcelCalendar.prototype[method] = function (ast, context) {
-      return this.runFunction(ast.args, context, this.metadata(name), (serial) => {
+      // Let the calendar parser handle localized text before numeric coercion.
+      const metadata = { ...this.metadata(name), parameters: [{ argumentType: FunctionArgumentType.SCALAR }] };
+      return this.runFunction(ast.args, context, metadata, (value) => {
         const mac = state.model?.workbookProperties?.date1904;
-        if (!validCalendarSerial(serial, mac)) return webSheetFormulaError(ErrorType.NUM);
+        const serial = webSheetFormulaDateSerial(value);
+        if (serial instanceof CellError) return serial;
         const day =
           serial < 1 && !mac
             ? { year: 1900, month: 1, day: 0 }
@@ -1863,6 +1867,7 @@ function createWebSheetFormulaPluginClass() {
   isformula(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
     const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
+    observeFormulaIdentity(this.dependencyGraph, state.formulaAddress, ast, ref, false);
     return Boolean(cellHasFormulaContent(ref?.cell));
   }
 
@@ -1870,6 +1875,7 @@ function createWebSheetFormulaPluginClass() {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
     const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
     if (ref && hiddenFormula(ref.sheet,ref.row,ref.col)) return webSheetFormulaError(ErrorType.NA);
+    observeFormulaIdentity(this.dependencyGraph, state.formulaAddress, ast, ref, true);
     const formula = storedFormula(ref?.cell);
     return formula ? String(formula) : webSheetFormulaError(ErrorType.NA);
   }

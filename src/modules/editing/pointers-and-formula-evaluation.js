@@ -1,5 +1,5 @@
 import { modelLiteral } from "../workbook/typed-values.js";
-import { hiddenFormula } from "../workbook/excel-style-state.js";
+import { hiddenFormula, inheritedCell } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
 import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
 import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
@@ -2300,11 +2300,9 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     commitCellValue(activeRow, activeCol, value, options);
     return;
   }
-  const content = coerceCellInput(sheet, activeRow, activeCol, value, options);
-  options = inputWriteOptions(value, options);
-  const invalid = options.skipValidation ? null : targets.find((target) => !validateCellInput(sheet, target.row, target.col, content).valid);
+  const invalid = prepareCellTargets(sheet, targets, value, options);
   if (invalid) {
-    showValidationErrorForCell(invalid.row, invalid.col, content, validateCellInput(sheet, invalid.row, invalid.col, content));
+    showValidationErrorForCell(invalid.row, invalid.col, invalid.input.content, validateCellInput(sheet, invalid.row, invalid.col, invalid.input.content));
     return;
   }
   const protectedRange = unionRanges(ranges) || normalizeRange(
@@ -2317,7 +2315,7 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   const sheetId = getSheetId(sheet.name);
   try {
-    targets.forEach((target) => writeCellContent(sheet, sheetId, target.row, target.col, content, options));
+    targets.forEach((target) => writeCellContent(sheet, sheetId, target.row, target.col, target.input.content, target.input.options));
     refreshWorkbookChartsAfterSourceEdit(state.activeSheetIndex, protectedRange);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
     state.selectionRange = selectionBefore;
@@ -2447,8 +2445,6 @@ function restoreGroupedSheetsAfterFailure(sheetsBefore) {
 function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) {
   const sheetIndexes = activeSheetGroupEditIndexes();
   if (sheetIndexes.length <= 1) return false;
-  const content = coerceCellInput(activeSheet(), activeRow, activeCol, value, options);
-  options = inputWriteOptions(value, options);
   const selectionBefore = activeSelectionRange() || fallbackSingleCellRangeForSheet(state.activeSheetIndex, activeRow, activeCol);
   const selectionBeforeRanges = activeSelectionRangesForGroupedOperation(activeRow, activeCol);
   const items = [];
@@ -2458,11 +2454,11 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     const targetRanges = groupedRangesForSheet(sheet, sheetIndex, selectionBeforeRanges, activeRow, activeCol);
     const targets = uniqueEditableTargetsForRanges(sheet, targetRanges, { sheetIndex });
     if (!targets.length) continue;
-    const invalid = options.skipValidation ? null : targets.find((target) => !validateCellInput(sheet, target.row, target.col, content).valid);
+    const invalid = prepareCellTargets(sheet, targets, value, options);
     if (invalid) {
-      const validation = validateCellInput(sheet, invalid.row, invalid.col, content);
+      const validation = validateCellInput(sheet, invalid.row, invalid.col, invalid.input.content);
       if (sheetIndex === state.activeSheetIndex) {
-        showValidationErrorForCell(invalid.row, invalid.col, content, validation);
+        showValidationErrorForCell(invalid.row, invalid.col, invalid.input.content, validation);
       } else {
         showMessageBox(`${sheet.name}!${columnName(invalid.col)}${invalid.row}\n${validation.message || "入力した値は、このセルに設定されている入力規則に違反しています。"}`, {
           title: validation.title || "Cht WebSheet",
@@ -2487,7 +2483,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
-      item.targets.forEach((target) => writeCellContent(item.sheet, item.sheetId, target.row, target.col, content, options));
+      item.targets.forEach((target) => writeCellContent(item.sheet, item.sheetId, target.row, target.col, target.input.content, target.input.options));
     });
     refreshChartsForGroupedRanges(items);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
@@ -2526,8 +2522,9 @@ function commitCellValue(row, col, value, options = {}) {
   if (!options.skipSheetGroup && commitCellValueToSheetGroup(row, col, value, options)) return;
   if (!ensureEditableRangeForProtection(sheet, selectionRangeFromPoints({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col }), "変更")) return;
   const sheetId = getSheetId(sheet.name);
-  const content = options.agentInput ? options.agentInput.content : coerceCellInput(sheet, row, col, value, options);
-  options = inputWriteOptions(value, options);
+  const prepared = prepareCellInput(sheet, row, col, value, options);
+  const content = prepared.content;
+  options = prepared.options;
   const validation = options.skipValidation ? { valid: true } : validateCellInput(sheet, row, col, content);
   if (!validation.valid) {
     showValidationErrorForCell(row, col, content, validation);
@@ -2685,14 +2682,17 @@ function rejectInvalidCellInput(row, col) {
 
 
 function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
-  if (sheet?.protection?.enabled) assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
+  assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
-  const target = sheet.cells[cellKey(row, col)];
+  const target = sheet.cells[cellKey(row, col)] ?? inheritedCell(sheet, row, col);
   const value = options.workbookValue ? content : formulaEngineValueForCell(target, content);
   if (options.workbookValue) content = modelLiteral(value, target?.numFmt);
   const input = options.literal ? engineLiteral(value) : value;
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
+  // ISFORMULA / FORMULATEXT observe model metadata synchronously while
+  // HyperFormula propagates this edit, even if the result did not change.
+  updateCellModel(sheet, row, col, content, options);
   beforeArrayEdit(sheet,row,col,input);
   try {
     state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(input, formulaEngineSheetIndex(sheet), { row, col })]]);
@@ -2702,7 +2702,6 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   } finally {
     afterArrayEdit(sheet);
   }
-  updateCellModel(sheet, row, col, content, options);
   if (state.model?.calcProperties?.iterate) state.hf = buildFormulaEngine(state.model);
   else if (!formulaEngineError) syncArrayDependents(state.hf, state.model, { sheet, row, col });
   if (formulaEngineError) {
@@ -2843,23 +2842,37 @@ function coerceUserInput(input, options = {}) {
 
 
 
-function inputWriteOptions(value, options) {
-  return !options.agentInput && typeof value === "string" && value.trimStart().startsWith("'")
-    ? { ...options, literal: true }
-    : options;
+// All text entry points resolve the destination format before parsing.
+// An explicitly typed operation (including Agent writes) already has a type.
+function prepareCellInput(sheet, row, col, input, options = {}) {
+  if (options.agentInput) return { content: options.agentInput.content, options };
+  const cell = sheet?.cells?.[cellKey(row, col)] ?? inheritedCell(sheet, row, col);
+  const text = String(input ?? "");
+  const asText = cell?.numFmt?.trim() === "@";
+  const quoted = (asText || options.preserveWhitespace ? text : text.trimStart()).startsWith("'");
+  if (asText || quoted) {
+    const content = quoted ? (asText ? text.slice(1) : coerceUserInput(input, options)) : text || null;
+    return { content, options: { ...options, literal: true } };
+  }
+  const serial = editedDateSerialForCell(cell, input);
+  const content = serial ?? modelLiteral(coerceUserInput(input, options), cell?.numFmt);
+  return { content, options };
 }
 
 function coerceCellInput(sheet, row, col, input, options = {}) {
-  const cell = sheet?.cells?.[cellKey(row, col)];
-  const dateSerial = editedDateSerialForCell(cell, input);
-  if (dateSerial != null) return dateSerial;
-  return modelLiteral(coerceUserInput(input, options), cell?.numFmt);
+  return prepareCellInput(sheet, row, col, input, options).content;
 }
 
-
+function prepareCellTargets(sheet, targets, value, options) {
+  for (const target of targets) {
+    target.input = prepareCellInput(sheet, target.row, target.col, value, options);
+  }
+  return options.skipValidation ? null : targets.find(({row, col, input}) =>
+    !validateCellInput(sheet, row, col, input.content).valid);
+}
 
 function editedDateSerialForCell(cell, input) {
-  if (!cell || cell.formula || cell.dataTableFormula || !isDateFormat(cell.numFmt) || isElapsedTimeFormat(cell.numFmt) || input == null || typeof input === "object") {
+  if (!cell || cell.dataTableFormula || !isDateFormat(cell.numFmt) || isElapsedTimeFormat(cell.numFmt) || input == null || typeof input === "object") {
     return null;
   }
   const text = String(input).trim();
@@ -3743,6 +3756,7 @@ export {
   closeStatusBarContextMenuOnOutsidePointer,
   closeValidationInputMessagePopup,
   coerceCellInput,
+  prepareCellInput,
   coerceUserInput,
   commitActiveCellValueToSelection,
   commitCellValue,

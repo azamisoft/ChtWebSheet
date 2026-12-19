@@ -46,11 +46,41 @@ export function registerTracking(Plugin, any) {
   };
 }
 
+// The numeric result is insufficient for metadata dependencies. Retain
+// the identity actually seen by each reader, separate from both its
+// result and the cache we later serialize. Never persist these receipts.
+export function observeFormulaIdentity(graph, at, ast, ref, text) {
+  if (!ref || !graph || !at) return;
+  const tracker = run(graph);
+  tracker.identities ??= new Map();
+  const key = id(at);
+  if (!tracker.identities.has(key)) tracker.identities.set(key, new Map());
+  tracker.identities.get(key).set(ast, {
+    sheet: ref.sheet, key: ref.row + ":" + ref.col, text,
+    observed: text ? ref.cell?.formula || "" : !!ref.cell?.formula,
+  });
+}
+
+export function resetFormulaReads(graph, at) {
+  runs.get(graph)?.identities?.delete(id(at));
+}
+
+export function formulaReadsCurrent(hf, at) {
+  const reads = runs.get(hf?.dependencyGraph)?.identities?.get(id(at));
+  if (!reads) return true;
+  for (const {sheet, key, text, observed} of reads.values()) {
+    const formula = sheet.cells[key]?.formula || "";
+    if ((text ? formula : !!formula) !== observed) return false;
+  }
+  return true;
+}
+
 export function forgetCalculation(hf, at) {
   const state = runs.get(hf?.dependencyGraph);
   if (!state) return;
   if (state.validated) state.edits.set(id(at), at);
   const key = id(at);
+  state.identities?.delete(key);
   state.pending.delete(key);
   state.bound.delete(key);
   state.invalid.delete(key);

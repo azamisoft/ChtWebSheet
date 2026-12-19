@@ -1,7 +1,7 @@
 import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
-import { registerTracking } from "./calculation-state.js";
+import { registerTracking, resetFormulaReads } from "./calculation-state.js";
 import { matrixFunction } from "./reference-compiler.js";
 import { calculationError, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
@@ -102,6 +102,8 @@ export function registerExcelFunctions(Plugin, api) {
     vectorizationForbidden: true,
   };
   Plugin.prototype.resultCell = function (ast, context) {
+    // A lazy branch can stop reading its previous reference.
+    resetFormulaReads(this.dependencyGraph, context.formulaAddress);
     const value = this.evaluateAst(ast.args[0], context);
     return value === EmptyValue ? 0 : value;
   };

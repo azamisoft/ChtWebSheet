@@ -1,3 +1,4 @@
+import { splitsSpill } from "../formula/excel-arrays.js";
 import { lockedCell, writableRange } from "../workbook/write-policy.js";
 import { addQuickCondition } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1747,7 +1748,11 @@ function showProtectedSheetMessage(message = "変更しようとしているセ�
 
 
 
-function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更") {
+function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更", writesContent = true) {
+  if (writesContent && splitsSpill(sheet, range)) {
+    setStatus("配列の一部は変更できません。先頭のセルを選択してください。");
+    return false;
+  }
   if (!isSheetProtected(sheet)) return true;
   if (!rangeHasLockedCellsForProtection(sheet, range)) return true;
   showProtectedSheetMessage(`保護されたシート上のロックされたセルは${actionLabel}できません。シート保護を解除するか、セルのロックを解除してください。`);
@@ -1756,7 +1761,11 @@ function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更") 
 
 
 
-function ensureEditableRangesForProtection(sheet, ranges, actionLabel = "変更") {
+function ensureEditableRangesForProtection(sheet, ranges, actionLabel = "変更", writesContent = true) {
+  if (writesContent && ranges.some(range => splitsSpill(sheet, range))) {
+    setStatus("配列の一部は変更できません。先頭のセルを選択してください。");
+    return false;
+  }
   if (!isSheetProtected(sheet)) return true;
   if (!rangesHaveLockedCellsForProtection(sheet, ranges)) return true;
   showProtectedSheetMessage(`保護されたシート上のロックされたセルは${actionLabel}できません。シート保護を解除するか、セルのロックを解除してください。`);

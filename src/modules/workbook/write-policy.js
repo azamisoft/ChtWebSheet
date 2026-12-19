@@ -1,3 +1,4 @@
+import { splitsSpill } from "../formula/excel-arrays.js";
 import { protectionAt } from "./excel-style-state.js";
 import { rangePermitted } from "./excel-permissions.js";
 
@@ -33,6 +34,7 @@ export function writableRange(sheet, range, permission) {
 }
 
 export function assertWritable(sheet, range, permission) {
+  if (!permission && splitsSpill(sheet, range)) throw new WriteDenied("配列の一部は変更できません。");
   if (!writableRange(sheet, range, permission))
     throw new WriteDenied(permission ? "保護されたシートではこの操作は許可されていません。" : undefined);
 }

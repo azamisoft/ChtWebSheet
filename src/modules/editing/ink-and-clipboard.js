@@ -1,3 +1,4 @@
+import { modelLiteral } from "../workbook/typed-values.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2992,8 +2993,13 @@ function excelHtmlClipboardFromHtml(html, fallbackText = "") {
         ...excelHtmlStyleForElement(cellElement, classStyles),
       };
       const text = excelHtmlCellText(cellElement);
-      const raw = excelHtmlCellRawValue(cellElement, text);
-      const cellModel = excelHtmlCellModelFromStyle(cellStyle, text, raw);
+      const format = excelHtmlNumberFormat(cellStyle);
+      const hasFormula = excelHtmlAttribute(cellElement, "fmla") || excelHtmlAttribute(cellElement, "formula");
+      const typedText = !hasFormula && (format === "@" || cellElement.hasAttribute("x:str") ||
+        excelHtmlAttribute(cellElement, "str") !== "");
+      const raw = typedText ? excelHtmlAttribute(cellElement, "str") || text : excelHtmlCellRawValue(cellElement, text);
+      const literal = typedText || (!hasFormula && text.startsWith("'"));
+      const cellModel = excelHtmlCellModelFromStyle(cellStyle, text, modelLiteral(raw, format), literal);
       cellModel.row = row;
       cellModel.col = col;
       cellEntries.push(cellModel);
@@ -3215,8 +3221,6 @@ function excelHtmlCellRawValue(cellElement, text) {
     const number = Number(String(numeric).replace(/,/g, ""));
     if (Number.isFinite(number)) return number;
   }
-  const explicitString = excelHtmlAttribute(cellElement, "str");
-  if (explicitString !== "") return explicitString;
   if (text === "") return null;
   return coerceUserInput(text, { preserveWhitespace: String(text) !== String(text).trim() });
 }
@@ -3236,7 +3240,7 @@ function excelHtmlAttribute(element, localName) {
 
 
 
-function excelHtmlCellModelFromStyle(style, text, raw) {
+function excelHtmlCellModelFromStyle(style, text, raw, literal = false) {
   const css = {};
   const fontFamily = cssFontFamilyForModel(styleValue(style, "font-family"));
   if (fontFamily) css.fontFamily = fontFamily;
@@ -3269,12 +3273,12 @@ function excelHtmlCellModelFromStyle(style, text, raw) {
     css.overflowWrap = "anywhere";
   }
 
-  const formula = typeof raw === "string" && raw.startsWith("=");
+  const formula = !literal && typeof raw === "string" && raw.startsWith("=");
   const model = {
     raw,
     formula: formula ? raw : null,
     cached: formula ? null : raw,
-    display: formula || raw == null ? "" : String(text ?? raw),
+    display: formula || raw == null ? "" : String(literal ? raw : text ?? raw),
     css,
     hasFill: Boolean(css.backgroundColor),
     hasFontColor: Boolean(css.color),

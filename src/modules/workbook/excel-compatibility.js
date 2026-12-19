@@ -2,7 +2,8 @@ import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties }
 import { spillFor } from "../formula/excel-arrays.js";
 import { rememberSerials, verifyValueSemantics } from "./excel-value-audit.js";
 import {verifyExportedStyles} from "./excel-style-audit.js";
-import { trustedCalculation } from "../formula/calculation-state.js";
+import { excelFunctionNames } from "../formula/excel-functions.js";
+import { trustedCalculation, formulaReadsCurrent } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
 import { roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
@@ -360,6 +361,14 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
       columnName, mac, spillFor, errorCode,
+      expectedFormula(cell) {
+        if (!cell.dataTableFormula) return excelFunctionNames(cell.formula.replace(/^=/, ""), true);
+      },
+      currentReads(sheet, cell) {
+        return model.calcProperties?.calcMode === "manual" || formulaReadsCurrent(state.hf, {
+          sheet: getSheetId(sheet.name), row: cell.row - 1, col: cell.col - 1,
+        });
+      },
       expectedCache(sheet, cell) {
         // Manual calculation may intentionally retain an older result.
         if (model.calcProperties?.calcMode === "manual" || cell.dataTableFormula) return;
