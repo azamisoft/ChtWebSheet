@@ -1,4 +1,4 @@
-import { tableBlankCheck, verifySheetTables, verifyRecordSort } from "./excel-table-audit.js";
+import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
@@ -245,6 +245,8 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
       verifyRecordSort(sheet, source, loss, columnName, parse);
       await verifySheetTables(zip, sheet, index, source, loss, columnName, parse, api.serializeFormula, tableOwners);
+      if (sheet.tables?.length && api.validationBlock)
+        verifyTableRules(sheet, source, api.validationBlock, loss, parse);
       // Parse bounded batches of relevant rich / array cells. A per-cell
       // DOMParser call is expensive for a long spill, and full worksheet
       // parsing would duplicate large sparse workbooks.

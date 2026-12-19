@@ -1,3 +1,5 @@
+import { rebindMovedTables } from "./table-move.js";
+import { tableKey } from "../workbook/table-identity.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { compactTableReference, coversBand, offsetReference, transformReferences } from "../formula/reference-transform.js";
 import { EXCEL_MAX_ROWS, EXCEL_MAX_COLS } from "../../app-core.js";
@@ -2124,7 +2126,9 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
               context.action === "insert" && context.axis === "row" && table.range &&
               context.start === table.range.top + (table.showHeaderRow === false ? 0 : 1)) return;
           const formula = String(column[field]);
-          const shifted = shiftFormulaReferencesForStructureChange(formula.startsWith("=") ? formula : `=${formula}`, context, sheetIndex);
+          const carried = move?.tables?.has(tableKey(table.name || table.displayName));
+          const shifted = shiftFormulaReferencesForStructureChange(formula.startsWith("=") ? formula : "=" + formula,
+            carried ? { ...context, carried } : context, sheetIndex);
           const normalized = shifted.startsWith("=") ? shifted.slice(1) : shifted;
           if (normalized !== column[field]) {
             column[field] = normalized;
@@ -2519,7 +2523,8 @@ function referenceFormulaTextLooksLikeReference(formula) {
 
 function shiftFormulaReferencesForStructureChange(formula, context, ownerSheetIndex) {
   if (typeof formula !== "string" || !formula || !context) return formula;
-  if (context.move) return moveFormulaReferences(formula, context.move, ownerSheetIndex, context.carried);
+  if (context.move) return rebindMovedTables(
+    moveFormulaReferences(formula, context.move, ownerSheetIndex, context.carried), context.move);
   const targetSheet = state.model?.sheets?.[context.targetSheetIndex];
   if (!targetSheet) return formula;
   return transformReferences(formula, formulaReferenceTokensInText(formula), token => {

@@ -67,16 +67,20 @@ export function styleExpectations(sheet, columnName) {
   });
   for (const cell of Object.values(sheet.cells || {})) {
     if (!cell) continue;
+    const numFmt = cell.numFmt && cell.numFmt !== "General" && sheet.tables?.some(({range:r}) =>
+      r && r.top <= cell.row && cell.row <= r.bottom && r.left <= cell.col && cell.col <= r.right)
+      ? cell.numFmt : undefined;
     const protection = cell.protection;
     const diagonal = cell.excelDecoration?.diagonal,
       fill = retainedFill(cell),
       tooltip = retainedTooltip(cell);
     const axis = rows.size || cols.size ? axisStyle(sheet, cell.row, cell.col) : null;
-    if (!protection && !diagonal && !fill && tooltip == null && !axis?.native?.protection) continue;
+    if (!numFmt && !protection && !diagonal && !fill && tooltip == null && !axis?.native?.protection) continue;
     const addr = columnName(cell.col) + cell.row;
     if (tooltip != null) tips.set(addr, tooltip);
-    if (protection || diagonal || fill || axis?.native?.protection)
+    if (numFmt || protection || diagonal || fill || axis?.native?.protection)
       cells.set(addr, {
+        numFmt,
         protection: protection ?? (Object.hasOwn(cell, "protection") ? {} : axis?.native?.protection),
         border: { diagonal },
         fill,

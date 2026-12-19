@@ -1,3 +1,4 @@
+import { deleteTableRows } from "../workbook/table-state.js";
 import { checkEdit, editIntent, planFormula } from "../workbook/edit-intent.js";
 import { coversBand } from "../formula/reference-transform.js";
 import { excelSerial1900To1904, workbookUses1904DateSystem } from "../ui/help-and-utilities.js";
@@ -64,6 +65,7 @@ import {
   normalizeColorValue,
 } from "./ink-and-clipboard.js";
 import {
+  applyClipboardTableEdit,
   clearCutSourceAfterInternalPaste,
   cutPasteHistorySheetIndexes,
   prepareCutPaste,
@@ -604,7 +606,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
         right: range.left + merge.right - 1,
       });
     });
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
     clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -674,7 +676,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
-  if (!prepareCutPaste(clipboard, targetRange)) return;
+  if (!prepareCutPaste(clipboard, targetRange, { mode: "values", operation: "none" })) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
   const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length;
@@ -705,7 +707,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
         changed += 1;
       }
     }
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
     clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -1470,7 +1472,8 @@ function shiftTablesForRows(sheet, startRow, amount, action, band = null) {
       checkReportDestination(table,nextRange);
       if (!nextRange) rebindTableReferences(sheet, table, { destroyed: true });
       if (!nextRange) { rebindTableControls(table,null); return null; }
-      const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
+      const resized = action === "delete" ? deleteTableRows(table, startRow, amount, shiftFormulaReferences) : table;
+      const nextTable = { ...resized, range: nextRange, ref: rangeToLabel(nextRange) };
       if (table.autoFilterState?.range) {
         const nextFilterRange = shiftRangeRows(table.autoFilterState.range, startRow, amount, action);
         nextTable.autoFilterState = {

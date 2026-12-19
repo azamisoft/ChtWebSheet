@@ -1,3 +1,4 @@
+import { activeTable, totalColumn } from "./table-state.js";
 import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
 import { errorCode } from "../formula/excel-values.js";
 import { storedFormula, storedScalar } from "./cell-content.js";
@@ -1823,7 +1824,7 @@ function excelModelTableLookup(model) {
       // sheet. Use it only when the model has no explicit identifier.
       const names = [table.name, table.displayName].filter(Boolean).map(tableIdentifier);
       if (!names.length) names.push("Table" + (tableIndex + 1));
-      entries.push({ sheetIndex, sheet, table, tableIndex, ref, names });
+      entries.push({ sheetIndex, sheet, table: activeTable(sheet, table), tableIndex, ref, names });
     });
   });
   return { entries };
@@ -2043,13 +2044,13 @@ function excelTableCellValue(sheet, row, col, options = {}) {
 function excelTableColumnModel(sheet, table, offset) {
   const range = table.range;
   const col = range.left + offset;
-  const source = table.columns?.[offset] || {};
+  const source = totalColumn(sheet, table, offset);
   const headerText = source.name || (table.showHeaderRow !== false ? getDisplayForCell(sheet, getSheetId(sheet.name), range.top, col) : "") || `Column${offset + 1}`;
   const hiddenButtons = table.autoFilterState?.hiddenButtons || {};
   return {
     name: String(headerText || `Column${offset + 1}`),
     filterButton: table.showFilterButton !== false && hiddenButtons[col] !== true,
-    totalsRowLabel: source.totalsRowLabel || (offset === 0 ? "Total" : ""),
+    totalsRowLabel: source.totalsRowLabel || "",
     totalsRowFunction: excelTableTotalsFunction(source),
     ...(source.totalsRowFormula ? { totalsRowFormula: String(source.totalsRowFormula).replace(/^=/, "") } : {}),
   };

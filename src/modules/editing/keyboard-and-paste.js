@@ -1,3 +1,6 @@
+import { planTableMove } from "./table-move.js";
+import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
+import { setFilterHidden } from "../data/row-visibility.js";
 import { editIntent } from "../workbook/edit-intent.js";
 import { clipboardField } from "./clipboard-text.js";
 import { applyWorkbookReferenceShiftForStructureChange } from "./autofill.js";
@@ -24,6 +27,7 @@ import {
 import {
   cellHasDataForRegion,
   currentRegionFromPoint,
+  reapplyAutoFilter,
   openSelectedAutoFilterDropdown,
   sheetUsedRange,
   toggleAutoFilterForSelection,
@@ -180,6 +184,7 @@ import {
   redoLastOperation,
   sourceOffsetForPasteSpecial,
   undoLastOperation,
+  retainRangeLocks,
 } from "./structure-and-history.js";
 import {
   closeFormulaAutocomplete,
@@ -3451,7 +3456,8 @@ function cutSnapshot(sheet, range) {
     const { display, cached, ...properties } = cell;
     cells.push([properties, cached?.error && !cell.formula ? cached.error : null]);
   }
-  return JSON.stringify([cells, sheet.merges?.filter(m => rangesIntersect(m, range))]);
+  return JSON.stringify([cells, sheet.merges?.filter(m => rangesIntersect(m, range)),
+    sheet.tables?.filter(t => t.range && rangesIntersect(t.range, range))]);
 }
 
 function rememberCutSource(clipboard, sheet) {
@@ -3478,7 +3484,22 @@ function prepareCutPaste(clipboard, targetRange, special) {
     }
     return true;
   }
-  return ensureEditableRangeForProtection(sheet, range, "切り取り");
+  if (!ensureEditableRangeForProtection(sheet, range, "切り取り")) return false;
+  const destination = activeSheet();
+  const plan = planTableMove(sheet, destination, range, targetRange, special, table =>
+    isDeclaredTableRange(clipboard.sourceSheetIndex, table) ||
+    (sheet !== destination && state.model.sheets.some(s => s.tables?.some(t =>
+      t.pivotSource?.sourceTable && [table.name,table.displayName].includes(t.pivotSource.sourceTable)))));
+  if (plan === false) {
+    const lang = document.documentElement.lang;
+    showMessageBox(lang.startsWith("zh") ? "无法安全移动表格。请选中整张表，并粘贴到不与其他表重叠的区域。"
+      : lang.startsWith("en") ? "Cannot move this table safely. Select the entire table and a destination clear of other tables."
+      : "テーブルを安全に移動できません。テーブル全体と他のテーブルに重ならない貼り付け先を選択してください。",
+      { title: "Cht WebSheet" });
+    return false;
+  }
+  source.plan = plan;
+  return true;
 }
 
 function cutPasteHistorySheetIndexes(clipboard, targetSheetIndex = state.activeSheetIndex) {
@@ -3492,12 +3513,21 @@ function cutPasteHistorySheetIndexes(clipboard, targetSheetIndex = state.activeS
     Object.values(sheet.cells || {}).some(cell => cell?.formula || cell?.validation) ? [index] : []);
 }
 
+function applyClipboardTableEdit(clipboard, sheet, targetRange) {
+  // A whole table already owns its footprint. Running ordinary paste
+  // expansion here could rename its source headers or extend a neighbor.
+  if (cutSources.get(clipboard)?.plan) return { changed: false };
+  return applyTableRangeEditBehaviors(sheet, targetRange);
+}
+
 function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetIndex = state.activeSheetIndex, transpose = false) {
   if (!isInternalCutClipboard(clipboard)) return false;
   const sourceSheetIndex = Number(clipboard.sourceSheetIndex);
   const sourceSheet = state.model.sheets[sourceSheetIndex];
   const sourceRange = clipboard.sourceRange;
   const sameSheet = sourceSheetIndex === Number(targetSheetIndex);
+  const plan = cutSources.get(clipboard)?.plan;
+  const restoreLocks = retainRangeLocks(sourceSheet, sourceRange);
 
   sourceSheet.merges = (sourceSheet.merges || []).filter((merge) => {
     if (!rangesIntersect(merge, sourceRange)) return true;
@@ -3507,9 +3537,18 @@ function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetInd
     if (sameSheet && targetRange && isCellInRange(targetRange, row, col)) return;
     delete sourceSheet.cells[cellKey(row, col)];
   });
+  restoreLocks();
+  if (plan) {
+    for (let row = sourceRange.top; row <= sourceRange.bottom; row++) {
+      const model = sourceSheet.rows?.[row-1];
+      if (model?.filterHidden) setFilterHidden(model, false);
+    }
+    plan.apply(rangeToLabel);
+  }
   applyWorkbookReferenceShiftForStructureChange({
     targetSheetIndex: sourceSheetIndex,
     move: {
+      tables: plan?.names,
       from: { ...sourceRange, sheetIndex: sourceSheetIndex },
       to: { ...targetRange, sheetIndex: targetSheetIndex },
       sourceName: sourceSheet.name,
@@ -3517,6 +3556,10 @@ function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetInd
       transpose,
     },
   });
+  if (plan) {
+    if (!sameSheet) reapplyAutoFilter({ sheet:sourceSheet, sheetIndex:sourceSheetIndex, silent:true });
+    reapplyAutoFilter({ sheet:state.model.sheets[targetSheetIndex], sheetIndex:targetSheetIndex, silent:true });
+  }
   cutSources.delete(clipboard);
   state.internalClipboard = null;
   clearPersistedInternalClipboard();
@@ -3671,7 +3714,7 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
         }
       }
     }
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
     clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex, special.transpose);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -3736,6 +3779,7 @@ export {
   captureRangeForClipboard,
   clearCellEditDirectTyping,
   clearConsumedCutObjectClipboardLabel,
+  applyClipboardTableEdit,
   clearCutSourceAfterInternalPaste,
   clearSelectionAndStartEdit,
   clearWorkbookClipboardState,

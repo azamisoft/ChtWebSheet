@@ -1,6 +1,7 @@
+import { totalColumn } from "./table-state.js";
 import { tableKey } from "./table-identity.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
-import { child, children, relativePart, relsPath } from "./excel-xml.js";
+import { child, children, descendants, relativePart, relsPath } from "./excel-xml.js";
 
 // Bind through the sheet's relationships. Table part numbering can change
 // after an insertion and is not an identity. Check worksheet header values
@@ -96,7 +97,7 @@ export async function verifySheetTables(
     const seen = new Set();
     for (const [i, field] of fields.entries()) {
       const key = columnName(left + i) + top;
-      const metadata = table.columns?.[i];
+      const metadata = totalColumn(sheet, table, i);
       const expected = metadata?.name;
       const value = sheet.cells?.[top + ":" + (left + i)]?.raw;
       const actualName = field.getAttribute("name");
@@ -104,12 +105,19 @@ export async function verifySheetTables(
       seen.add(tableKey(actualName));
       if (expected && actualName !== expected) loss(key, "table field");
       if (header && expected && String(value ?? "") !== expected) loss(key, "table header");
+      if (
+        table.showTotalsRow &&
+        ((field.getAttribute("totalsRowFunction") || "none") !== (metadata.totalsRowFunction || "none") ||
+          (field.getAttribute("totalsRowLabel") || "") !== (metadata.totalsRowLabel || ""))
+      ) {
+        loss(columnName(left + i) + bottom, "table total binding");
+      }
       for (const tag of ["calculatedColumnFormula", "totalsRowFormula"]) {
         const formula = child(field, tag)?.textContent;
         const planned = metadata?.[tag];
         if (
           (formula && invalidFunctionSpelling(formula)) ||
-          (tag === "calculatedColumnFormula" && formula && !planned) ||
+          (formula && !planned && (tag === "calculatedColumnFormula" || table.showTotalsRow)) ||
           (planned &&
             (serializeFormula?.(String(planned).replace(/^=/, "")) ??
               functionSpelling(String(planned).replace(/^=/, ""), "xlsx")) !== formula)
@@ -131,26 +139,37 @@ export function verifyRecordSort(sheet, source, loss, columnName, parse) {
   const first = top + Number(!columns && !!sort.hasHeader);
   const start = left + Number(columns && !!sort.hasHeader);
   const ref = (x, y, endX, endY) => {
-    const a = columnName(x) + y, b = columnName(endX) + endY;
+    const a = columnName(x) + y,
+      b = columnName(endX) + endY;
     return a === b ? a : a + ":" + b;
   };
   const expected = ref(start, first, right, bottom);
   const text = source.match(/<(?:[\w.-]+:)?sortState\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?sortState>/)?.[0];
   const node = text && parse(text);
   const flag = (el, name) => /^(1|true)$/i.test(el.getAttribute(name));
-  if (!node || node.getAttribute("ref") !== expected ||
-      flag(node, "columnSort") !== columns || flag(node, "caseSensitive") !== !!sort.caseSensitive) {
+  if (
+    !node ||
+    node.getAttribute("ref") !== expected ||
+    flag(node, "columnSort") !== columns ||
+    flag(node, "caseSensitive") !== !!sort.caseSensitive
+  ) {
     loss(expected, "sort bounds");
     return;
   }
   const keys = children(node, "sortCondition");
-  if (keys.length !== sort.keys.length || sort.keys.some((key, i) => {
-    const actual = keys[i];
-    const keyRef = columns ? ref(start, key.row, right, key.row) : ref(key.col, first, key.col, bottom);
-    return actual.getAttribute("ref") !== keyRef ||
-      flag(actual, "descending") !== (key.direction === "desc") ||
-      (actual.getAttribute("sortBy") || "values") !== (key.sortOn || "values");
-  })) loss(expected, "sort keys");
+  if (
+    keys.length !== sort.keys.length ||
+    sort.keys.some((key, i) => {
+      const actual = keys[i];
+      const keyRef = columns ? ref(start, key.row, right, key.row) : ref(key.col, first, key.col, bottom);
+      return (
+        actual.getAttribute("ref") !== keyRef ||
+        flag(actual, "descending") !== (key.direction === "desc") ||
+        (actual.getAttribute("sortBy") || "values") !== (key.sortOn || "values")
+      );
+    })
+  )
+    loss(expected, "sort keys");
 }
 
 // Existing formulas and scalars are checked by the worksheet audit.
@@ -162,13 +181,13 @@ export function tableBlankCheck(sheet, columnName, loss) {
     if (!table.range || table.pivotSource || table.pivotNative) continue;
     const { top, bottom, left } = table.range;
     table.columns?.forEach((field, i) => {
-      if (!field?.calculatedColumnFormula) return;
+      if (!field?.calculatedColumnFormula && !table.showTotalsRow) return;
       const key = columnName(left + i);
       if (!columns.has(key)) columns.set(key, []);
       columns.get(key).push({
         col: left + i,
-        start: top + (table.showHeaderRow === false ? 0 : 1),
-        end: bottom - (table.showTotalsRow ? 1 : 0),
+        start: field.calculatedColumnFormula ? top + (table.showHeaderRow === false ? 0 : 1) : bottom,
+        end: bottom,
       });
     });
   }
@@ -183,4 +202,36 @@ export function tableBlankCheck(sheet, columnName, loss) {
     const cell = sheet.cells[row + ":" + field.col];
     if (cell?.raw == null && !cell?.formula && !cell?.hyperlink) loss(key, "table blank exception");
   };
+}
+
+// A validation belongs to addresses, not to the last cell copied from a
+// table. Compare the final part, including x14 rules, after OOXML patching.
+// The first point in sqref is significant for relative formulas.
+export function verifyTableRules(sheet, source, block, loss, parse) {
+  const expected = block(sheet, false) + block(sheet, true);
+  if (!expected && !source.includes("dataValidation")) return;
+  const bindings = (root) =>
+    descendants(root, "dataValidation")
+      .map((rule) => {
+        const range = rule.getAttribute("sqref") ?? child(rule, "sqref")?.textContent ?? "";
+        const attrs = [...rule.attributes]
+          .filter((a) => a.localName !== "sqref" && a.prefix !== "xmlns")
+          .map((a) => [a.localName, a.value])
+          .sort();
+        const formulas = ["formula1", "formula2"].map((key) => child(rule, key)?.textContent ?? "");
+        return JSON.stringify([!!rule.prefix, range.trim().split(/\s+/), attrs, formulas]);
+      })
+      .sort();
+  const wanted = bindings(
+    parse(
+      '<rules xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">' +
+        expected +
+        "</rules>",
+    ),
+  );
+  const actual = bindings(
+    parse(source.replace(/<(?:\w+:)?sheetData\b[^>]*>[\s\S]*?<\/(?:\w+:)?sheetData\s*>/, "<sheetData/>")),
+  );
+  if (wanted.length !== actual.length || wanted.some((value, i) => value !== actual[i]))
+    loss("sheet", "table validation bindings");
 }

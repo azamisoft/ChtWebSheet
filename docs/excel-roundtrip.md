@@ -10,6 +10,19 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Table state across edits and reloads
+
+Run `node --test scripts/tests/excel-table-state.test.mjs scripts/tests/excel-table-intent.test.mjs` against a fresh build to focus on table handling. These tests also run in the normal round-trip suite.
+
+The e3479dd audit contains 135 synthetic XLSX inputs and one XLSB control. Its 116 new inputs are in `scripts/tests/fixtures/excel-e3479dd/`. The field, cross-sheet, theme, percentage and binary controls reuse the corresponding excel-1192677 fixtures. The expected values in `matrix.json` come from the chosen inputs and operations. Keep those expectations independent of the application.
+
+- Check 24 dependent formulas for three total types and seven operations across two saves. For all 1,008 observations compare the grid, serialized formula, typed result, reopened grid and a fresh Calc run with worksheet caches removed. The second operation changes a detail amount only.
+- Check total labels, blank cells, literal overrides and custom formulas against the table definition. When the worksheet and an active total definition disagree, the worksheet cell wins. Never synthesize a formula over a blank exception. Keep inactive definitions on untouched tables.
+- Delete a header, first, middle, last or totals row and append a record where applicable. Verify both the live detail region and future calculated column template. Test structured references separately from A1 references.
+- Check adjacent formats and validation on both axes. Verify that 60 remains valid and 150 stays invalid in a cell restricted to integers between 1 and 99, including when the preceding row has no rule.
+- Move complete tables within and across sheets. Check third-sheet dependencies, references, filters, sort keys and history. Reject a partial header cut, a collision with another table, or an unsupported move before changing either region. A regular copy leaves the original table in place.
+- Inject conflicting formulas, labels, bounds and validation rules into package parts. Verify that the compatibility check reports the discrepancy. The XlsxWriter inputs and the isolated corrected XML copies cover a second writer and recovery from earlier contradictory exports.
+
 ## Table edits, exceptions and totals
 
 Run `node --test scripts/tests/excel-table-intent.test.mjs` after building. The normal round-trip suite includes these cases. The 1192677 audit used synthetic data. Its 144 XLSX inputs, XLSB control and four previously unreadable exports are in `scripts/tests/fixtures/excel-1192677`.

@@ -1,3 +1,4 @@
+import { excelWorksheetDataValidationsXml } from "./export-model-and-measurement.js";
 import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
 import { spillFor } from "../formula/excel-arrays.js";
 import { rememberSerials, verifyValueSemantics } from "./excel-value-audit.js";
@@ -361,7 +362,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     await verifyNativeProperties(zip, originals, report);
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
-      columnName, mac, spillFor, errorCode,
+      columnName, mac, spillFor, errorCode, validationBlock: excelWorksheetDataValidationsXml,
       ...(state.hf && !state.formulaEngineFallback && model.calcProperties?.calcMode !== "manual" && {
         convertText(text) {
           const value = state.hf.evaluator.interpreter.arithmeticHelper.coerceToMaybeNumber(text);

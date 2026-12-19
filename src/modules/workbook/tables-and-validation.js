@@ -1,3 +1,5 @@
+import { activeTable } from "./table-state.js";
+import { axisStyle } from "./excel-style-state.js";
 import { canExtendTable, columnEditPlan, uniformColumn } from "./table-write-plan.js";
 import { recordScope } from "../data/record-operations.js";
 import { functionSpelling } from "../formula/function-spelling.js";
@@ -861,7 +863,8 @@ function worksheetToModel(
   applyImportedTableVisualStyles(sheetModel, importedTables);
   // A calculatedColumnFormula is a default for future rows. Worksheet
   // cells are authoritative, including missing cells (blank exceptions).
-  applyImportedTableTotals(sheetModel, importedTables);
+  // A stale table definition must never revive a deleted or overwritten total.
+  sheetModel.tables = importedTables.map(table => activeTable(sheetModel, table));
   materializeImportedAutoFilterCriteria(sheetModel);
   compactSheetDefaultCellCss(sheetModel);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:postprocess:done`);
@@ -1245,73 +1248,6 @@ function importedTableStylePalette(styleName = "") {
 
 
 
-function applyImportedTableTotals(sheet, tables) {
-  (tables || []).forEach((table) => {
-    if (!table?.range || table.showTotalsRow !== true) return;
-    const totalRow = table.range.bottom;
-    const columns = tableColumnNamesForStructuredRef(sheet, table);
-    (table.columns || []).forEach((column, index) => {
-      const col = table.range.left + index;
-      if (col > table.range.right) return;
-      const label = String(column?.totalsRowLabel || "");
-      const fn = String(column?.totalsRowFunction || "").trim();
-      const existing = sheet.cells[cellKey(totalRow, col)];
-      if (label && !isOccupiedCell(existing)) {
-        setImportedTableTotalCell(sheet, totalRow, col, label);
-        return;
-      }
-      const customFormula = normalizeTableFormula(column?.totalsRowFormula || "");
-      if (customFormula && !existing?.formula) {
-        setImportedTableTotalCell(sheet, totalRow, col, customFormula);
-        return;
-      }
-      const formulaCode = totalsRowSubtotalCode(fn);
-      if (!formulaCode || existing?.formula) return;
-      const columnNameText = columns[index] || `Column${index + 1}`;
-      if (!columnNameText) return;
-      setImportedTableTotalCell(sheet, totalRow, col, `=SUBTOTAL(${formulaCode},[${columnNameText}])`);
-    });
-  });
-}
-
-
-
-function totalsRowSubtotalCode(functionName = "") {
-  switch (String(functionName || "").toLocaleLowerCase("en-US")) {
-    case "average":
-      return 101;
-    case "countnums":
-      return 102;
-    case "count":
-      return 103;
-    case "max":
-      return 104;
-    case "min":
-      return 105;
-    case "stddev":
-      return 107;
-    case "var":
-      return 110;
-    case "sum":
-      return 109;
-    default:
-      return null;
-  }
-}
-
-
-
-function setImportedTableTotalCell(sheet, row, col, content) {
-  const cell = ensureCellModel(sheet, row, col);
-  cell.raw = content;
-  cell.formula = typeof content === "string" && content.startsWith("=") ? content : null;
-  cell.cached = cell.formula ? null : content;
-  cell.display = cell.formula ? "" : String(content ?? "");
-  storeCellModelForSheet(sheet, cellKey(row, col), cell);
-}
-
-
-
 function tableEditMayChangeMetadata(sheet, row, col, content) {
   if (!sheet?.tables?.length) return false;
   return Boolean(
@@ -1617,6 +1553,15 @@ function tableLastDataRow(table) {
 
 function copyTableCellFormatting(sheet, sourceRow, sourceCol, targetRow, targetCol) {
   const source = sheet.cells[cellKey(sourceRow, sourceCol)];
+  const key = cellKey(targetRow, targetCol);
+  const prior = sheet.cells[key];
+  // Expansion is not a format paste. Do not overwrite existing data, an
+  // explicit style, axis inheritance, validation or effective protection.
+  if (isOccupiedCell(prior) || prior?.validation || prior?.numFmt || prior?.excelNative ||
+      prior?.hasFill || prior?.hasFontColor || prior?.excelDecoration || prior?.protection ||
+      Object.keys(prior?.css || {}).length || Object.keys(prior?.borders || {}).length ||
+      axisStyle(sheet, targetRow, targetCol) ||
+      sheet.deferredDataValidations?.some(item => item.ranges?.some(area => isCellInRange(area, targetRow, targetCol)))) return;
   const target = ensureCellModel(sheet, targetRow, targetCol);
   target.css = mutableCssObject(cloneJsonLikeValue(source?.css) || {});
   target.hasFill = Boolean(source?.hasFill);
@@ -3569,7 +3514,6 @@ export {
   anchorToModel,
   applyImportedDataValidationDetails,
   applyImportedTableFillIfEmpty,
-  applyImportedTableTotals,
   applyImportedTableVisualStyle,
   applyImportedTableVisualStyles,
   applyTableAutoExpansionForEdit,
@@ -3670,7 +3614,6 @@ export {
   sameAnchorPoint,
   sameWorksheetImagePlacement,
   scrollRecordFromTopLeftCell,
-  setImportedTableTotalCell,
   setTableRange,
   sharedStringForCell,
   shouldStoreCell,
@@ -3700,7 +3643,6 @@ export {
   tableRangeEditMayChangeMetadata,
   tableRangeExpansionTarget,
   topLeftCellFromScrollRecord,
-  totalsRowSubtotalCode,
   uniqueTableColumnName,
   unquoteFormulaDefinedName,
   unquoteFormulaStringLiteral,
