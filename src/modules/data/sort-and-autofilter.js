@@ -1,3 +1,4 @@
+import { recordScope, recordConflict, recordSlots, moveRecords } from "./record-operations.js";
 import { queryOutputRange } from "./query-output.js";
 import {setFilterHidden,unclassifiedHiddenRows,finishFilterImport} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
@@ -83,10 +84,8 @@ import {
   captureSheetForHistory,
   captureSheetsForHistory,
   cellEffectiveCss,
-  cloneCellModel,
+  restoreSheetFromHistory,
   cloneJsonLikeValue,
-  defaultColumnModel,
-  defaultRowModel,
   pushHistory,
   writeClonedCellContent,
 } from "../editing/structure-and-history.js";
@@ -1012,7 +1011,10 @@ function sortSelectionByActiveColumn(direction) {
   const context = selectedDataRange("並べ替え");
   if (!context) return;
   if (!ensureSheetProtectionPermission(context.sheet, "allowSort", "保護されたシートでは並べ替えを使用できません。")) return;
-  const active = state.selected?.sheetIndex === state.activeSheetIndex ? state.selected : null;
+  // Extending the selection moves its end, not the user's sort key.
+  const anchor = state.selectionStart || state.selectionAnchor;
+  const active = anchor?.sheetIndex === state.activeSheetIndex && isCellInRange(context.range, anchor.row, anchor.col)
+    ? anchor : state.selected?.sheetIndex === state.activeSheetIndex ? state.selected : null;
   const expandedRange = quickSortRangeFromSelection(context.sheet, context.range);
   if (sortSelectionByActiveColumnForSheetGroup(context, expandedRange, active, direction)) return;
   sortRangeByActiveColumn(context.sheet, expandedRange, active, direction);
@@ -1097,6 +1099,8 @@ function shouldShowSortExpansionWarning(sheet, selectedRange, expandedRange) {
 
 function quickSortRangeFromSelection(sheet, range, options = {}) {
   if (!sheet || !range) return range;
+  const scope = recordScope(sheet, range);
+  if (scope.error || scope.table) return scope.range || range;
   const point = options.activePoint || (state.selected?.sheetIndex === state.activeSheetIndex
     ? state.selected
     : { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left });
@@ -1200,10 +1204,12 @@ function openSortDialog(initialRange = null, skipExpansionWarning = false) {
   if (!context) return;
   if (!ensureSheetProtectionPermission(context.sheet, "allowSort", "保護されたシートでは並べ替えを使用できません。")) return;
   const { sheet } = context;
-  const range = skipExpansionWarning || !isSingleCellRange(context.range)
+  const scope = recordScope(sheet, context.range);
+  if (scope.error) return showMessageBox(scope.error, { title: "Cht WebSheet" });
+  const range = scope.table ? scope.range : skipExpansionWarning || !isSingleCellRange(context.range)
     ? context.range
     : quickSortRangeFromSelection(sheet, context.range);
-  if (!skipExpansionWarning && isSingleCellRange(context.range) && shouldShowSortExpansionWarning(sheet, context.range, range)) {
+  if (!scope.table && !skipExpansionWarning && isSingleCellRange(context.range) && shouldShowSortExpansionWarning(sheet, context.range, range)) {
     showMessageBox("選択範囲の周囲にデータが見つかりました。並べ替えの対象をどうしますか?", {
       title: "並べ替えの前に",
       tone: "warning",
@@ -1217,9 +1223,9 @@ function openSortDialog(initialRange = null, skipExpansionWarning = false) {
     return;
   }
   const storedSortState = sortStateForDialog(sheet, range);
-  const dialogRange = storedSortState?.range ? { ...storedSortState.range, sheetIndex: storedSortState.range.sheetIndex ?? state.activeSheetIndex } : range;
-  const orientation = storedSortState?.orientation === "columns" ? "columns" : "rows";
-  const hasHeader = storedSortState ? Boolean(storedSortState.hasHeader) : inferHeaderRow(sheet, dialogRange);
+  const dialogRange = !scope.table && storedSortState?.range ? { ...storedSortState.range, sheetIndex: storedSortState.range.sheetIndex ?? state.activeSheetIndex } : range;
+  const orientation = !scope.table && storedSortState?.orientation === "columns" ? "columns" : "rows";
+  const hasHeader = scope.table ? scope.hasHeader : storedSortState ? Boolean(storedSortState.hasHeader) : inferHeaderRow(sheet, dialogRange);
   const caseSensitive = Boolean(storedSortState?.caseSensitive);
   const sortLevels = storedSortState?.keys?.length
     ? sortDialogLevelsFromSortState(storedSortState, orientation)
@@ -1252,10 +1258,10 @@ function openSortDialog(initialRange = null, skipExpansionWarning = false) {
           <fieldset class="data-dialog-fieldset sort-direction-fieldset">
             <legend>方向</legend>
             <label class="data-dialog-check"><input type="radio" name="sortOrientation" data-data-field="sortOrientation" data-data-dialog-action="sort-orientation" value="rows" ${orientation === "rows" ? "checked" : ""} />上から下へ</label>
-            <label class="data-dialog-check"><input type="radio" name="sortOrientation" data-data-field="sortOrientation" data-data-dialog-action="sort-orientation" value="columns" ${orientation === "columns" ? "checked" : ""} />左から右へ</label>
+            <label class="data-dialog-check"><input type="radio" name="sortOrientation" data-data-field="sortOrientation" data-data-dialog-action="sort-orientation" value="columns" ${scope.table ? "disabled" : ""} ${orientation === "columns" ? "checked" : ""} />左から右へ</label>
           </fieldset>
         </div>
-        <label class="data-dialog-check"><input type="checkbox" data-data-field="header" data-data-dialog-action="sort-header-toggle" ${hasHeader ? "checked" : ""} /><span data-sort-header-label>${orientation === "columns" ? "先頭列をデータの見出しとして使用する" : "先頭行をデータの見出しとして使用する"}</span></label>
+        <label class="data-dialog-check"><input type="checkbox" data-data-field="header" data-data-dialog-action="sort-header-toggle" ${scope.table ? "disabled" : ""} ${hasHeader ? "checked" : ""} /><span data-sort-header-label>${orientation === "columns" ? "先頭列をデータの見出しとして使用する" : "先頭行をデータの見出しとして使用する"}</span></label>
         <div class="sort-level-grid" role="group" aria-label="並べ替え条件" data-sort-level-grid>
           ${sortDialogLevelGridHtml(sheet, dialogRange, orientation, hasHeader, state.dataDialog.sortLevels, state.dataDialog.sortActiveLevel)}
         </div>
@@ -1742,150 +1748,71 @@ function writeRelocatedCell(sheet, row, col, cell, dy, dx) {
   });
 }
 
-function sortRangeRowsByKeys(range, sortKeys, hasHeader = false, options = {}) {
-  if (options.orientation === "columns") {
-    return sortRangeColumnsByKeys(range, sortKeys, hasHeader, options);
+function relocateRecords(sheet, before, scope, sources, finish) {
+  try {
+    moveRecords(sheet, before, scope, sources, writeRelocatedCell, shiftFormulaReferences, finish);
+  } catch (error) {
+    restoreSheetFromHistory(sheet, before);
+    throw error;
   }
-  const sheet = options.sheet || activeSheet();
-  if (options.commitHistory !== false && !ensureSheetProtectionPermission(sheet, "allowSort", "保護されたシートでは並べ替えを使用できません。")) return false;
-  const firstRow = hasHeader ? range.top + 1 : range.top;
-  if (firstRow >= range.bottom) {
-    if (!options.quiet) showMessageBox("並べ替えるデータがありません。", { title: "Cht WebSheet" });
-    return false;
-  }
-  const activeKeys = (sortKeys || []).filter((item) => item?.col >= range.left && item.col <= range.right);
-  if (!activeKeys.length) {
-    if (!options.quiet) showMessageBox("並べ替えのキーを指定してください。", { title: "Cht WebSheet" });
-    return false;
-  }
-  if (!options.skipMergeCheck) {
-    const mergeConflict = sortDialogMergeConflict(sheet, range, "rows", hasHeader);
-    if (mergeConflict) {
-      if (!options.quiet) showMessageBox(mergeConflict, { title: "Cht WebSheet" });
-      return false;
-    }
-  }
-  const sheetBefore = options.commitHistory === false ? null : captureSheetForHistory(sheet);
-  const rows = [];
-  for (let row = firstRow; row <= range.bottom; row += 1) {
-    const cells = [];
-    for (let col = range.left; col <= range.right; col += 1) {
-      cells.push(cloneCellModel(sheet.cells[cellKey(row, col)]));
-    }
-    rows.push({
-      row,
-      cells,
-      rowModel: cloneRowModelForMove(sheet, row),
-      values: activeKeys.map((key) => ({
-        direction: key.direction === "desc" ? "desc" : "asc",
-        value: sortComparableValue(sheet, row, key.col, key),
-      })),
-    });
-  }
-  rows.sort((a, b) => {
-    for (let index = 0; index < activeKeys.length; index += 1) {
-      const blankResult = compareSortBlankValues(a.values[index].value, b.values[index].value);
-      if (blankResult != null) return blankResult;
-      const result = compareSortValues(a.values[index].value, b.values[index].value, options);
-      if (result !== 0) return result * (a.values[index].direction === "desc" ? -1 : 1);
-    }
-    return a.row - b.row;
-  });
-  rows.forEach((source, offset) => {
-    const targetRow = firstRow + offset;
-    sheet.rows[targetRow - 1] = cloneRowModelForMove(sheet, null, source.rowModel);
-    source.cells.forEach((cell, colOffset) => {
-      writeRelocatedCell(sheet, targetRow, range.left + colOffset, cell, targetRow - source.row, 0);
-    });
-  });
-  if (options.recordSortState !== false) {
-    sheet.sortState = normalizedSortStateForRows(range, activeKeys, hasHeader, options);
-    syncSortStateToMatchingTable(sheet);
-  }
-  if (options.commitHistory === false) return true;
-  commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} 並べ替え`, `${rangeToLabel(range)} を並べ替えました。`);
-  return true;
 }
 
-
+function sortRangeRowsByKeys(range, sortKeys, hasHeader = false, options = {}) {
+  const sheet = options.sheet || activeSheet();
+  const columns = options.orientation === "columns";
+  const scope = recordScope(sheet, range, hasHeader, { columns });
+  const reject = (message) => {
+    if (!options.quiet) showMessageBox(message, { title: "Cht WebSheet" });
+    return false;
+  };
+  if (scope.error) return reject(scope.error);
+  ({ range, hasHeader } = scope);
+  const slots = recordSlots(sheet, scope);
+  if (slots.length < 2) return reject("並べ替えるデータがありません。");
+  const activeKeys = (sortKeys || []).filter((key) => columns
+    ? key?.row >= range.top && key.row <= range.bottom
+    : key?.col >= range.left && key.col <= range.right);
+  if (!activeKeys.length || activeKeys.length !== sortKeys.length) return reject("並べ替えのキーを指定してください。");
+  const conflict = recordConflict(sheet, scope) ||
+    sortDialogMergeConflict(sheet, range, columns ? "columns" : "rows", hasHeader);
+  if (conflict) return reject(conflict);
+  const records = slots.map((index) => ({
+    index,
+    values: activeKeys.map((key) => columns
+      ? sortComparableValue(sheet, key.row, index, key)
+      : sortComparableValue(sheet, index, key.col, key)),
+  }));
+  records.sort((a, b) => {
+    for (let i = 0; i < activeKeys.length; i++) {
+      const av = a.values[i], bv = b.values[i];
+      const blank = compareSortBlankValues(av, bv);
+      if (blank != null) return blank;
+      const result = compareSortValues(av, bv, options);
+      if (result) return result * (activeKeys[i].direction === "desc" ? -1 : 1);
+    }
+    return a.index - b.index;
+  });
+  const before = options.before || captureSheetForHistory(sheet);
+  try {
+    relocateRecords(sheet, before, scope, records.map((item) => item.index), () => {
+      if (options.recordSortState === false) return;
+      const normalize = columns ? normalizedSortStateForColumns : normalizedSortStateForRows;
+      sheet.sortState = normalize(range, activeKeys, hasHeader, options);
+      syncSortStateToMatchingTable(sheet);
+    });
+  } catch (error) {
+    return reject(error.message);
+  }
+  if (options.commitHistory !== false) {
+    const label = rangeToLabel(range);
+    commitDataOperation(sheet, before, range, `${label} 並べ替え`, `${label} を${columns ? "左から右へ" : ""}並べ替えました。`);
+  }
+  return true;
+}
 
 function sortRangeColumnsByKeys(range, sortKeys, hasHeader = false, options = {}) {
-  const sheet = options.sheet || activeSheet();
-  if (options.commitHistory !== false && !ensureSheetProtectionPermission(sheet, "allowSort", "保護されたシートでは並べ替えを使用できません。")) return false;
-  const firstCol = hasHeader ? range.left + 1 : range.left;
-  if (firstCol >= range.right) {
-    if (!options.quiet) showMessageBox("並べ替えるデータがありません。", { title: "Cht WebSheet" });
-    return false;
-  }
-  const activeKeys = (sortKeys || []).filter((item) => item?.row >= range.top && item.row <= range.bottom);
-  if (!activeKeys.length) {
-    if (!options.quiet) showMessageBox("並べ替えのキーを指定してください。", { title: "Cht WebSheet" });
-    return false;
-  }
-  if (!options.skipMergeCheck) {
-    const mergeConflict = sortDialogMergeConflict(sheet, range, "columns", hasHeader);
-    if (mergeConflict) {
-      if (!options.quiet) showMessageBox(mergeConflict, { title: "Cht WebSheet" });
-      return false;
-    }
-  }
-  const sheetBefore = options.commitHistory === false ? null : captureSheetForHistory(sheet);
-  const columns = [];
-  for (let col = firstCol; col <= range.right; col += 1) {
-    const cells = [];
-    for (let row = range.top; row <= range.bottom; row += 1) {
-      cells.push(cloneCellModel(sheet.cells[cellKey(row, col)]));
-    }
-    columns.push({
-      col,
-      cells,
-      columnModel: cloneColumnModelForMove(sheet, col),
-      values: activeKeys.map((key) => ({
-        direction: key.direction === "desc" ? "desc" : "asc",
-        value: sortComparableValue(sheet, key.row, col, key),
-      })),
-    });
-  }
-  columns.sort((a, b) => {
-    for (let index = 0; index < activeKeys.length; index += 1) {
-      const blankResult = compareSortBlankValues(a.values[index].value, b.values[index].value);
-      if (blankResult != null) return blankResult;
-      const result = compareSortValues(a.values[index].value, b.values[index].value, options);
-      if (result !== 0) return result * (a.values[index].direction === "desc" ? -1 : 1);
-    }
-    return a.col - b.col;
-  });
-  columns.forEach((source, offset) => {
-    const targetCol = firstCol + offset;
-    sheet.columns[targetCol - 1] = cloneColumnModelForMove(sheet, null, source.columnModel);
-    source.cells.forEach((cell, rowOffset) => {
-      writeRelocatedCell(sheet, range.top + rowOffset, targetCol, cell, 0, targetCol - source.col);
-    });
-  });
-  if (options.recordSortState !== false) {
-    sheet.sortState = normalizedSortStateForColumns(range, activeKeys, hasHeader, options);
-    syncSortStateToMatchingTable(sheet);
-  }
-  if (options.commitHistory === false) return true;
-  commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} 並べ替え`, `${rangeToLabel(range)} を左から右へ並べ替えました。`);
-  return true;
+  return sortRangeRowsByKeys(range, sortKeys, hasHeader, { ...options, orientation: "columns" });
 }
-
-
-
-function cloneRowModelForMove(sheet, row, sourceModel = null) {
-  const model = sourceModel || (Number.isFinite(Number(row)) ? sheet?.rows?.[Number(row) - 1] : null);
-  return { ...defaultRowModel(sheet), ...(model || {}) };
-}
-
-
-
-function cloneColumnModelForMove(sheet, col, sourceModel = null) {
-  const model = sourceModel || (Number.isFinite(Number(col)) ? sheet?.columns?.[Number(col) - 1] : null);
-  return { ...defaultColumnModel(sheet), ...(model || {}) };
-}
-
-
 
 function normalizedSortStateForRows(range, sortKeys, hasHeader = false, options = {}) {
   return {
@@ -1967,11 +1894,12 @@ function sortComparableValue(sheet, row, col, sortKey = "values") {
     : workbookLiteral(cell) ?? cell?.cached ?? cellDisplayText(cell);
   if (value == null || String(value).trim() === "") return { type: "blank", value: "" };
   if (typeof value === "number") return { type: "number", value };
-  const rawDate = comparableDateSerial(value);
-  if (rawDate != null) return { type: "date", value: rawDate };
-  const text = String(value ?? "");
-  const numeric = Number(text.replace(/,/g, ""));
-  if (text.trim() && Number.isFinite(numeric)) return { type: "number", value: numeric };
+  if (value instanceof Date) return { type: "number", value: value.getTime() / 86400000 + 25569 };
+  if (typeof value === "boolean") return { type: "logical", value: Number(value) };
+  if (value?.error) return { type: "error", value: 0 };
+  // Never coerce numeric-looking strings. Keep calendar ordering within
+  // the existing text-date group, after real (including date) numbers.
+  const text = String(value);
   const date = comparableDateSerial(text);
   if (date != null) return { type: "date", value: date };
   const customRank = sortCustomListRank(sortKey?.customList, text);
@@ -2054,13 +1982,18 @@ function compareSortValues(a, b, options = {}) {
     if (a.type === "custom" && b.type === "custom") return a.value - b.value;
     return a.type === "custom" ? -1 : 1;
   }
+  if (a.type === "number" && b.type === "number") return a.value - b.value;
+  if (a.type === "number") return -1;
+  if (b.type === "number") return 1;
   if (a.type === "date" || b.type === "date") {
     if (a.type === "date" && b.type === "date") return a.value - b.value;
     return a.type === "date" ? -1 : 1;
   }
-  if (a.type === "number" && b.type === "number") return a.value - b.value;
-  if (a.type === "number") return -1;
-  if (b.type === "number") return 1;
+  if (a.type === "error" || b.type === "error") return Number(a.type === "error") - Number(b.type === "error");
+  if (a.type === "logical" || b.type === "logical") {
+    if (a.type === b.type) return a.value - b.value;
+    return a.type === "logical" ? 1 : -1;
+  }
   return a.value.localeCompare(b.value, "ja", {
     numeric: true,
     sensitivity: options.caseSensitive ? "variant" : "base",
@@ -2079,6 +2012,8 @@ function compareSortBlankValues(a, b) {
 
 
 function inferHeaderRow(sheet, range) {
+  const scope = recordScope(sheet, range);
+  if (scope.table) return scope.hasHeader && range.top === scope.range.top;
   if (range.bottom <= range.top) return false;
   let firstText = 0;
   let secondNumeric = 0;
@@ -2235,7 +2170,7 @@ function tableForAutoFilterRange(sheet, range) {
   if (!sheet?.tables?.length || !range) return null;
   return (sheet.tables || []).find((table) => {
     const tableRange = tableAutoFilterRange(table);
-    return tableRange && rangesEqual(tableRange, range);
+    return tableRange && rangeRectEquals(tableRange, range);
   }) || null;
 }
 
@@ -2788,10 +2723,23 @@ function reapplyAutoFilter(options = {}) {
     return;
   }
   const shouldRecordHistory = !options.silent && options.recordHistory !== false;
-  const sheetBefore = shouldRecordHistory ? captureSheetForHistory(sheet) : null;
-  let didSort = false;
-  if (sortState) didSort = applyStoredSortState(sheet, sortState);
-  if (options.includeSort && reapplyVisibleTableSorts(sheet, { skipSheetSortRange: true })) didSort = true;
+  const sorts = [];
+  if (options.includeSort && !restoringFilters.has(sheet)) {
+    if (sortState) sorts.push(sortState);
+    for (const { sortState: item } of visibleTableSortStates(sheet)) {
+      if (!sorts.some((prior) => rangeRectEquals(prior.range, item.range))) sorts.push(item);
+    }
+  }
+  const sheetBefore = shouldRecordHistory || sorts.length ? captureSheetForHistory(sheet) : null;
+  const didSort = sorts.length > 0;
+  for (const item of sorts) {
+    if (applyStoredSortState(sheet, item)) continue;
+    restoreSheetFromHistory(sheet, sheetBefore);
+    const message = "並べ替えを再適用できませんでした。範囲、保護、配列を確認してください。";
+    if (options.grouped) throw new Error(message);
+    if (!options.silent) showMessageBox(message, { title: "Cht WebSheet" });
+    return false;
+  }
   const range = filter?.range;
   if (range) {
     syncAutoFilterStateToMatchingTable(sheet);
@@ -2847,6 +2795,7 @@ function reapplyAutoFilterForSheetGroup(options = {}) {
   try {
     items.forEach((item) => reapplyAutoFilter({
       ...options,
+      grouped: true,
       silent: true,
       sheet: item.sheet,
       sheetIndex: item.sheetIndex,
@@ -2973,22 +2922,7 @@ function reapplyVisibleTableAutoFilters(sheet, options = {}) {
 
 
 
-function reapplyVisibleTableSorts(sheet, options = {}) {
-  const items = visibleTableSortStates(sheet, options);
-  if (!items.length) return false;
-  let didSort = false;
-  items.forEach((item) => {
-    if (
-      options.skipSheetSortRange &&
-      sheet?.sortState?.range &&
-      rangeRectEquals(sheet.sortState.range, item.sortState.range)
-    ) {
-      return;
-    }
-    if (applyStoredSortState(sheet, item.sortState)) didSort = true;
-  });
-  return didSort;
-}
+
 
 
 
@@ -3374,7 +3308,7 @@ function autoFilterColumnColors(sheet, col) {
 }
 
 export {
-  writeRelocatedCell,
+  relocateRecords,
   activateAutoFilterForHeaderCell,
   activateAutoFilterTable,
   activeWorkbookRefreshCount,
@@ -3418,8 +3352,6 @@ export {
   clearQueryPropertiesCredential,
   clearQueryRefreshTimers,
   clearSortStateFromMatchingTable,
-  cloneColumnModelForMove,
-  cloneRowModelForMove,
   comparableDateSerial,
   compareSortBlankValues,
   compareSortValues,
@@ -3470,7 +3402,6 @@ export {
   reapplyImportedAutoFiltersOnLoad,
   reapplyTableAutoFiltersOnLoad,
   reapplyVisibleTableAutoFilters,
-  reapplyVisibleTableSorts,
   refreshScheduledQuery,
   refreshStatusDialogHtml,
   refreshStatusRowHtml,

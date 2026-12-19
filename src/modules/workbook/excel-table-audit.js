@@ -91,3 +91,35 @@ export async function verifySheetTables(
   }
   if (actual.length) loss("A1", "unexpected table");
 }
+
+// sortState is emitted separately from the table parts. Compare the saved
+// body and each key against the model, independently of the XML writer.
+export function verifyRecordSort(sheet, source, loss, columnName, parse) {
+  const sort = sheet.sortState;
+  if (!sort?.range || !sort.keys?.length) return;
+  const columns = sort.orientation === "columns";
+  const { left, top, bottom, right } = sort.range;
+  const first = top + Number(!columns && !!sort.hasHeader);
+  const start = left + Number(columns && !!sort.hasHeader);
+  const ref = (x, y, endX, endY) => {
+    const a = columnName(x) + y, b = columnName(endX) + endY;
+    return a === b ? a : a + ":" + b;
+  };
+  const expected = ref(start, first, right, bottom);
+  const text = source.match(/<(?:[\w.-]+:)?sortState\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?sortState>/)?.[0];
+  const node = text && parse(text);
+  const flag = (el, name) => /^(1|true)$/i.test(el.getAttribute(name));
+  if (!node || node.getAttribute("ref") !== expected ||
+      flag(node, "columnSort") !== columns || flag(node, "caseSensitive") !== !!sort.caseSensitive) {
+    loss(expected, "sort bounds");
+    return;
+  }
+  const keys = children(node, "sortCondition");
+  if (keys.length !== sort.keys.length || sort.keys.some((key, i) => {
+    const actual = keys[i];
+    const keyRef = columns ? ref(start, key.row, right, key.row) : ref(key.col, first, key.col, bottom);
+    return actual.getAttribute("ref") !== keyRef ||
+      flag(actual, "descending") !== (key.direction === "desc") ||
+      (actual.getAttribute("sortBy") || "values") !== (key.sortOn || "values");
+  })) loss(expected, "sort keys");
+}

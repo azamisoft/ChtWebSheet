@@ -39,6 +39,7 @@ import {
 } from "../data/filter-and-text-tools.js";
 import {
   sortCustomListById,
+  tableForAutoFilterRange,
   tableSortStateForFilterRange,
   visibleTableSortStates,
 } from "../data/sort-and-autofilter.js";
@@ -1482,6 +1483,11 @@ function removeWorksheetAutoFilterAndSortStateXml(xml) {
 
 
 function excelAutoFilterXml(sheet = {}, exportContext = null) {
+  // A table filter is also exposed as the active filter in the UI. A
+  // second worksheet filter over those rows can make readers classify
+  // manually hidden rows as filtered, changing SUBTOTAL(9) after recalc.
+  const owner = tableForAutoFilterRange(sheet, sheet.autoFilter?.range);
+  if (owner && !owner.pivotNative && !owner.pivotSource && owner.showFilterButton !== false) return "";
   const sortState = sheet.sortState || tableSortStateForFilterRange(sheet, sheet.autoFilter?.range);
   return excelAutoFilterXmlForState(sheet.autoFilter, sortState, exportContext);
 }

@@ -1,3 +1,4 @@
+import { recordScope } from "../data/record-operations.js";
 import { functionSpelling } from "../formula/function-spelling.js";
 import { transformTableReferences, tableKey } from "./table-identity.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
@@ -777,6 +778,15 @@ function worksheetToModel(
       ? { range: excelAutoFilterRangeToModel(worksheet.autoFilter), criteria: {} }
       : null;
   const sortState = importedAutoFilter?.sortState ? cloneJsonLikeValue(importedAutoFilter.sortState) : null;
+  // A standalone OOXML sortState describes only the data body. Bind it
+  // to its owning table so later expansion and compaction resize it too.
+  if (sortState?.range && sortState.orientation !== "columns") {
+    const scope = recordScope({ tables: importedTables }, sortState.range);
+    if (scope.table && rangeRectEquals(scope.body, sortState.range)) {
+      sortState.range = scope.range;
+      sortState.hasHeader = scope.hasHeader;
+    }
+  }
   const protection = worksheetProtectionToModel(worksheet);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:sheet-model:start`);
   // Dynamic arrays store cached follower values as normal cells in OOXML.
@@ -2096,8 +2106,10 @@ function syncTableAutoFilterRanges(sheet, table, oldRange) {
   } else if (sheet.autoFilter?.range && (rangeRectEquals(sheet.autoFilter.range, previousFilterRange) || rangeRectEquals(sheet.autoFilter.range, oldRange))) {
     sheet.autoFilter.range = { ...sheet.autoFilter.range, ...nextFilterRange };
   }
-  if (sheet.sortState?.range && (rangeRectEquals(sheet.sortState.range, previousFilterRange) || rangeRectEquals(sheet.sortState.range, oldRange))) {
-    sheet.sortState.range = { ...sheet.sortState.range, ...nextFilterRange };
+  for (const sort of [sheet.sortState, sheet.autoFilter?.sortState, table.sortState, table.autoFilterState?.sortState]) {
+    if (sort?.range && (rangeRectEquals(sort.range, previousFilterRange) || rangeRectEquals(sort.range, oldRange))) {
+      sort.range = { ...sort.range, ...nextFilterRange };
+    }
   }
 }
 

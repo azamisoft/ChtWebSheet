@@ -1,3 +1,4 @@
+import { recordScope } from "../data/record-operations.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $fileSideMenu,
@@ -3220,7 +3221,8 @@ function selectedDataRange(action, options = {}) {
     const point = state.selected?.sheetIndex === state.activeSheetIndex
       ? state.selected
       : { sheetIndex: state.activeSheetIndex, row: materialized.top, col: materialized.left };
-    materialized = currentRegionFromPoint(activeSheet(), point) || materialized;
+    const owner = options.records && recordScope(activeSheet(), materialized).table;
+    materialized = owner ? { ...materialized, ...owner.range } : currentRegionFromPoint(activeSheet(), point) || materialized;
   }
   const cellCount = (materialized.bottom - materialized.top + 1) * (materialized.right - materialized.left + 1);
   const limit = options.limit || DATA_OPERATION_CELL_LIMIT;

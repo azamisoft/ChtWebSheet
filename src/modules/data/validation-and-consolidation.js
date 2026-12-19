@@ -1,3 +1,4 @@
+import { recordScope, recordConflict } from "./record-operations.js";
 import {shiftFormulaReferences} from "../editing/autofill.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -25,7 +26,7 @@ import {
   workbookRangeFromFormulaReference,
 } from "./filter-and-text-tools.js";
 import {
-  writeRelocatedCell,
+  relocateRecords,
   currentRegionFromPoint,
   inferHeaderRow,
   rangeHasUserData,
@@ -217,7 +218,7 @@ function shouldShowDataExpansionWarning(sheet, selectedRange, expandedRange) {
 function openRemoveDuplicatesDialog(initialRange = null) {
   const context = initialRange
     ? { sheet: activeSheet(), range: initialRange }
-    : selectedDataRange("重複の削除", { expandCurrentRegion: true });
+    : selectedDataRange("重複の削除", { expandCurrentRegion: true, records: true });
   if (!context) return;
   const { sheet, range } = context;
   if (range.bottom <= range.top) {
@@ -339,22 +340,7 @@ function selectedRemoveDuplicateColumnsFromDialog(dialog) {
 // selection also moves the remaining records and totals, without testing
 // them for equality or moving unrelated cells next to the table.
 function duplicateScope(sheet, range, hasHeader) {
-  const tables = (sheet.tables || []).filter(({ range: r, pivotSource, pivotNative }) =>
-    r && !pivotSource && !pivotNative && r.left <= range.right && r.right >= range.left &&
-      r.top <= range.bottom && r.bottom >= range.top);
-  const table = tables[0];
-  if (!table) return { range, hasHeader, last: range.bottom };
-  const r = table.range;
-  if (tables.length > 1 || range.left < r.left || range.right > r.right ||
-      range.top < r.top || range.bottom > r.bottom) {
-    return { error: "テーブルの内側にある範囲を選択してください。" };
-  }
-  return {
-    table,
-    range: { ...range, left: r.left, right: r.right, bottom: r.bottom },
-    last: Math.min(range.bottom, r.bottom - (table.showTotalsRow ? 1 : 0)),
-    hasHeader: table.showHeaderRow !== false && range.top === r.top,
-  };
+  return recordScope(sheet, range, hasHeader, { deduplicate: true });
 }
 
 function removeDuplicatesPreview(sheet, range, selectedCols, hasHeader) {
@@ -388,13 +374,20 @@ function removeDuplicateRows(range, selectedCols, hasHeader) {
     showMessageBox(mergeConflict, { title: "Cht WebSheet" });
     return;
   }
+  const conflict = recordConflict(sheet, scope);
+  if (conflict) return showMessageBox(conflict, { title: "Cht WebSheet" });
   const preview = collectRemoveDuplicateRows(sheet, scope, selectedCols);
   if (!preview.removed) {
     showMessageBox("重複する値は見つかりませんでした。", { title: "Cht WebSheet" });
     return;
   }
   const sheetBefore = captureSheetForHistory(sheet);
-  applyCollectedRemoveDuplicateRows(sheet, range, preview);
+  try {
+    applyCollectedRemoveDuplicateRows(sheet, range, preview, sheetBefore);
+  } catch (error) {
+    showMessageBox(error.message, { title: "Cht WebSheet" });
+    return;
+  }
   commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} 重複の削除`, `${preview.removed}個の重複値を削除しました。`);
   showMessageBox(`重複する値が ${preview.removed} 個見つかり、削除されました。\n一意の値が ${preview.remaining} 個残っています。`, { title: "Cht WebSheet" });
 }
@@ -402,7 +395,7 @@ function removeDuplicateRows(range, selectedCols, hasHeader) {
 
 
 function collectRemoveDuplicateRows(sheet, scope, selectedCols, capture = true) {
-  const { range, hasHeader, last, table } = scope;
+  const { range, hasHeader, last } = scope;
   const startRow = hasHeader ? range.top + 1 : range.top;
   const sheetId = getSheetId(sheet.name);
   const seen = new Set();
@@ -417,40 +410,25 @@ function collectRemoveDuplicateRows(sheet, scope, selectedCols, capture = true) 
       }
       seen.add(key);
     }
-    if (!capture) continue;
-    const cells = [];
-    for (let col = range.left; col <= range.right; col += 1) {
-      cells.push(cloneCellModel(sheet.cells[cellKey(row, col)]));
-    }
-    uniqueRows.push({ row, cells, rowModel: table ? null : removeDuplicatesCloneRowModel(sheet, row) });
+    if (capture) uniqueRows.push(row);
   }
-  return { startRow, uniqueRows, removed, table, remaining: seen.size };
+  return { scope, uniqueRows, removed, remaining: seen.size };
 }
 
-function applyCollectedRemoveDuplicateRows(sheet, range, collected) {
+function applyCollectedRemoveDuplicateRows(sheet, range, collected, before = captureSheetForHistory(sheet)) {
   if (!collected.removed) return;
-  const startRow = collected.startRow;
-  const height = range.bottom - startRow + 1;
-  for (let offset = 0; offset < height; offset += 1) {
-    const targetRow = startRow + offset;
-    const source = collected.uniqueRows[offset] || null;
-    const sourceCells = source?.cells || [];
-    if (source?.row === targetRow) continue;
-    if (!collected.table) sheet.rows[targetRow - 1] = source?.rowModel ? { ...defaultRowModel(sheet), ...source.rowModel } : defaultRowModel(sheet);
-    for (let col = range.left; col <= range.right; col += 1) {
-      writeRelocatedCell(sheet, targetRow, col, sourceCells[col - range.left] || null,
-        source ? targetRow - source.row : 0, 0);
+  const { scope, uniqueRows, removed } = collected;
+  const problem = recordConflict(sheet, scope);
+  if (problem) throw new Error(problem);
+  relocateRecords(sheet, before, scope, uniqueRows, () => {
+    if (scope.table) {
+      const old = scope.table.range;
+      setTableRange(scope.table, { ...old, bottom: old.bottom - removed });
+      syncTableAutoFilterRanges(sheet, scope.table, old);
     }
-  }
-  if (collected.table) {
-    const old = collected.table.range;
-    setTableRange(collected.table, { ...old, bottom: old.bottom - collected.removed });
-    syncTableAutoFilterRanges(sheet, collected.table, old);
-  }
-  internCellsInRange(sheet, range);
+    internCellsInRange(sheet, range);
+  });
 }
-
-
 
 function removeDuplicateRowsForSheetGroup(range, selectedCols, hasHeader) {
   const sheetIndexes = activeSheetGroupEditIndexes();
@@ -463,7 +441,7 @@ function removeDuplicateRowsForSheetGroup(range, selectedCols, hasHeader) {
     if (!targetRange) continue;
     const scope = duplicateScope(sheet, targetRange, hasHeader);
     if (!scope.error && !ensureEditableRangeForProtection(sheet, scope.range, "削除")) return true;
-    const mergeConflict = scope.error || removeDuplicatesMergeConflict(sheet, scope.range, scope.hasHeader);
+    const mergeConflict = recordConflict(sheet, scope) || removeDuplicatesMergeConflict(sheet, scope.range, scope.hasHeader);
     if (mergeConflict) {
       showMessageBox(`${sheet.name}：${mergeConflict}`, { title: "Cht WebSheet" });
       return true;
@@ -514,13 +492,6 @@ function removeDuplicatesMergeConflict(sheet, range, hasHeader = false) {
   const partial = merges.some((merge) => !rangeContains(dataRange, merge));
   if (partial) return "重複を削除するには、結合セルが選択範囲内に完全に含まれている必要があります。";
   return "結合セルを含む範囲から重複を削除することはできません。結合を解除してから実行してください。";
-}
-
-
-
-function removeDuplicatesCloneRowModel(sheet, row) {
-  const rowModel = sheet?.rows?.[row - 1];
-  return rowModel ? { ...rowModel } : defaultRowModel(sheet);
 }
 
 
@@ -3565,7 +3536,6 @@ export {
   relationshipUnavailableMessage,
   removeDuplicateRows,
   removeDuplicateRowsForSheetGroup,
-  removeDuplicatesCloneRowModel,
   removeDuplicatesComparableValue,
   removeDuplicatesFromSelection,
   removeDuplicatesMergeConflict,

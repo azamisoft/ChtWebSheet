@@ -1061,7 +1061,7 @@ function applyColorAutoFilterSort(col, target, color) {
   const range = sheet?.autoFilter?.range;
   const normalizedColor = normalizeSortColor(color);
   if (!sheet || !range || !col || !normalizedColor) return;
-  sortRangeRowsByKeys(
+  const sorted = sortRangeRowsByKeys(
     range,
     [{
       col,
@@ -1072,7 +1072,7 @@ function applyColorAutoFilterSort(col, target, color) {
     }],
     true,
   );
-  setStatus(`${columnName(col)}列を${target === "font" ? "フォントの色" : "セルの色"}で並べ替えました。`);
+  if (sorted) setStatus(`${columnName(col)}列を${target === "font" ? "フォントの色" : "セルの色"}で並べ替えました。`);
 }
 
 

@@ -1,3 +1,4 @@
+import { recordScope, recordConflict } from "../data/record-operations.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   COLUMN_HEADER_HEIGHT,
@@ -2861,14 +2862,17 @@ function applyCwsAgentSortRangeOp(op) {
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
-  ensureSheetSize(sheet, range.bottom, range.right);
-  const hasHeader = op.hasHeader === null ? inferHeaderRow(sheet, range) : Boolean(op.hasHeader);
+  const scope = recordScope(sheet, range, op.hasHeader ?? inferHeaderRow(sheet, range));
+  const problem = recordConflict(sheet, scope);
+  if (problem) throw new Error(problem);
+  Object.assign(range, scope.range);
+  const { hasHeader } = scope;
   const sheetBefore = captureSheetForHistory(sheet);
   const sorted = sortRangeRowsByKeys(
     range,
     [{ col: op.keyCol, direction: op.direction }],
     hasHeader,
-    { sheet, commitHistory: false, quiet: true },
+    { sheet, commitHistory: false, quiet: true, before: sheetBefore },
   );
   if (!sorted) {
     throw new Error("指定範囲を並べ替えできませんでした。");
@@ -3264,14 +3268,18 @@ function applyCwsAgentRemoveDuplicatesOp(op) {
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
+  const scope = recordScope(sheet, range, op.hasHeader ?? inferHeaderRow(sheet, range), { deduplicate: true });
+  const problem = recordConflict(sheet, scope);
+  if (problem) throw new Error(problem);
+  Object.assign(range, scope.range);
   if (!ensureEditableRangeForProtection(sheet, range, "重複の削除")) {
     throw new Error("保護されたセルを含む範囲では重複を削除できません。");
   }
-  const mergeConflict = removeDuplicatesMergeConflict(sheet, range, op.hasHeader);
+  const mergeConflict = removeDuplicatesMergeConflict(sheet, range, scope.hasHeader);
   if (mergeConflict) {
     throw new Error(mergeConflict);
   }
-  const collected = collectRemoveDuplicateRows(sheet, range, op.columns, op.hasHeader);
+  const collected = collectRemoveDuplicateRows(sheet, scope, op.columns);
   const selectionAfter = range;
   state.selected = { sheetIndex: op.sheetIndex, row: selectionAfter.top, col: selectionAfter.left };
   state.selectionRange = selectionAfter;
@@ -3303,7 +3311,7 @@ function applyCwsAgentRemoveDuplicatesOp(op) {
   }
 
   const sheetBefore = captureSheetForHistory(sheet);
-  applyCollectedRemoveDuplicateRows(sheet, range, collected);
+  applyCollectedRemoveDuplicateRows(sheet, range, collected, sheetBefore);
   commitDataOperationForSheet(
     op.sheetIndex,
     sheet,

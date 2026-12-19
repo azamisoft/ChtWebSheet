@@ -10,6 +10,16 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Record boundaries and movement
+
+After building, run `node --test scripts/tests/excel-record-operations.test.mjs`. The 90 synthetic inputs under `scripts/tests/fixtures/excel-e3dfcda` reproduce the boundary, protection, array, movement and field cases. The three cross-sheet cases, percentage, theme and XLSB controls share the inputs and interactions in `excel-reference-edits.test.mjs`.
+
+- Each of nine workbooks has 42 expected results after sorting and 42 more after reopening and editing a price. The 756 expectations in `matrix.json` are fixed independently of the editor. Compare the rendered grid, formula text, result types, caches and reopened values. A blank record inside a table stays within its bounds.
+- Strip formula caches before recalculating in a fresh Calc profile. For a table with no header, Calc 26.8 treats the first record as a header when interpreting structured references. Check the original CWS result, XML and reopened grid for all formulas. Check ordinary references in Calc on the exported workbook and all 42 formulas per round on a second copy with equivalent A1 references.
+- Try a selection inside one table, a selection that crosses two tables, a locked field in an otherwise unlocked body, a spill anchor and its followers. Recheck sort keys and body bounds after appending a row. A rejected operation must leave the records unchanged.
+- Verify that notes, links and validation move with records. Row visibility stays at its original coordinates. Check both the sorted amounts and an independent subtotal outside the selection. A duplicate worksheet filter over the table can change how a reader interprets hidden rows.
+- Inject invalid moves, a changed type, an altered axis, a moved boundary and incorrect saved sort instructions. Check the rejection or loss message. The two conflicting-header cases still require an explicit save warning.
+
 ## Table references, sorting and duplicate removal
 
 Run `node --test scripts/tests/excel-table-identity.test.mjs` against a current build. The 65 synthetic inputs in `scripts/tests/fixtures/excel-cff7166` cover the table and calendar cases. The four cross-sheet and percentage controls reuse the inputs in `excel-c484907`. The theme and binary controls use `excel-25adeb0`. The six control workbooks have identical Excel parts in both sets. Their interactions remain in `excel-reference-edits.test.mjs`.

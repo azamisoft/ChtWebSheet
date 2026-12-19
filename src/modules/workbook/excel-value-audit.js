@@ -1,4 +1,4 @@
-import { verifySheetTables } from "./excel-table-audit.js";
+import { verifySheetTables, verifyRecordSort } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
@@ -224,7 +224,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           }),
         );
       }
-      if (!expected.size && !sheet.tables?.length) continue;
+      if (!expected.size && !sheet.tables?.length && !sheet.sortState) continue;
       if (dates && epoch == null) {
         const book = parse(await zip.file("xl/workbook.xml").async("text"));
         epoch = /^(1|true)$/i.test(child(book, "workbookPr")?.getAttribute("date1904"));
@@ -242,6 +242,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         strings = part ? children(parse(part), "si") : [];
       }
       const source = await zip.file("xl/worksheets/sheet" + (index + 1) + ".xml").async("text");
+      verifyRecordSort(sheet, source, loss, columnName, parse);
       await verifySheetTables(zip, sheet, index, source, loss, columnName, parse, api.serializeFormula, tableOwners);
       // Parse bounded batches of relevant rich / array cells. A per-cell
       // DOMParser call is expensive for a long spill, and full worksheet
