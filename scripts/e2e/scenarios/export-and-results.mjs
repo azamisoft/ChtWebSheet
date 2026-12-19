@@ -843,10 +843,13 @@ async function runExportAndResults(scenarioState) {
 
 
   await page.keyboard.press("Enter");
-  keyboardNavigation.shortcutDate = await page.evaluate(() => {
-    const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-    return window.__webSheetDevCellModel?.(sheetName, 73, 9)?.raw || "";
-  });
+  Object.assign(keyboardNavigation, await page.evaluate(() => {
+    const sheetName = window.__webSheetDevWorkbookState().activeSheetName;
+    return {
+      shortcutDate: window.__webSheetDevCellDisplay(sheetName, 73, 9),
+      shortcutDateSerial: window.__webSheetDevCellModel(sheetName, 73, 9)?.raw,
+    };
+  }));
 
 
   await page.evaluate(() => window.__webSheetDevSelectRange?.(73, 10, 73, 10));
@@ -868,10 +871,13 @@ async function runExportAndResults(scenarioState) {
 
 
   await page.keyboard.press("Enter");
-  keyboardNavigation.shortcutTime = await page.evaluate(() => {
-    const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-    return window.__webSheetDevCellModel?.(sheetName, 73, 10)?.raw || "";
-  });
+  Object.assign(keyboardNavigation, await page.evaluate(() => {
+    const sheetName = window.__webSheetDevWorkbookState().activeSheetName;
+    return {
+      shortcutTime: window.__webSheetDevCellDisplay(sheetName, 73, 10),
+      shortcutTimeSerial: window.__webSheetDevCellModel(sheetName, 73, 10)?.raw,
+    };
+  }));
 
 
   await page.evaluate(() => window.__webSheetDevSelectRange?.(73, 25, 74, 26));

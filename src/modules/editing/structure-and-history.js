@@ -1,3 +1,4 @@
+import { clipboardRows } from "./clipboard-text.js";
 import { errorCode } from "../formula/excel-values.js";
 import { workbookLiteral, setNumberFormat } from "../workbook/typed-values.js";
 import { inheritedCell } from "../workbook/excel-style-state.js";
@@ -61,6 +62,7 @@ import {
 import {
   clearCutSourceAfterInternalPaste,
   cutPasteHistorySheetIndexes,
+  prepareCutPaste,
   pasteTargetSizeForClipboard,
   repeatedClipboardSourceOffset,
 } from "./keyboard-and-paste.js";
@@ -558,7 +560,9 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
+  if (!prepareCutPaste(clipboard, targetRange)) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
+  const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const appliesDimensions = options.applyDimensions === true && !pasteSize.repeating && clipboardHasDimensions(clipboard);
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length || appliesDimensions;
   const sheetsBefore = tableEditCandidate
@@ -611,6 +615,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     pushHistory(usesSheetHistory
       ? {
           sheetIndex: state.activeSheetIndex,
+          ...(namesBefore && { definedNamesBefore: namesBefore, definedNamesAfter: structuredClone(state.model.definedNames || []) }),
           ...(sheetsBefore?.length
             ? { sheetsBefore, sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)) }
             : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
@@ -666,7 +671,9 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
+  if (!prepareCutPaste(clipboard, targetRange)) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
+  const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length;
   const sheetsBefore = tableEditCandidate
     ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
@@ -714,6 +721,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
     pushHistory(usesSheetHistory
       ? {
           sheetIndex: state.activeSheetIndex,
+          ...(namesBefore && { definedNamesBefore: namesBefore, definedNamesAfter: structuredClone(state.model.definedNames || []) }),
           ...(sheetsBefore?.length
             ? { sheetsBefore, sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)) }
             : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
@@ -836,11 +844,7 @@ function clipboardFormulaPasteOffset(context = {}) {
 
 function pasteTextAtRange(text, range) {
   const sheet = activeSheet();
-  const rows = String(text ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((line) => line.split("\t"));
+  const rows = clipboardRows(text);
   let changed = 0;
   const targetRows = range.top + rows.length - 1;
   const targetCols = range.left + Math.max(...rows.map((row) => row.length), 1) - 1;
@@ -2218,6 +2222,7 @@ function cloneCellModel(cell) {
   return internCellModelStyles({
     row: cell.row,
     col: cell.col,
+    ...(cell.inferredFormat && { inferredFormat: cell.inferredFormat }),
     raw: cloneCellScalarValue(cell.raw),
     ...(cell.protection && { protection: { ...cell.protection } }),
     formula: cell.formula ?? null,
@@ -2776,6 +2781,7 @@ function compactCellModelForStorage(cell) {
   if (formula) compact.formula = formula;
   if (storedCached != null) compact.cached = storedCached;
   if (numFmt) compact.numFmt = numFmt;
+  if (numFmt && cell.inferredFormat === numFmt) compact.inferredFormat = numFmt;
 
   const display = cellDisplayForStorage(cell, storedRaw, formula, storedCached, numFmt);
   if (display && display !== implicitCellDisplayText({ raw: storedRaw, formula, cached: storedCached, numFmt })) compact.display = display;

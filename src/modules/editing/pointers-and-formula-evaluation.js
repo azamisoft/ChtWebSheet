@@ -2,7 +2,8 @@ import { modelLiteral } from "../workbook/typed-values.js";
 import { hiddenFormula, inheritedCell } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
 import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
-import { engineLiteral, storedScalar } from "../workbook/cell-content.js";
+import { calendarLiteral, parseClock } from "../formula/calendar.js";
+import { storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
 import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
@@ -169,6 +170,7 @@ import {
   columnWidthToPixels,
   dateDetectionFormat,
   dateToExcelSerial,
+  workbookUses1904DateSystem,
   decodeRange,
   escapeAttr,
   escapeHtml,
@@ -209,6 +211,7 @@ import {
 import {
   buildFormulaEngine,
   formulaEngineContentForCurrentModel,
+  formulaCellRawValue,
   formulaEngineValueForCell,
   formulaEngineSheetIndex,
   isSheetVisible,
@@ -2239,7 +2242,15 @@ function commitFormulaBar(options = {}) {
   const editSheet = state.model?.sheets?.[edit.sheetIndex];
   const before = edit.before ?? getCellRawInput(editSheet, edit.row, edit.col);
   const beforeText = edit.beforeText ?? getCellEditInput(editSheet, edit.row, edit.col);
-  const value = String(editedValue) === String(beforeText) ? before : editedValue;
+  const unchanged = String(editedValue) === String(beforeText);
+  if (unchanged && !options.fillSelection) {
+    // Re-parsing the displayed text loses leading zeros, original precision,
+    // escaped formulas and rich text even if the editor never changed.
+    if (state.formulaEdit) cancelFormulaBarEdit();
+    else $formulaInput.blur();
+    return;
+  }
+  const value = unchanged ? before : editedValue;
   state.formulaEdit = null;
   const changedSheet = edit.sheetIndex !== state.activeSheetIndex;
   if (edit.sheetIndex !== state.activeSheetIndex) {
@@ -2686,13 +2697,14 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
   const target = sheet.cells[cellKey(row, col)] ?? inheritedCell(sheet, row, col);
-  const value = options.workbookValue ? content : formulaEngineValueForCell(target, content);
-  if (options.workbookValue) content = modelLiteral(value, target?.numFmt);
-  const input = options.literal ? engineLiteral(value) : value;
+  if (options.workbookValue) content = modelLiteral(content, target?.numFmt);
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   // ISFORMULA / FORMULATEXT observe model metadata synchronously while
   // HyperFormula propagates this edit, even if the result did not change.
   updateCellModel(sheet, row, col, content, options);
+  // Incremental edits must use exactly the same scalar/formula encoding
+  // as a full rebuild, including literal strings that look like numbers.
+  const input = formulaCellRawValue(sheet.cells[cellKey(row, col)]);
   beforeArrayEdit(sheet,row,col,input);
   try {
     state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(input, formulaEngineSheetIndex(sheet), { row, col })]]);
@@ -2724,6 +2736,10 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   delete cell.excelValue;
   if (content !== cell.raw) delete cell.excelSerial;
   if (nextFormula !== cell.formula) delete cell.excelArray;
+  if (options.inferredFormat) {
+    cell.numFmt = options.inferredFormat;
+    cell.inferredFormat = options.inferredFormat;
+  }
   cell.raw = content?.error ?? content;
   cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;
@@ -2834,13 +2850,31 @@ function coerceUserInput(input, options = {}) {
   if (text.startsWith("=")) return formulaTextWithExcelAutoCompletion(text);
   if (preserveWhitespace && text !== text.trim()) return text;
   if (/^(true|false)$/i.test(text)) return /^true$/i.test(text);
-  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+    const number = Number(text);
+    return Number.isFinite(number) ? number : text;
+  }
   const formattedNumber = parseFormattedNumericInput(text);
   if (formattedNumber) return formattedNumber.number;
   return text;
 }
 
 
+
+// Retain the user's field widths and separators when General acquires
+// a date/time format. An explicitly chosen number format takes precedence.
+function inferredCalendarFormat(text, parsed) {
+  const clock = /(?:^|[T\s])\d:/.test(text) ? "h:mm" : "hh:mm";
+  const time = clock + (/:\d{1,2}:\d/.test(text) ? ":ss" : "") + (/[AP]M$/i.test(text) ? " AM/PM" : "");
+  if (!parsed.date) return time;
+  const match = /^\d{4}([./年-])\s*(\d{1,2})[./月-]\s*(\d{1,2})/.exec(text);
+  const m = match?.[2].length === 1 ? "m" : "mm";
+  const d = match?.[3].length === 1 ? "d" : "dd";
+  const separator = match?.[1] || "/";
+  const date = separator === "年" ? 'yyyy"年"' + m + '"月"' + d + '"日"' :
+    ["yyyy", m, d].join(separator);
+  return parsed.clock ? date + " " + time : date;
+}
 
 // All text entry points resolve the destination format before parsing.
 // An explicitly typed operation (including Agent writes) already has a type.
@@ -2853,6 +2887,18 @@ function prepareCellInput(sheet, row, col, input, options = {}) {
   if (asText || quoted) {
     const content = quoted ? (asText ? text.slice(1) : coerceUserInput(input, options)) : text || null;
     return { content, options: { ...options, literal: true } };
+  }
+  const trimmed = options.preserveWhitespace ? text : text.trim();
+  if (/^#(?:N\/A|DIV\/0!|REF!|VALUE!|NUM!|NULL!|NAME\?|CALC!)$/i.test(trimmed)) {
+    return { content: { error: trimmed.toUpperCase() }, options };
+  }
+  const general = !cell?.numFmt || /^general$/i.test(cell.numFmt) || cell.inferredFormat === cell.numFmt;
+  if (general && trimmed === trimmed.trim() && /^(?:\d{4}[-/.年]|\d{1,2}:|午[前後])/u.test(trimmed)) {
+    const inputDate = calendarLiteral(trimmed, workbookUses1904DateSystem(), globalThis.navigator?.language);
+    if (inputDate) {
+      const inferredFormat = inferredCalendarFormat(trimmed, inputDate);
+      return { content: modelLiteral(inputDate.serial, inferredFormat), options: { ...options, inferredFormat } };
+    }
   }
   const serial = editedDateSerialForCell(cell, input);
   const content = serial ?? modelLiteral(coerceUserInput(input, options), cell?.numFmt);
@@ -2881,6 +2927,12 @@ function editedDateSerialForCell(cell, input) {
   const timeSerial = editedTimeSerialForFormat(text, cell.numFmt);
   if (timeSerial != null) return timeSerial;
 
+  // Resolve complete dates before partial edits or JS Date normalization.
+  // Out-of-epoch dates and invalid dates remain text.
+  if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/u.test(text)) {
+    const parsed = calendarLiteral(text, workbookUses1904DateSystem(), globalThis.navigator?.language);
+    return parsed ? modelLiteral(parsed.serial, cell.numFmt) : text;
+  }
   const completeDate = parsePersistedDateString(text);
   if (completeDate) return dateToExcelSerial(completeDate);
 
@@ -2940,18 +2992,7 @@ function editedDateSerialForCell(cell, input) {
 
 function editedTimeSerialForFormat(text, numFmt = "") {
   if (!isTimeOnlyDateFormat(numFmt)) return null;
-  const match = String(text || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d{1,3})?))?(?:\s*(AM|PM))?$/i);
-  if (!match) return null;
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const second = Number(match[3] || 0);
-  const meridiem = String(match[4] || "").toUpperCase();
-  if (meridiem) {
-    if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (meridiem === "PM" ? 12 : 0);
-  }
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second >= 60) return null;
-  return (hour * 3600 + minute * 60 + second) / 86400;
+  return parseClock(text);
 }
 
 

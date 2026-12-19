@@ -55,6 +55,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     autoFillSeries.months?.a19 !== "4月" ||
     autoFillSeries.dateText?.a2 !== "2026/6/2" ||
     autoFillSeries.dateText?.a3 !== "2026/6/3" ||
+    autoFillSeries.dateText?.serial2 !== 46175 ||
+    autoFillSeries.dateText?.serial3 !== 46176 ||
     autoFillSeries.dateStep?.d6 !== "2026/6/5" ||
     autoFillSeries.dateStep?.e6 !== "2026/6/7" ||
     autoFillSeries.timeText?.c6 !== "10:00" ||
@@ -322,6 +324,11 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !keyboardNavigation.ribbonKeyboard?.focusedCommandAfterControlRight ||
     keyboardNavigation.ribbonKeyboard?.focusedCommandAfterControlRight === keyboardNavigation.ribbonKeyboard?.focusedCommandAfterDown ||
     keyboardNavigation.ribbonKeyboard?.focusedAfterEscape !== "home" ||
+    !Number.isInteger(keyboardNavigation.shortcutDateSerial) ||
+    keyboardNavigation.shortcutDateSerial !== Date.parse(keyboardNavigation.shortcutDate?.replaceAll("/", "-")) / 86400000 + 25569 ||
+    !Number.isFinite(keyboardNavigation.shortcutTimeSerial) ||
+    keyboardNavigation.shortcutTimeSerial < 0 || keyboardNavigation.shortcutTimeSerial >= 1 ||
+    Math.round(keyboardNavigation.shortcutTimeSerial * 1440) !== keyboardNavigation.shortcutTime?.split(":").reduce((h, m) => Number(h) * 60 + Number(m)) ||
     !/^\d{4}\/\d{2}\/\d{2}$/.test(keyboardNavigation.shortcutDate || "") ||
     !/^\d{2}:\d{2}$/.test(keyboardNavigation.shortcutTime || "") ||
     keyboardNavigation.ctrlEnterFormulaFill?.values?.join("|") !== "CtrlEnterFill|CtrlEnterFill|CtrlEnterFill|CtrlEnterFill" ||

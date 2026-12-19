@@ -75,7 +75,41 @@ export function parseCalendar(text, locale) {
   return { year: y, month: m, day: d };
 }
 export function serialForCalendar({ year, month, day }, mac) {
-  if (year === 1900 && month === 2 && day === 29) return 60;
+  if (year === 1900 && month === 2 && day === 29) return mac ? NaN : 60;
   const serial = Date.UTC(year, month - 1, day) / 86400000 + 25569;
   return serial - (mac ? 1462 : serial <= 60 ? 1 : 0);
+}
+
+// Parse wall-clock fields separately. DATEVALUE drops the time, while
+// comparisons and worksheet edits must preserve the fractional day.
+export function parseClock(text) {
+  const m = String(text)
+    .trim()
+    .match(/^(午前|午後)?\s*(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?\s*(AM?|PM?)?$/iu);
+  if (!m || (m[1] && m[5])) return null;
+  let hour = Number(m[2]);
+  const minute = Number(m[3]),
+    second = Number(m[4] ?? 0);
+  if (minute >= 60 || second >= 60) return null;
+  if (m[1] || m[5]) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (m[1] === "午後" || /^P/i.test(m[5]) ? 12 : 0);
+  } else if (hour >= 24) return null;
+  return (hour * 3600 + minute * 60 + second) / 86400;
+}
+
+export function calendarLiteral(text, mac, locale) {
+  if (typeof text !== "string") return null;
+  const time = parseClock(text);
+  if (time != null) return { serial: time, clock: true, date: false };
+  const pair = text.match(
+    /^(.+?)[T\s]+((?:午前|午後)?\s*\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?(?:\s*[AP]M?)?)(?:Z|[+-]\d\d:?\d\d)?$/iu,
+  );
+  const date = pair ? pair[1] : text;
+  if (!/[./年\s-]/u.test(date)) return null;
+  const parts = parseCalendar(date, locale);
+  const fraction = pair ? parseClock(pair[2]) : 0;
+  if (!parts || fraction == null) return null;
+  const serial = serialForCalendar(parts, mac) + fraction;
+  return validCalendarSerial(serial, mac) ? { serial, clock: !!pair, date: true } : null;
 }

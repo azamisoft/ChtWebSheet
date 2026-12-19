@@ -105,6 +105,17 @@ function valueMatches(node, expected, strings) {
   return !!expected?.error && type === "e" && value === expected.error;
 }
 
+// A type-correct XML literal and a matching formula cache can still be
+// inconsistent if the running graph parsed the literal differently.
+function sameOperand(expected, actual, errorCode) {
+  if (expected?.error) return expected.error === errorCode(actual);
+  if (typeof expected !== "number") return actual === expected;
+  // HF exposes numbers rounded to 15 significant digits. XML is checked
+  // independently against the exact workbook double below.
+  return typeof actual === "number" && Number.isFinite(actual) &&
+    (actual === expected || Math.abs(actual - expected) <= Math.abs(expected) * 1e-14);
+}
+
 // Compare the final serialized parts, not the in-memory ExcelJS worksheet.
 // Spill dimensions come from the live calculation, never a stale source ref.
 export async function verifyValueSemantics(zip, model, report, api, parse = xml) {
@@ -118,6 +129,14 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       dates = false;
     try {
       for (const cell of Object.values(sheet.cells || {})) {
+        if (api.readOperand && !cell.formula && cell.raw != null && !cell.dataTableFormula) {
+          const value = storedScalar(cell);
+          const scalar = typeof value === "number" ? unchangedSerial(cell, mac) ?? expectedSerial(cell) ?? value : value;
+          const actual = api.readOperand(sheet, cell);
+          if (!sameOperand(api.precision?.(cell, scalar) ?? scalar, actual, errorCode)) {
+            loss(columnName(cell.col) + cell.row, "calculation input");
+          }
+        }
         if (!cell.formula && typeof cell.raw === "number") {
           const serial = unchangedSerial(cell, mac) ?? expectedSerial(cell);
           if (serial != null) dates = true;
@@ -217,7 +236,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (entry.runs) {
           const si =
             node.getAttribute("t") === "s" ? strings[+child(node, "v")?.textContent] : child(node, "is");
-          if (!runsMatch(entry.runs, si)) loss(key, "rich text");
+          if (child(node, "f") || !runsMatch(entry.runs, si)) loss(key, "rich text");
           return;
         }
         const f = child(node, "f");

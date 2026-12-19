@@ -1,3 +1,4 @@
+import { moveFormulaReferences } from "./move-references.js";
 import { setNumberFormat } from "../workbook/typed-values.js";
 import { shiftIgnoredErrors } from "../workbook/excel-metadata.js";
 import {shiftPivotSources} from "../workbook/pivot-dependencies.js";
@@ -1605,9 +1606,11 @@ function autoFillDateSeriesValue(sheet, sourceRange, sourcePoint, targetRow, tar
   } else if (options.mode === "date-year") {
     nextSerial = addCalendarMonthsToExcelSerial(source.serial, delta * 12);
   } else {
+    const clock = source.pattern?.kind === "time" ||
+      (source.kind === "number" && !autoFillDateValueSupportsCalendarOptions(source));
     const step = length >= 2
       ? (values[length - 1].serial - values[0].serial) / (length - 1)
-      : (values[0]?.pattern?.kind === "time" ? 1 / 24 : 1);
+      : (clock ? 1 / 24 : 1);
     if (!Number.isFinite(step) || step === 0) return null;
     nextSerial = source.serial + step * delta;
   }
@@ -1648,7 +1651,7 @@ function addCalendarMonthsToExcelSerial(serial, monthDelta) {
   const targetYear = year + Math.floor(targetMonthIndex / 12);
   const normalizedMonth = positiveModulo(targetMonthIndex, 12);
   const targetDay = Math.min(day, daysInMonthUtc(targetYear, normalizedMonth));
-  return dateToExcelSerial(new Date(Date.UTC(targetYear, normalizedMonth, targetDay))) + fraction;
+  return dateToExcelSerial(new Date(targetYear, normalizedMonth, targetDay)) + fraction;
 }
 
 
@@ -2089,11 +2092,12 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   const model = state.model;
   const targetSheet = model?.sheets?.[context?.targetSheetIndex];
   if (!model || !targetSheet) return false;
-  let changed = shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
+  const move = context.move;
+  let changed = !move && shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
   (model.sheets || []).forEach((sheet, sheetIndex) => {
-    if (sheetIndex === context.targetSheetIndex && shiftIgnoredErrors(sheet, context, shiftA1ReferenceForStructureChange)) changed = true;
+    if (!move && sheetIndex === context.targetSheetIndex && shiftIgnoredErrors(sheet, context, shiftA1ReferenceForStructureChange)) changed = true;
     if(sheetIndex===context.targetSheetIndex && shiftPermissionAreas(sheet,context,shiftA1ReferenceForStructureChange)) changed=true;
-    if (shiftConditionReferences(sheet,context,sheetIndex,shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
+    if (shiftConditionReferences(sheet,context,sheetIndex,move ? ref => ref : shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
     for (const detail of sheet.deferredDataValidations || []) {
       const validation = shiftValidationReferencesForStructureChange(detail.validation, context, sheetIndex);
       if (validation !== detail.validation) {
@@ -2104,7 +2108,10 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
     Object.entries(sheet.cells || {}).forEach(([key, cell]) => {
       if (!cell) return;
       let cellChanged = false;
-      const nextFormula = shiftFormulaReferencesForStructureChange(cell.formula, context, sheetIndex);
+      const carried = move && move.to.sheetIndex === sheetIndex &&
+        cell.row >= move.to.top && cell.row <= move.to.bottom && cell.col >= move.to.left && cell.col <= move.to.right;
+      const cellContext = carried ? { ...context, carried } : context;
+      const nextFormula = shiftFormulaReferencesForStructureChange(cell.formula, cellContext, sheetIndex);
       if (nextFormula !== cell.formula) {
         cell.formula = nextFormula;
         cell.raw = typeof cell.raw === "string" && cell.raw.trim().startsWith("=") ? nextFormula : cell.raw;
@@ -2112,7 +2119,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
         cell.display = "";
         cellChanged = true;
       }
-      const validation = shiftValidationReferencesForStructureChange(cell.validation, context, sheetIndex);
+      const validation = shiftValidationReferencesForStructureChange(cell.validation, cellContext, sheetIndex);
       if (validation !== cell.validation) {
         cell.validation = validation;
         cellChanged = true;
@@ -2175,7 +2182,7 @@ function shiftChartReferencesForStructureChange(chart, context, ownerSheetIndex)
   shiftTextField(chart, "sourceRef");
   if (typeof chart.sourceRange === "string") {
     shiftTextField(chart, "sourceRange");
-  } else if (chart.sourceRange && typeof chart.sourceRange === "object") {
+  } else if (!context.move && chart.sourceRange && typeof chart.sourceRange === "object") {
     const shiftedRange = context.axis === "row"
       ? shiftRangeRows(chart.sourceRange, context.start, context.amount, context.action)
       : shiftRangeColumns(chart.sourceRange, context.start, context.amount, context.action);
@@ -2470,7 +2477,7 @@ function shiftValidationReferencesForStructureChange(validation, context, ownerS
   if (!validation) return validation;
   let changed = false;
   let nextValidation = validation;
-  if (validation.anchor && context.targetSheetIndex === ownerSheetIndex) {
+  if (!context.move && validation.anchor && context.targetSheetIndex === ownerSheetIndex) {
     const anchor = shiftA1PointForStructureChange(validation.anchor, context);
     if (anchor && (anchor.row !== validation.anchor.row || anchor.col !== validation.anchor.col)) {
       nextValidation = { ...validation, anchor };
@@ -2521,6 +2528,7 @@ function referenceFormulaTextLooksLikeReference(formula) {
 
 function shiftFormulaReferencesForStructureChange(formula, context, ownerSheetIndex) {
   if (typeof formula !== "string" || !formula || !context) return formula;
+  if (context.move) return moveFormulaReferences(formula, context.move, ownerSheetIndex, context.carried);
   const targetSheet = state.model?.sheets?.[context.targetSheetIndex];
   if (!targetSheet) return formula;
   const tokens = formulaReferenceTokensInText(formula);

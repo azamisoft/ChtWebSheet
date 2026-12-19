@@ -1,3 +1,4 @@
+import { serialForCalendar } from "../formula/calendar.js";
 import { hasJapaneseEraTokens } from "../workbook/japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1225,7 +1226,8 @@ function rowHeightToPixels(height, scale = 1) {
 
 function dateToExcelSerial(date) {
   const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
-  return utc / 86400000 + 25569;
+  const day = serialForCalendar({ year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() }, false);
+  return day + (utc - Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())) / 86400000;
 }
 
 
@@ -1258,6 +1260,8 @@ function excelSerial1900To1904(serial) {
 
 
 function excelSerialToDate(serial) {
+  // March 1 is day 61 in Excel. Day 60 is rendered separately.
+  if (serial >= 0 && serial < 60) serial = Number(serial) + 1;
   const date = new Date(Math.round((serial - 25569) * 86400000));
   return new Date(
     date.getUTCFullYear(),

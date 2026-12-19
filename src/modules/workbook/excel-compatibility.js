@@ -5,7 +5,7 @@ import {verifyExportedStyles} from "./excel-style-audit.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { trustedCalculation, formulaReadsCurrent } from "../formula/calculation-state.js";
 import { errorCode } from "../formula/excel-values.js";
-import { roundDisplayed } from "../formula/display-precision.js";
+import { precisionInput, roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
 import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
 import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
@@ -361,6 +361,12 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
       columnName, mac, spillFor, errorCode,
+      ...(state.hf && !state.formulaEngineFallback && model.calcProperties?.calcMode !== "manual" && {
+        readOperand(sheet, cell) {
+          return state.hf.getCellValue({sheet: getSheetId(sheet.name), row: cell.row - 1, col: cell.col - 1});
+        },
+        precision: (cell, value) => typeof value === "number" ? precisionInput(model, cell, value) : value,
+      }),
       expectedFormula(cell) {
         if (!cell.dataTableFormula) return excelFunctionNames(cell.formula.replace(/^=/, ""), true);
       },

@@ -835,8 +835,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cell = window.__webSheetDevCellModel?.(sheetName, 9, 46);
-      return String(cell?.display ?? cell?.raw ?? "") === "2026/2/02";
+      const cell = window.__webSheetDevCellModel(sheetName, 9, 46);
+      return Number.isFinite(cell?.raw) && window.__webSheetDevCellDisplay(sheetName, 9, 46) === "2026/2/02";
     },
     null,
     { timeout: 10000 },
@@ -866,7 +866,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cellText = (row, col) => String(window.__webSheetDevCellModel?.(sheetName, row, col)?.display ?? window.__webSheetDevCellModel?.(sheetName, row, col)?.raw ?? "");
+      const cellText = (row, col) => Number.isFinite(window.__webSheetDevCellModel(sheetName, row, col)?.raw)
+        && window.__webSheetDevCellDisplay(sheetName, row, col);
       return cellText(8, 46) === "2026/2/28" && cellText(9, 46) === "2026/3/31";
     },
     null,
@@ -876,8 +877,8 @@ async function runImportAndRoundtrip(scenarioState) {
 
   Object.assign(autoFillSeries, await page.evaluate(() => ({
     dateMonth: {
-      at8: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 46)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 46)?.raw ?? ""),
-      at9: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 46)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 46)?.raw ?? ""),
+      at8: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 8, 46),
+      at9: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 9, 46),
       status: document.querySelector("#statusText")?.textContent,
     },
   })));
@@ -889,8 +890,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cell = window.__webSheetDevCellModel?.(sheetName, 9, 47);
-      return String(cell?.display ?? cell?.raw ?? "") === "2026/6/7";
+      const cell = window.__webSheetDevCellModel(sheetName, 9, 47);
+      return Number.isFinite(cell?.raw) && window.__webSheetDevCellDisplay(sheetName, 9, 47) === "2026/6/7";
     },
     null,
     { timeout: 10000 },
@@ -909,7 +910,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cellText = (row, col) => String(window.__webSheetDevCellModel?.(sheetName, row, col)?.display ?? window.__webSheetDevCellModel?.(sheetName, row, col)?.raw ?? "");
+      const cellText = (row, col) => Number.isFinite(window.__webSheetDevCellModel(sheetName, row, col)?.raw)
+        && window.__webSheetDevCellDisplay(sheetName, row, col);
       return cellText(8, 47) === "2026/6/8" && cellText(9, 47) === "2026/6/9";
     },
     null,
@@ -919,8 +921,8 @@ async function runImportAndRoundtrip(scenarioState) {
 
   Object.assign(autoFillSeries, await page.evaluate(() => ({
     dateWeekday: {
-      au8: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 47)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 47)?.raw ?? ""),
-      au9: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 47)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 47)?.raw ?? ""),
+      au8: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 8, 47),
+      au9: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 9, 47),
       status: document.querySelector("#statusText")?.textContent,
     },
   })));
@@ -932,8 +934,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cell = window.__webSheetDevCellModel?.(sheetName, 9, 48);
-      return String(cell?.display ?? cell?.raw ?? "") === "2026/6/3";
+      const cell = window.__webSheetDevCellModel(sheetName, 9, 48);
+      return Number.isFinite(cell?.raw) && window.__webSheetDevCellDisplay(sheetName, 9, 48) === "2026/6/3";
     },
     null,
     { timeout: 10000 },
@@ -952,7 +954,8 @@ async function runImportAndRoundtrip(scenarioState) {
   await page.waitForFunction(
     () => {
       const sheetName = window.__webSheetDevWorkbookState?.().activeSheetName || "";
-      const cellText = (row, col) => String(window.__webSheetDevCellModel?.(sheetName, row, col)?.display ?? window.__webSheetDevCellModel?.(sheetName, row, col)?.raw ?? "");
+      const cellText = (row, col) => Number.isFinite(window.__webSheetDevCellModel(sheetName, row, col)?.raw)
+        && window.__webSheetDevCellDisplay(sheetName, row, col);
       return cellText(8, 48) === "2027/6/1" && cellText(9, 48) === "2028/6/1";
     },
     null,
@@ -962,8 +965,8 @@ async function runImportAndRoundtrip(scenarioState) {
 
   Object.assign(autoFillSeries, await page.evaluate(() => ({
     dateYear: {
-      av8: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 48)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 8, 48)?.raw ?? ""),
-      av9: String(window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 48)?.display ?? window.__webSheetDevCellModel?.(window.__webSheetDevWorkbookState?.().activeSheetName || "", 9, 48)?.raw ?? ""),
+      av8: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 8, 48),
+      av9: window.__webSheetDevCellDisplay(window.__webSheetDevWorkbookState().activeSheetName, 9, 48),
       status: document.querySelector("#statusText")?.textContent,
     },
   })));
@@ -1195,8 +1198,10 @@ async function runImportAndRoundtrip(scenarioState) {
         a19: cellText(19, 1),
       },
       dateText: {
-        a2: cellText(2, 1),
-        a3: cellText(3, 1),
+        a2: window.__webSheetDevCellDisplay(sheetName, 2, 1),
+        a3: window.__webSheetDevCellDisplay(sheetName, 3, 1),
+        serial2: window.__webSheetDevCellModel(sheetName, 2, 1)?.raw,
+        serial3: window.__webSheetDevCellModel(sheetName, 3, 1)?.raw,
       },
       quarter: {
         n13: cellText(13, 14),

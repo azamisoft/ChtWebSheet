@@ -1637,7 +1637,7 @@ function displayValue(value, numFmt = "") {
       // Neither January day zero nor Excel's leap day exists in JS Date.
       const time = roundedClock(value, primaryFormat);
       const day = Math.floor(time.seconds / 86400);
-      const adjusted = day === 0 ? day + 2 : day > 0 && day < 60 ? day + 1 : day;
+      const adjusted = day === 0 ? 1 : day;
       const date = excelSerialToDate(adjusted);
       const seconds = time.seconds - day * 86400;
       date.setHours(Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, time.ms);

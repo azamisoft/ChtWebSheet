@@ -10,6 +10,21 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Input, cut and paste, and calendar audit
+
+After the app build, run `node --test scripts/tests/excel-input-and-moves.test.mjs`. This suite also runs with the rest of the round-trip tests. Its inputs are synthetic. The source corpus is the review of `ad9527a`.
+
+- `scripts/tests/fixtures/excel-ad9527a/formulas.json` contains five sheets of 42 expressions. The two criteria sheets and the reference sheet run again after changing B4 to 400. This gives 336 checks across eight phases. Each check covers the grid, formula source, XML type, cached value and reopened grid. The eight archived formula exports also run as inputs. Their original caches are not the expected answers.
+- The 41 XLSX inputs cover those five workbooks, 19 edit scenarios, 10 entry and clipboard scenarios, three amount scenarios, three cross-sheet scenarios and a theme control. The theme control and the XLSB cancellation and confirmation check reuse the identical files in `excel-25adeb0` through the existing edit-semantics and typed-values suites. These controls do not guarantee preservation of theme bindings or of binary formulas.
+- The amount scenarios verify the same total, count and approval decision after two saves. The save audit compares the live scalar operand against the stored type and value, then compares the final XML literals, formula sources and caches. A negative test simulates a text operand parsed as a number even when the XML cache agrees with the running graph.
+- For an in-workbook cut, a changed source can supply a copy at a separate destination. It can no longer authorize deleting the source. An overlapping stale paste is cancelled. A complete moved reference follows its cells, including absolute addresses. Partially intersecting ranges keep their original extent. A moved formula keeps references to precedents outside its block on their original sheet. Tests cover the clipboard, undo, redo, saved XML, defined names, a third sheet and reimport.
+
+The 14 reviewed observations have explicit expectations.
+
+- Twelve equality and inequality checks use F5, F6 and F8 in both date systems, before and after the edit. A recognizable date string can match the same date for equality. Ordered comparisons still ignore text entries in the range. Each of the three sample counts is 1. See the [Excel comparison examples for COUNTIF and SUMIF](https://www.vertex42.com/blog/excel-formulas/sumif-and-countif-in-excel.html).
+- Calendar D10 runs in each date system. The US method for January 15 through February 29, 2024 gives 30 + 29 − 15 = 44. The [Excel WorksheetFunction.Days360 method](https://learn.microsoft.com/en-us/office/vba/api/excel.worksheetfunction.days360) describes the 31st-day adjustment. The two February 29 results agree with the independent Calc check. The [worksheet help](https://support.microsoft.com/en-us/excel/functions/days360-function) describes month ends more broadly. Desktop Excel comparison remains separate.
+- D5 in each calendar sheet uses one day. The initial diagnostic expectation of half a day was corrected before classification. These two checks are outside the 14 above.
+
 ## Editing, formula identity and clipboard regression
 
 After building, run `node --test scripts/tests/excel-edit-semantics.test.mjs` for the audit of `5360b23`. It runs as part of the full suite. The 27 synthetic input workbooks in `scripts/tests/fixtures/excel-5360b23/` include all six formula groups. The tests regenerate the simulated version 8 HTML through Save As. They reuse the original theme and XLSB controls from `excel-25adeb0/`. The XLSB warning, cancellation and confirmed conversion check lives in `excel-typed-values.test.mjs`. The color control checks appearance through an unrelated edit. It allows an equivalent fixed RGB and does not certify native theme linkage.

@@ -2,7 +2,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
-import { parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
+import { calendarLiteral, parseClock, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -335,8 +335,10 @@ function webSheetFormulaCriteriaMatcher(criteria) {
   const operand = match ? targetText.trimStart() : targetText;
   // Preserve numeric codes, wildcards and exact text. Only a valid calendar
   // operand uses the workbook epoch, just as in DATEVALUE.
-  const numericTarget = criterionNumber(operand) ??
-    (!hasWildcard && operand === operand.trim() ? calendarOperand(operand) : null);
+  const numberOperand = criterionNumber(operand);
+  const dateOperand = numberOperand === null && !hasWildcard && operand === operand.trim()
+    ? calendarOperand(operand) : null;
+  const numericTarget = numberOperand ?? dateOperand;
   return (value) => {
     if (value instanceof CellError) {
       const equal = errorCode(value) === targetText.toUpperCase();
@@ -353,7 +355,11 @@ function webSheetFormulaCriteriaMatcher(criteria) {
     if (numericTarget !== null) {
       if (webSheetFormulaIsBlankCell(actual)) return false;
       if (relational && !Number.isFinite(actual)) return false;
-      const number = typeof actual === "string" ? criterionNumber(actual) : actual;
+      // Date equality also matches date strings. Ordered comparisons
+      // above only consider cells with numeric worksheet values.
+      const number = typeof actual === "string"
+        ? criterionNumber(actual) ?? (dateOperand !== null ? calendarOperand(actual) : null)
+        : actual;
       if (!Number.isFinite(number)) return operator === "<>";
       comparison = number - numericTarget;
     } else {
@@ -455,12 +461,7 @@ function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = fal
 }
 
 function calendarOperand(text) {
-  if (typeof text !== "string" || !/[./年\s-]/u.test(text)) return null;
-  const parts = parseCalendar(text, globalThis.navigator?.language);
-  if (!parts) return null;
-  const mac = state.model?.workbookProperties?.date1904;
-  const serial = serialForCalendar(parts, mac);
-  return validCalendarSerial(serial, mac) ? serial : null;
+  return calendarLiteral(text, state.model?.workbookProperties?.date1904, globalThis.navigator?.language)?.serial ?? null;
 }
 
 function webSheetFormulaDateSerial(value) {
@@ -482,7 +483,7 @@ function webSheetFormulaDateParts(value) {
   if (serial instanceof CellError) return serial;
   const mac = state.model?.workbookProperties?.date1904;
   if(!mac && serial === 60) return datePartsForDatedif(1900,2,29);
-  const date = excelSerialToDate(serial + (mac ? 1462 : serial < 60 ? 1 : 0));
+  const date = excelSerialToDate(serial + (mac ? 1462 : 0));
   return datePartsForDatedif(date.getFullYear(), date.getMonth() + 1, date.getDate());
 }
 
@@ -527,31 +528,10 @@ function webSheetFormulaDateValue(value) {
 function webSheetFormulaParseTimeText(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  let text = String(raw ?? "").trim();
-  if (!text) return webSheetFormulaError(ErrorType.VALUE);
-  const japanesePm = /^午後/u.test(text);
-  const japaneseAm = /^午前/u.test(text);
-  text = text.replace(/^午前|^午後/u, "").trim();
-  const ampmMatch = text.match(/\s*(AM|PM|A|P)$/iu);
-  const ampm = ampmMatch?.[1]?.toUpperCase();
-  if (ampmMatch) text = text.slice(0, ampmMatch.index).trim();
-  const timePart = text.includes(" ") ? text.split(/\s+/u).at(-1) : text;
-  const match = timePart.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/u);
-  if (!match) return webSheetFormulaError(ErrorType.VALUE);
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const second = Number(match[3] ?? 0);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute) || !Number.isFinite(second)) return webSheetFormulaError(ErrorType.VALUE);
-  if (minute < 0 || minute >= 60 || second < 0 || second >= 60) return webSheetFormulaError(ErrorType.VALUE);
-  const hasAmPm = Boolean(ampm || japaneseAm || japanesePm);
-  if (hasAmPm) {
-    if (hour < 1 || hour > 12) return webSheetFormulaError(ErrorType.VALUE);
-    if (ampm === "PM" || ampm === "P" || japanesePm) hour = hour % 12 + 12;
-    else hour %= 12;
-  } else if (hour < 0 || hour >= 24) {
-    return webSheetFormulaError(ErrorType.VALUE);
-  }
-  return (hour * 3600 + minute * 60 + second) / 86400;
+  const text = String(raw ?? "").trim();
+  const time = parseClock(text) ?? parseClock(text.replace(/^.+[T ](?=\d{1,2}:)/u, ""));
+  return time ?? webSheetFormulaError(ErrorType.VALUE);
+
 }
 
 
@@ -657,8 +637,9 @@ function daysInYearUtc(year) {
 function webSheetFormulaWeekendMask(weekend) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(weekend));
   if (raw == null || raw === "" || raw === WEBSHEET_FORMULA_NA_SENTINEL) return new Set([0, 6]);
-  const text = String(raw).trim();
-  if (/^[01]{7}$/u.test(text)) {
+  if (typeof raw === "string" && !/^[01]{7}$/u.test(raw)) return webSheetFormulaError(ErrorType.VALUE);
+  const text = String(raw);
+  if (typeof raw === "string") {
     const mask = new Set();
     [...text].forEach((char, index) => {
       if (char === "1") mask.add(index === 6 ? 0 : index + 1);

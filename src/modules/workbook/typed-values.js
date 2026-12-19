@@ -30,6 +30,7 @@ export function workbookLiteral(cell, value = storedScalar(cell)) {
 export function setNumberFormat(cell, format) {
   if (!cell) return;
   const next = String(format || "");
+  delete cell.inferredFormat;
   if (cell.numFmt === next) return;
   if (
     !cell.formula &&
