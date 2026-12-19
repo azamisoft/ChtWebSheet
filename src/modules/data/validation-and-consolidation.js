@@ -169,6 +169,11 @@ function removeDuplicatesFromSelection() {
     openRemoveDuplicatesDialog(context.range);
     return;
   }
+  const owner = recordScope(context.sheet, context.range).table;
+  if (owner) {
+    openRemoveDuplicatesDialog({ ...context.range, ...owner.range });
+    return;
+  }
   const expandedRange = dataOperationRangeFromCurrentRegion(context.sheet, context.range);
   const openCurrent = () => openRemoveDuplicatesDialog(context.range);
   const openExpanded = () => openRemoveDuplicatesDialog(expandedRange);

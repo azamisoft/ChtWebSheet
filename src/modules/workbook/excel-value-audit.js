@@ -1,4 +1,4 @@
-import { verifySheetTables, verifyRecordSort } from "./excel-table-audit.js";
+import { tableBlankCheck, verifySheetTables, verifyRecordSort } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
@@ -7,11 +7,12 @@ import { child, children, descendants, xml } from "./excel-xml.js";
 
 // Read only cells we care about. Source sheetData can contain millions of
 // unrelated numeric cells, and workbook metadata is already parsed separately.
-function visitCells(source, wanted, visit) {
+function visitCells(source, wanted, visit, other) {
   const tags = /<(?:[\w.-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]+:)?c\s*>)/g;
   for (const [, attrs, body = ""] of source.matchAll(tags)) {
     const key = /\br\s*=\s*["']([A-Z]+\d+)["']/.exec(attrs)?.[1];
     if (wanted.has(key)) visit(key, attrs, body);
+    else other?.(key, body);
   }
 }
 
@@ -271,7 +272,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         }
         batch.push("<c" + attrs + ">" + body + "</c>");
         if (batch.length >= 1024) flush();
-      });
+      }, tableBlankCheck(sheet, columnName, loss));
       flush();
       function inspect(node) {
         const key = node.getAttribute("r");

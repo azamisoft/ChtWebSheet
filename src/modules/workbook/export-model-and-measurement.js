@@ -1880,7 +1880,7 @@ function patchExcelTableColumnFormulasXml(xml, table) {
   const columns = Array.isArray(table.columns) ? table.columns : [];
   if (!columns.some((column) => column?.calculatedColumnFormula || column?.totalsRowFormula)) return xml;
   let index = 0;
-  return String(xml || "").replace(/<tableColumn\b[^>]*(?:\/>|>[\s\S]*?<\/tableColumn>)/g, (columnXml) => {
+  return String(xml || "").replace(/<tableColumn\b[^>]*?(?:\/>|>[\s\S]*?<\/tableColumn>)/g, (columnXml) => {
     const model = columns[index++] || {};
     let next = columnXml;
     if (model.calculatedColumnFormula) {
@@ -1901,9 +1901,9 @@ function upsertTableColumnChildXml(columnXml, childName, formula) {
   const namePattern = escapeRegExp(childName);
   const child = `<${childName}>${escapeHtml(text)}</${childName}>`;
   const existing = new RegExp(`<${namePattern}\\b[\\s\\S]*?<\\/${namePattern}>`);
-  if (existing.test(columnXml)) return columnXml.replace(existing, child);
-  if (/\/>$/.test(columnXml)) return columnXml.replace(/\/>$/, `>${child}</tableColumn>`);
-  return columnXml.replace(/<\/tableColumn>$/, `${child}</tableColumn>`);
+  if (existing.test(columnXml)) return columnXml.replace(existing, () => child);
+  if (/\/>$/.test(columnXml)) return columnXml.replace(/\/>$/, () => `>${child}</tableColumn>`);
+  return columnXml.replace(/<\/tableColumn>$/, () => `${child}</tableColumn>`);
 }
 
 
@@ -2048,7 +2048,7 @@ function excelTableColumnModel(sheet, table, offset) {
   const hiddenButtons = table.autoFilterState?.hiddenButtons || {};
   return {
     name: String(headerText || `Column${offset + 1}`),
-    filterButton: table.showFilterButton !== false && hiddenButtons[col] !== true && hiddenButtons[offset] !== true,
+    filterButton: table.showFilterButton !== false && hiddenButtons[col] !== true,
     totalsRowLabel: source.totalsRowLabel || (offset === 0 ? "Total" : ""),
     totalsRowFunction: excelTableTotalsFunction(source),
     ...(source.totalsRowFormula ? { totalsRowFormula: String(source.totalsRowFormula).replace(/^=/, "") } : {}),

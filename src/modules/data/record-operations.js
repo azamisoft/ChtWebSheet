@@ -101,7 +101,7 @@ function sameRecord(a, b, dy, dx, shift) {
 // The history snapshot is the sole source. No read is allowed to observe
 // a previous destination. Check the permutation (or stable subsequence)
 // and then verify the materialized cells, including the untouched fringe.
-export function moveRecords(sheet, before, scope, sources, write, shift, finish) {
+export function moveRecords(sheet, before, scope, sources, write, shift, finish, resizeTotal) {
   const { body, columns, deduplicate, table } = scope;
   const slots = recordSlots(before, scope);
   const available = new Set(slots);
@@ -118,6 +118,20 @@ export function moveRecords(sheet, before, scope, sources, write, shift, finish)
   }
   const first = columns ? body.top : body.left,
     last = columns ? body.bottom : body.right;
+  const totals = deduplicate && removed && table?.showTotalsRow;
+  const compaction = totals && { area: table.range, first: body.top, sources };
+  const totalFields = new Map();
+  if (totals) {
+    for (const [index, field] of (table.columns || []).entries()) {
+      if (!field.totalsRowFormula) continue;
+      // Custom totals have two representations. Bind both to the live
+      // source cell when resizing, even if the file's old definition
+      // predates a manual edit. Do not alter an untouched table.
+      const source = before.cells[body.bottom + ":" + (table.range.left + index)];
+      const formula = source?.formula || "=" + field.totalsRowFormula.replace(/^=/, "");
+      totalFields.set(index, resizeTotal(formula, compaction).slice(1));
+    }
+  }
   const changes = new Map();
   for (const [i, target] of slots.entries()) {
     const src = sources[i];
@@ -128,11 +142,24 @@ export function moveRecords(sheet, before, scope, sources, write, shift, finish)
         dy = columns ? 0 : delta,
         dx = columns ? delta : 0;
       const source = src == null ? null : before.cells[row - dy + ":" + (col - dx)];
+      if (totals && src === body.bottom && source?.formula) {
+        const formula = resizeTotal(source.formula, compaction);
+        const total = { ...source, row, col, formula, raw: formula };
+        changes.set(row + ":" + col, { source: total, dy: 0, dx: 0 });
+        write(sheet, row, col, { ...total }, 0, 0);
+        continue;
+      }
       changes.set(row + ":" + col, { source, dy, dx });
       write(sheet, row, col, source && { ...source }, dy, dx);
     }
   }
+  for (const [index, formula] of totalFields) table.columns[index].totalsRowFormula = formula;
   finish?.();
+  for (const [index, formula] of totalFields) {
+    invariant(table.columns[index].totalsRowFormula === formula);
+    const cell = sheet.cells[table.range.bottom + ":" + (table.range.left + index)];
+    if (cell?.formula) invariant(cell.formula === "=" + formula);
+  }
   invariant(same(before.rows, sheet.rows) && same(before.columns, sheet.columns));
   invariant(before.tables.length === (sheet.tables?.length ?? 0));
   before.tables.forEach((old, i) => {

@@ -65,6 +65,34 @@ export async function verifySheetTables(
     const filterBottom = bottom - (table.showTotalsRow === true ? 1 : 0);
     if (filter && filter.getAttribute("ref") !== address + ":" + columnName(right) + filterBottom)
       loss(address, "table filter bounds");
+    if (table.showFilterButton != null && Boolean(filter) !== table.showFilterButton)
+      loss(address, "table filter presence");
+    if (filter) {
+      const buttons = new Map();
+      for (const node of children(filter, "filterColumn")) {
+        const id = Number(node.getAttribute("colId"));
+        if (
+          !node.hasAttribute("colId") ||
+          !Number.isInteger(id) ||
+          id < 0 ||
+          id >= fields.length ||
+          buttons.has(id)
+        )
+          loss(address, "table filter field");
+        buttons.set(
+          id,
+          /^(1|true)$/i.test(node.getAttribute("hiddenButton")) ||
+            /^(0|false)$/i.test(node.getAttribute("showButton")),
+        );
+      }
+      fields.forEach((_, i) => {
+        if (
+          (table.autoFilterState || table.showFilterButton != null) &&
+          Boolean(buttons.get(i)) !== Boolean(table.autoFilterState?.hiddenButtons?.[left + i])
+        )
+          loss(columnName(left + i) + top, "table filter button");
+      });
+    }
     const seen = new Set();
     for (const [i, field] of fields.entries()) {
       const key = columnName(left + i) + top;
@@ -81,6 +109,7 @@ export async function verifySheetTables(
         const planned = metadata?.[tag];
         if (
           (formula && invalidFunctionSpelling(formula)) ||
+          (tag === "calculatedColumnFormula" && formula && !planned) ||
           (planned &&
             (serializeFormula?.(String(planned).replace(/^=/, "")) ??
               functionSpelling(String(planned).replace(/^=/, ""), "xlsx")) !== formula)
@@ -122,4 +151,36 @@ export function verifyRecordSort(sheet, source, loss, columnName, parse) {
       flag(actual, "descending") !== (key.direction === "desc") ||
       (actual.getAttribute("sortBy") || "values") !== (key.sortOn || "values");
   })) loss(expected, "sort keys");
+}
+
+// Existing formulas and scalars are checked by the worksheet audit.
+// Check the negative space as well, without allocating a cell for every
+// absent row of a large calculated column.
+export function tableBlankCheck(sheet, columnName, loss) {
+  const columns = new Map();
+  for (const table of sheet.tables || []) {
+    if (!table.range || table.pivotSource || table.pivotNative) continue;
+    const { top, bottom, left } = table.range;
+    table.columns?.forEach((field, i) => {
+      if (!field?.calculatedColumnFormula) return;
+      const key = columnName(left + i);
+      if (!columns.has(key)) columns.set(key, []);
+      columns.get(key).push({
+        col: left + i,
+        start: top + (table.showHeaderRow === false ? 0 : 1),
+        end: bottom - (table.showTotalsRow ? 1 : 0),
+      });
+    });
+  }
+  if (!columns.size) return;
+  return (key, body) => {
+    if (!body || !/<(?:[\w.-]+:)?(?:v|f|is)\b/.test(body)) return;
+    const match = /^([A-Z]+)(\d+)$/.exec(key);
+    if (!match) return;
+    const row = Number(match[2]);
+    const field = columns.get(match[1])?.find(({ start, end }) => start <= row && row <= end);
+    if (!field) return;
+    const cell = sheet.cells[row + ":" + field.col];
+    if (cell?.raw == null && !cell?.formula && !cell?.hyperlink) loss(key, "table blank exception");
+  };
 }

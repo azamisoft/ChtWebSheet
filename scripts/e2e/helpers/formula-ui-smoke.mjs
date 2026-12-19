@@ -880,6 +880,18 @@ async function runFormulaUiSmokeOnly() {
     await page.evaluate(() => {
       window.__webSheetDevSetCell?.(10, 4, "=[@[Sales Amount]]+1");
     });
+    // A new formula must not replace existing categories. Verify that
+    // first, then explicitly create the empty column used by the remaining
+    // propagation and structured-reference checks.
+    await page.waitForFunction(() =>
+      window.__webSheetDevCellDisplay?.("CHT", 10, 4) === "21" &&
+      window.__webSheetDevCellDisplay?.("CHT", 11, 4) === "C",
+      null, { timeout: 5000 });
+    await page.evaluate(() => {
+      window.__webSheetDevSetCell?.(10, 4, "");
+      window.__webSheetDevSetCell?.(11, 4, "");
+      window.__webSheetDevSetCell?.(10, 4, "=[@[Sales Amount]]+1");
+    });
     await page.waitForFunction(
       () =>
         window.__webSheetDevCellDisplay?.("CHT", 10, 4) === "21" &&

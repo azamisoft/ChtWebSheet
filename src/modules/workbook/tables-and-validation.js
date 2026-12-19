@@ -1,3 +1,4 @@
+import { canExtendTable, columnEditPlan, uniformColumn } from "./table-write-plan.js";
 import { recordScope } from "../data/record-operations.js";
 import { functionSpelling } from "../formula/function-spelling.js";
 import { transformTableReferences, tableKey } from "./table-identity.js";
@@ -858,7 +859,8 @@ function worksheetToModel(
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:postprocess:start`);
   applyImportedDataValidationDetails(sheetModel, importedDataValidationDetails);
   applyImportedTableVisualStyles(sheetModel, importedTables);
-  applyImportedTableCalculatedColumns(sheetModel, importedTables);
+  // A calculatedColumnFormula is a default for future rows. Worksheet
+  // cells are authoritative, including missing cells (blank exceptions).
   applyImportedTableTotals(sheetModel, importedTables);
   materializeImportedAutoFilterCriteria(sheetModel);
   compactSheetDefaultCellCss(sheetModel);
@@ -1274,47 +1276,6 @@ function applyImportedTableTotals(sheet, tables) {
 
 
 
-function applyImportedTableCalculatedColumns(sheet, tables) {
-  (tables || []).forEach((table) => {
-    if (!table?.range) return;
-    const dataRows = structuredReferenceRows(table, "data");
-    if (!dataRows) return;
-    const columns = ensureTableColumnMetadata(sheet, table);
-    columns.forEach((column, index) => {
-      const formula = normalizeTableFormula(column?.calculatedColumnFormula || "");
-      if (!formula) return;
-      const col = table.range.left + index;
-      if (col > table.range.right) return;
-      for (let row = dataRows.top; row <= dataRows.bottom; row += 1) {
-        materializeImportedTableCalculatedCell(sheet, table, row, col, formula);
-      }
-    });
-  });
-}
-
-
-
-function materializeImportedTableCalculatedCell(sheet, table, row, col, formula) {
-  const key = cellKey(row, col);
-  const existing = sheet.cells?.[key];
-  if (storedFormula(existing)) return false;
-  if (isOccupiedCell(existing)) return false;
-  const cell = ensureCellModel(sheet, row, col);
-  cell.raw = formula;
-  cell.formula = formula;
-  cell.cached = null;
-  cell.display = "";
-  delete cell.richText;
-  delete cell.phonetics;
-  delete cell.phoneticProperties;
-  delete cell.showPhonetic;
-  delete cell.sparkline;
-  storeCellModelForSheet(sheet, key, cell);
-  return true;
-}
-
-
-
 function totalsRowSubtotalCode(functionName = "") {
   switch (String(functionName || "").toLocaleLowerCase("en-US")) {
     case "average":
@@ -1362,10 +1323,10 @@ function tableEditMayChangeMetadata(sheet, row, col, content) {
 
 
 
-function applyTableEditBehaviors(sheet, row, col, content) {
+function applyTableEditBehaviors(sheet, row, col, content, before) {
   const expansion = applyTableAutoExpansionForEdit(sheet, row, col, content);
   const header = syncTableHeaderNameForEdit(sheet, row, col);
-  const calculatedColumn = applyTableCalculatedColumnForEdit(sheet, row, col, content);
+  const calculatedColumn = applyTableCalculatedColumnForEdit(sheet, row, col, content, before);
   if (!expansion.changed && !header.changed && !calculatedColumn.changed) return { changed: false };
   if (expansion.changed) {
     reapplyAutoFilter({ sheet, sheetIndex: state.activeSheetIndex, silent: true });
@@ -1557,6 +1518,7 @@ function tableCanExpandRightForEdit(sheet, table, row, col) {
 
 
 function tableExpansionRangeIsAvailable(sheet, table, nextRange) {
+  if (!canExtendTable(sheet, table.range, nextRange)) return false;
   const normalizedNext = { sheetIndex: table.range?.sheetIndex ?? state.activeSheetIndex, ...nextRange };
   return !(sheet?.tables || []).some((other) => other !== table && other?.range && rangesIntersect(normalizedNext, other.range));
 }
@@ -1625,7 +1587,7 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
     const sourceRow = tableLastDataRow({ ...table, range: previousRange }) || previousRange.bottom;
     for (let row = previousRange.bottom + 1; row <= nextRange.bottom; row += 1) {
       for (let col = nextRange.left; col <= nextRange.right; col += 1) {
-        if (isCellInRange(editedRange, row, col) && isOccupiedCell(sheet.cells[cellKey(row, col)])) continue;
+        if (isCellInRange(editedRange, row, col)) continue;
         copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col);
       }
     }
@@ -1667,8 +1629,8 @@ function copyTableCellFormatting(sheet, sourceRow, sourceCol, targetRow, targetC
 
 
 
-function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, col) {
-  const formula = calculatedTableColumnFormula(sheet, table, sourceRow, col);
+function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, col, insertion) {
+  const formula = calculatedTableColumnFormula(sheet, table, sourceRow, col, insertion);
   if (!formula) return false;
   const targetCell = sheet.cells[cellKey(targetRow, col)];
   if (isOccupiedCell(targetCell)) return false;
@@ -1690,14 +1652,19 @@ function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, co
 
 
 
-function calculatedTableColumnFormula(sheet, table, sourceRow, col) {
-  const source = sheet.cells[cellKey(sourceRow, col)];
-  const sourceFormula = storedFormula(source);
-  if (sourceFormula) return sourceFormula;
-  const offset = col - table.range.left;
-  return normalizeTableFormula(table.columns?.[offset]?.calculatedColumnFormula || "");
+function calculatedTableColumnFormula(sheet, table, sourceRow, col, insertion) {
+  const rows = structuredReferenceRows(table, "data");
+  if (!rows || sourceRow < rows.top) return "";
+  const column = table.columns?.[col - table.range.left];
+  // Structural insertion has already moved the original cells but has
+  // not shifted their formulas. Inspect them at pre-insert coordinates.
+  const old = insertion ? structuredReferenceRows({ ...table, range: insertion.oldRange }, "data")
+    : { top: rows.top, bottom: sourceRow };
+  const address = insertion ? n => n < insertion.startRow ? n : n + insertion.amount : undefined;
+  const first = normalizeTableFormula(column?.calculatedColumnFormula) ||
+    (old && uniformColumn(sheet.cells, old, col, shiftFormulaReferences, address));
+  return first ? shiftFormulaReferences(first, sourceRow - rows.top, 0) : "";
 }
-
 
 
 function tableCalculatedColumnCandidateForEdit(sheet, row, col, content) {
@@ -1721,11 +1688,12 @@ function tableDataColumnForCell(sheet, row, col) {
 
 
 
-function applyTableCalculatedColumnForEdit(sheet, row, col, content) {
+function applyTableCalculatedColumnForEdit(sheet, row, col, content, before) {
   const candidate = tableCalculatedColumnCandidateForEdit(sheet, row, col, content);
   if (!candidate) return { changed: false };
-  const formula = normalizeTableFormula(content);
-  return applyTableCalculatedColumnFormula(sheet, candidate.table, row, col, formula);
+  // Formula-looking text in a text-formatted cell remains a literal.
+  const formula = normalizeTableFormula(storedFormula(sheet.cells[cellKey(row, col)]));
+  return applyTableCalculatedColumnFormula(sheet, candidate.table, row, col, formula, before);
 }
 
 
@@ -1743,41 +1711,32 @@ function applyTableCalculatedColumnsForRangeEdit(sheet, range) {
     const right = Math.min(range.right, table.range.right);
     if (top > bottom || left > right) return;
     for (let col = left; col <= right; col += 1) {
-      let sourceRow = null;
-      let formula = "";
-      for (let row = top; row <= bottom; row += 1) {
-        const cell = sheet.cells[cellKey(row, col)];
-        const sourceFormula = storedFormula(cell);
-        const candidate = normalizeTableFormula(sourceFormula);
-        if (!candidate || !candidate.startsWith("=")) continue;
-        sourceRow = row;
-        formula = candidate;
-        break;
-      }
+      // Paste, fill and agent writes own every cell in the rectangle.
+      // Only a uniform full replacement can establish a new default.
+      if (top !== dataRows.top || bottom !== dataRows.bottom) continue;
+      const formula = uniformColumn(sheet.cells, dataRows, col, shiftFormulaReferences);
       if (!formula) continue;
-      const result = applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula);
-      if (result.changed) changedNames.push(result.tableName);
+      const column = ensureTableColumnMetadata(sheet, table)[col - table.range.left];
+      if (column.calculatedColumnFormula === formula.slice(1)) continue;
+      column.calculatedColumnFormula = formula.slice(1);
+      changedNames.push(table.displayName || table.name || "Table");
     }
   });
   return changedNames;
 }
 
 
-
-function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula) {
-  const normalized = normalizeTableFormula(formula);
-  const dataRows = structuredReferenceRows(table, "data");
-  if (!normalized || !dataRows) return { changed: false };
+function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula, before) {
+  const rows = structuredReferenceRows(table, "data");
+  if (!before || !rows || !formula) return { changed: false };
   const offset = col - table.range.left;
+  const template = normalizeTableFormula(table.columns?.[offset]?.calculatedColumnFormula);
+  const plan = columnEditPlan(sheet, before, rows, col, sourceRow, formula, template, shiftFormulaReferences);
+  if (!plan) return { changed: false };
   const columns = ensureTableColumnMetadata(sheet, table);
-  let changed = false;
-  const storedFormula = normalized.startsWith("=") ? normalized.slice(1) : normalized;
-  if (columns[offset] && columns[offset].calculatedColumnFormula !== storedFormula) {
-    columns[offset].calculatedColumnFormula = storedFormula;
-    changed = true;
-  }
-  for (let row = dataRows.top; row <= dataRows.bottom; row += 1) {
-    const shifted = shiftFormulaReferences(normalized, row - sourceRow, 0);
+  let changed = columns[offset].calculatedColumnFormula !== plan.template;
+  columns[offset].calculatedColumnFormula = plan.template;
+  for (const { row, formula: shifted } of plan.writes) {
     const key = cellKey(row, col);
     const existing = sheet.cells[key];
     if (existing?.formula === shifted && existing.raw === shifted) continue;
@@ -3609,7 +3568,6 @@ function unquoteFormulaDefinedName(value) {
 export {
   anchorToModel,
   applyImportedDataValidationDetails,
-  applyImportedTableCalculatedColumns,
   applyImportedTableFillIfEmpty,
   applyImportedTableTotals,
   applyImportedTableVisualStyle,
@@ -3674,7 +3632,6 @@ export {
   isWideExcelDigitFont,
   materializeDynamicAutoFilterCriterion,
   materializeImportedAutoFilterCriteria,
-  materializeImportedTableCalculatedCell,
   materializeTop10AutoFilterCriterion,
   mergeMasterForPoint,
   mergeMissingTableBorders,

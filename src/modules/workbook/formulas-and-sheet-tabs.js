@@ -1286,8 +1286,10 @@ function structuredReferenceContextTable(refs, sheetIndex, context = {}) {
     if (ref.sheetIndex !== Number(sheetIndex)) return false;
     const range = ref.table?.range;
     if (!range || !Number.isFinite(row)) return false;
-    const rows = structuredReferenceRows(ref.table, "thisRow", row);
-    return rows && row >= rows.top && row <= rows.bottom && (!Number.isFinite(col) || (col >= range.left && col <= range.right));
+    // A totals cell owns unqualified [Field] references too. The row
+    // selector still restricts #Data and #This Row to the data body.
+    const first = range.top + (ref.table.showHeaderRow === false ? 0 : 1);
+    return row >= first && row <= range.bottom && (!Number.isFinite(col) || (col >= range.left && col <= range.right));
   });
 }
 

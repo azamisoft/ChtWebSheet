@@ -1508,7 +1508,7 @@ function initializeInsertedTableRowsForRowInsert(sheet, table, oldRange, startRo
         copyTableCellFormatting(sheet, sourceRow, col, row, col);
       }
       for (let col = table.range.left; col <= table.range.right; col += 1) {
-        copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col);
+        copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col, { oldRange, startRow, amount });
       }
     }
   }

@@ -1,3 +1,4 @@
+import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
 import { ErrorType } from "hyperformula";
 import { roundDisplayed } from "../formula/display-precision.js";
@@ -1695,18 +1696,6 @@ function isElapsedTimeFormat(numFmt) {
 }
 
 
-
-// Round once in the requested unit before splitting days, clock fields and
-// fractions. Compensate only for the precision of the source serial at ties.
-function roundedClock(serial, format) {
-  const tokens = format.replace(/"[^"]*"|\\./g, " ");
-  const seconds = tokens.match(/(?:\[s+\]|ss?)(?:\.(0{1,3}))?/i);
-  const scale = 10 ** (seconds?.[1]?.length ?? 0);
-  const ticks = serial * 86400 * scale;
-  const rounded = seconds ? Math.round(ticks + Math.abs(ticks) * Number.EPSILON) : Math.floor(ticks);
-  const whole = Math.floor(rounded / scale);
-  return { seconds: whole, ms: (rounded - whole * scale) * (1000 / scale) };
-}
 
 function secondFraction(ms, token) {
   return "." + String(ms).padStart(3, "0").slice(0, token.length - 1);

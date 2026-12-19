@@ -1,5 +1,5 @@
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
-import { coversBand, offsetReference, transformReferences } from "../formula/reference-transform.js";
+import { compactTableReference, coversBand, offsetReference, transformReferences } from "../formula/reference-transform.js";
 import { EXCEL_MAX_ROWS, EXCEL_MAX_COLS } from "../../app-core.js";
 import { shiftFillFields } from "./fill-fields.js";
 import { moveFormulaReferences } from "./move-references.js";
@@ -2091,7 +2091,13 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       const carried = move && move.to.sheetIndex === sheetIndex &&
         cell.row >= move.to.top && cell.row <= move.to.bottom && cell.col >= move.to.left && cell.col <= move.to.right;
       const cellContext = carried ? { ...context, carried } : context;
-      const nextFormula = shiftFormulaReferencesForStructureChange(cell.formula, cellContext, sheetIndex);
+      // Inserted calculated cells are already expressed at their final
+      // addresses. Only formulas that predate the insertion move.
+      const inserted = sheetIndex === context.targetSheetIndex && context.action === "insert" &&
+        context.axis === "row" && cell.row >= context.start && cell.row < context.start + context.amount &&
+        (!context.band || (cell.col >= context.band.low && cell.col <= context.band.high));
+      const nextFormula = inserted ? cell.formula :
+        shiftFormulaReferencesForStructureChange(cell.formula, cellContext, sheetIndex);
       if (nextFormula !== cell.formula) {
         planFormula(cell, nextFormula);
         cell.formula = nextFormula;
@@ -2114,6 +2120,9 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       (table.columns || []).forEach((column) => {
         ["calculatedColumnFormula", "totalsRowFormula"].forEach((field) => {
           if (!column?.[field]) return;
+          if (field === "calculatedColumnFormula" && sheetIndex === context.targetSheetIndex &&
+              context.action === "insert" && context.axis === "row" && table.range &&
+              context.start === table.range.top + (table.showHeaderRow === false ? 0 : 1)) return;
           const formula = String(column[field]);
           const shifted = shiftFormulaReferencesForStructureChange(formula.startsWith("=") ? formula : `=${formula}`, context, sheetIndex);
           const normalized = shifted.startsWith("=") ? shifted.slice(1) : shifted;
@@ -2517,7 +2526,9 @@ function shiftFormulaReferencesForStructureChange(formula, context, ownerSheetIn
     const prefix = token.sheetToken ? token.sheetToken + "!" : "";
     if (!formulaReferenceTargetsSheet(prefix, ownerSheetIndex, context.targetSheetIndex, targetSheet.name))
       return token.text;
-    const shifted = shiftA1ReferenceForStructureChange(token.body, context);
+    const shifted = context.compaction
+      ? compactTableReference(token.body, context.compaction, columnNumber)
+      : shiftA1ReferenceForStructureChange(token.body, context);
     return shifted === "#REF!" ? shifted : prefix + shifted;
   });
 }

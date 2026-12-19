@@ -133,3 +133,25 @@ export function parseDuration(input) {
   const days=(hours*3600+minutes*60+seconds)/86400;
   return Number.isFinite(days) ? (m[1]==="-" ? -days : days) : null;
 }
+
+// Round once in the requested unit before splitting days, clock fields and
+// fractions. Compensate only for the precision of the source serial at ties.
+export function roundedClock(serial, format) {
+  const tokens = format.replace(/"[^"]*"|\\./g, " ");
+  const seconds = tokens.match(/(?:\[s+\]|ss?)(?:\.(0{1,3}))?/i);
+  const scale = 10 ** (seconds?.[1]?.length ?? 0);
+  const ticks = serial * 86400 * scale;
+  // An exact minute can land one float below a whole second (49/1440
+  // is 2939.9999999999995 seconds). Only repair a truncation when the
+  // candidate second maps back to the supplied serial. Preserve actual
+  // subsecond inputs, including the instant immediately before midnight.
+  const next = Math.ceil(ticks);
+  const day = Math.floor(serial);
+  const rounded = seconds
+    ? Math.round(ticks + Math.abs(ticks) * Number.EPSILON)
+    : next / 86400 === serial || day + (next - day * 86400) / 86400 === serial
+      ? next
+      : Math.floor(ticks);
+  const whole = Math.floor(rounded / scale);
+  return { seconds: whole, ms: (rounded - whole * scale) * (1000 / scale) };
+}

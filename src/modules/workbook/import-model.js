@@ -708,7 +708,7 @@ async function workbookBufferForExcelJs(buffer, file = null, options = {}) {
     let changed = false;
     changed = await normalizeSpreadsheetMainNamespacePrefixesForExcelJs(zip) || changed;
     await Promise.all(Object.keys(zip.files)
-      .filter((path) => /^xl\/tables\/table\d+\.xml$/i.test(path))
+      .filter((path) => /^xl\/tables\/[^/]+\.xml$/i.test(path))
       .map(async (path) => {
         const file = zip.file(path);
         if (!file) return;
@@ -1434,7 +1434,12 @@ function normalizeArrayBuffer(value) {
 
 
 function stripUnsupportedTableAutoFilterXml(xml) {
+  // ExcelJS treats tableColumn as a leaf. Its parser closes the
+  // column at the first child end tag, losing subsequent fields before
+  // binding filter buttons. Flatten only the disposable reader copy.
+  // parseTableStateXml reads all children from the original package.
   return String(xml || "")
+    .replace(/(<tableColumn\b[^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/g, "$1/>")
     .replace(/<sortState\b[\s\S]*?<\/sortState>|<sortState\b[^>]*\/>/g, "")
     .replace(/<colorFilter\b[\s\S]*?<\/colorFilter>|<colorFilter\b[^>]*\/>/g, "");
 }

@@ -10,6 +10,18 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Table edits, exceptions and totals
+
+Run `node --test scripts/tests/excel-table-intent.test.mjs` after building. The normal round-trip suite includes these cases. The 1192677 audit used synthetic data. Its 144 XLSX inputs, XLSB control and four previously unreadable exports are in `scripts/tests/fixtures/excel-1192677`.
+
+- Check the grid, saved formulas, result types, caches and reopened grid against the frozen expectations in `matrix.json`. Twelve edit patterns each have 36 checks after the edit and 36 after reopening and changing B3, for 864 results. The independent recalculation helper removes all worksheet caches and loads both exports in a fresh Calc profile. It also verifies custom totals and inserted-row references.
+- An explicit range write owns all its cells, including blanks. A single formula can populate an empty column or update a uniform calculated column. A column containing overrides retains the original template and treats the edited cell as another exception. An optional fill or expansion that crosses a lock or a spill is suppressed as a unit. The directly permitted input remains.
+- Reopen tables with hidden buttons and formulas in different column positions. Compare field identity, filter buttons and calculated formulas. The fallback reader flattens nested column children in its temporary copy only. The original table parts supply the metadata.
+- Compare duplicate removal from a single cell with an explicit selection. Verify empty records, adjacent data, totals, locks, spills and undo/redo. Custom totals use retained row coordinates, including absolute and mixed anchors. The anchored and mixed samples deliberately retain the audit inputs with disagreeing table and cell formulas. After compaction both representations must match the actual total cell. For `SUBTOTAL(109,[Due])`, check 120 against the named-column control in CWS and the saved cache. Calc does not resolve this unqualified Excel syntax.
+- The controls exercise header conflicts, filters, cross-sheet clipboard operations, percentages, styles and XLSB loss warnings. They do not certify full theme or binary-format fidelity. The old formula UI smoke case also verifies that a single edit preserves a populated category before clearing that column to exercise automatic propagation.
+
+The comprehensive keyboard test exposed a minute-boundary display issue. `scripts/tests/excel-clock-display.test.mjs` checks all 1,440 minutes across multiple date serials, including the instant one millisecond before each boundary. It also fixes the test clock at 00:49 UTC, enters the time via Ctrl+Shift+semicolon and compares the rendered time and XLSX serial after reopening.
+
 ## Record boundaries and movement
 
 After building, run `node --test scripts/tests/excel-record-operations.test.mjs`. The 90 synthetic inputs under `scripts/tests/fixtures/excel-e3dfcda` reproduce the boundary, protection, array, movement and field cases. The three cross-sheet cases, percentage, theme and XLSB controls share the inputs and interactions in `excel-reference-edits.test.mjs`.

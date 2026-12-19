@@ -57,6 +57,7 @@ import {
 import {
   mergesIntersectingRange,
   shiftFormulaReferences,
+  shiftFormulaReferencesForStructureChange,
   rangeContains,
 } from "../editing/autofill.js";
 import {
@@ -1750,7 +1751,11 @@ function writeRelocatedCell(sheet, row, col, cell, dy, dx) {
 
 function relocateRecords(sheet, before, scope, sources, finish) {
   try {
-    moveRecords(sheet, before, scope, sources, writeRelocatedCell, shiftFormulaReferences, finish);
+    const index = state.model.sheets.indexOf(sheet);
+    const resizeTotal = (formula, compaction) => shiftFormulaReferencesForStructureChange(
+      formula, { targetSheetIndex: index, compaction }, index,
+    );
+    moveRecords(sheet, before, scope, sources, writeRelocatedCell, shiftFormulaReferences, finish, resizeTotal);
   } catch (error) {
     restoreSheetFromHistory(sheet, before);
     throw error;

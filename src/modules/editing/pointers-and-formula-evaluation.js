@@ -2568,7 +2568,7 @@ function commitCellValue(row, col, value, options = {}) {
     }
     writeCellContent(sheet, sheetId, row, col, content, options);
     const chartsChanged = refreshWorkbookChartsAfterSourceEdit(state.activeSheetIndex, range);
-    const tableEdit = applyTableEditBehaviors(sheet, row, col, content);
+    const tableEdit = applyTableEditBehaviors(sheet, row, col, content, sheetBefore);
     if (tableEdit.changed) {
       state.hf = buildFormulaEngine(state.model);
       const selectionAfter = normalizeRange(
