@@ -1,3 +1,4 @@
+import { coversBand } from "../formula/reference-transform.js";
 import { updateCellModel } from "../editing/pointers-and-formula-evaluation.js";
 import { child, xml, serialize } from "./excel-xml.js";
 import { initialLayout, tableDataRange } from "./pivot-layout.js";
@@ -184,6 +185,7 @@ export function shiftPivotSources(model, ctx, shiftRange, shiftIndex) {
       const spec = table.pivotSource;
       if (!spec || resolvePivotSheet(model, spec) !== source) continue;
       const old = spec.range;
+      if (!coversBand(ctx, old)) continue;
       const next = shiftRange(old, start, amount, action);
       if (
         !next ||

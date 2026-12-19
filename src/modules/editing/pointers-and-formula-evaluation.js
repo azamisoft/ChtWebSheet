@@ -1,3 +1,4 @@
+import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
 import { enteredAmount, parseAmount } from "../formula/numeric-text.js";
 import { modelLiteral } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
@@ -2699,6 +2700,7 @@ function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
   const target = sheet.cells[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
+  if (options.operation) options = { ...options, operationValue: content };
   if (options.workbookValue) content = modelLiteral(content, target?.numFmt);
   forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
   // ISFORMULA / FORMULATEXT observe model metadata synchronously while
@@ -2734,9 +2736,17 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   // The store sees this same object after mutation. Invalidate while the old
   // formula is still available, including edits that create or remove an anchor.
   const nextFormula = isFormula ? content : null;
+  delete cell[editIntent];
+  if (isFormula && options.workbookValue) planFormula(cell, nextFormula);
+  if (options.operation) planOperation(cell, options.operationValue);
   if ((cell.formula || null) !== nextFormula) invalidateFormulaSpillAnchorCache(sheet);
   delete cell.excelValue;
-  if (content !== cell.raw) delete cell.excelSerial;
+  if (content !== cell.raw || options.operation) delete cell.excelSerial;
+  // A calendar destination may offset a fractional paste operand by 1462 days.
+  // Preserve the exact workbook serial across that conversion.
+  if (options.operation && typeof options.operationValue === "number" && options.operationValue !== content) {
+    cell.excelSerial = { raw: content, value: options.operationValue, mac: workbookUses1904DateSystem(), format: cell.numFmt };
+  }
   if (nextFormula !== cell.formula) delete cell.excelArray;
   if (options.inferredFormat) {
     cell.numFmt = options.inferredFormat;

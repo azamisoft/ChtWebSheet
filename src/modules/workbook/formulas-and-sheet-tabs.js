@@ -1,3 +1,4 @@
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
@@ -3028,9 +3029,14 @@ function renameSheetAt(sheetIndex, requestedName) {
   const definedNamesBefore=structuredClone(state.model.definedNames||[]);
   for(const {cell,updated} of edits){
     if(cell.raw===cell.formula)cell.raw=updated;
+    planFormula(cell, updated);
     cell.formula=updated;
   }
-  for(const definition of state.model.definedNames||[])definition.refersTo=rename(definition.refersTo);
+  for(const definition of state.model.definedNames||[]){
+    const next=rename(definition.refersTo);
+    if(next!==definition.refersTo)definition[editIntent]=next;
+    definition.refersTo=next;
+  }
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   renameDependencies(state.model,sheet,validation.name);

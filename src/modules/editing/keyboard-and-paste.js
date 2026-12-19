@@ -1,3 +1,4 @@
+import { editIntent } from "../workbook/edit-intent.js";
 import { clipboardField } from "./clipboard-text.js";
 import { applyWorkbookReferenceShiftForStructureChange } from "./autofill.js";
 import { intersectingSpills } from "../formula/excel-arrays.js";
@@ -3353,6 +3354,7 @@ function captureRangeForClipboard(range, text, options = {}) {
       cell.raw = cell.pasteScalar?.error ?? modelLiteral(cell.pasteScalar, cell.numFmt);
       cell.cached = cell.pasteScalar?.error ? cell.pasteScalar : null;
       cell.formula = null;
+      delete cell[editIntent];
       delete cell.dataTableFormula;
     }
     cell.row = sourceCell.row - range.top + 1;

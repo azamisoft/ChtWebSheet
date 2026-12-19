@@ -1,4 +1,4 @@
-import { referenceContext } from "../formula/reference-context.js";
+import { transformReferences } from "../formula/reference-transform.js";
 import { formulaReferenceTokensInText } from "../formula/dialogs-and-names.js";
 import { columnName, columnNumber } from "../ui/help-and-utilities.js";
 import { quoteSheetNameForFormula } from "../ui/ribbon-and-links.js";
@@ -26,30 +26,19 @@ function movedArea(body, { from, to, transpose }) {
 export function moveFormulaReferences(formula, move, owner, carried = false) {
   const { from, to, sourceName, targetName } = move;
   const originalOwner = carried ? from.sheetIndex : owner;
-  let output = "",
-    last = 0;
-  for (const token of formulaReferenceTokensInText(referenceContext(formula))) {
-    // A function such as LOG10, a table column or an external workbook
-    // must not be interpreted as a local address.
-    if (
-      formula[token.end] === "(" ||
-      formula[token.start - 1] === "]"
-    )
-      continue;
+  return transformReferences(formula, formulaReferenceTokensInText(formula), (token) => {
     const local = !token.sheetToken;
     const source = local
       ? originalOwner === from.sheetIndex
       : unquoteSheetName(token.sheetToken).toLowerCase() === sourceName.toLowerCase();
-    if (!source) continue;
+    if (!source) return token.text;
     const moved = movedArea(token.body, move);
-    if (!moved && !(local && carried && owner !== originalOwner)) continue;
+    if (!moved && !(local && carried && owner !== originalOwner)) return token.text;
     const nextIndex = moved ? to.sheetIndex : from.sheetIndex;
     const prefix =
       nextIndex === owner && (local || from.sheetIndex !== to.sheetIndex)
         ? ""
         : quoteSheetNameForFormula(moved ? targetName : sourceName) + "!";
-    output += formula.slice(last, token.start) + prefix + (moved || token.body);
-    last = token.end;
-  }
-  return output + formula.slice(last);
+    return prefix + (moved || token.body);
+  });
 }

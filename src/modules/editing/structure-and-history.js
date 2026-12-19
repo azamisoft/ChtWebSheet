@@ -1,3 +1,7 @@
+import { checkEdit, editIntent, planFormula } from "../workbook/edit-intent.js";
+import { coversBand } from "../formula/reference-transform.js";
+import { excelSerial1900To1904, workbookUses1904DateSystem } from "../ui/help-and-utilities.js";
+import { numericText } from "../formula/numeric-text.js";
 import { clipboardRows } from "./clipboard-text.js";
 import { errorCode } from "../formula/excel-values.js";
 import { workbookLiteral, setNumberFormat } from "../workbook/typed-values.js";
@@ -269,7 +273,7 @@ function pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, so
   if (keepBorders) ensureCellModel(sheet, row, col).borders = borders || {};
   const value = pasteScalarFromClipboardCell(sourceCell);
   const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation, special.operands);
-  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value, { literal: true, workbookValue: true });
+  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value, { literal: true, workbookValue: true, operation: true });
 }
 
 
@@ -292,6 +296,7 @@ function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard
   }
   writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
     literal: computed.ok || valuesOnly || !storedFormula(sourceCell),
+    operation: computed.ok,
     workbookValue: true,
   });
 }
@@ -335,18 +340,15 @@ function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation, oper
 function pasteSpecialNumericValue(value) {
   if (typeof value === "boolean") return Number(value);
   if (typeof value === "number") return value;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return dateToExcelSerial(value);
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const serial = dateToExcelSerial(value);
+    return workbookUses1904DateSystem() ? excelSerial1900To1904(serial) : serial;
+  }
   const text = String(value ?? "").trim();
   if (!text) return 0;
   if (text.startsWith("=")) return Number.NaN;
-  const normalized = text
-    .replace(/[,\s￥¥$€£]/g, "")
-    .replace(/%$/, "");
-  const number = Number(normalized);
-  if (!Number.isFinite(number)) return Number.NaN;
-  return text.endsWith("%") ? number / 100 : number;
+  return numericText(text, state.model?.workbookProperties?.date1904) ?? Number.NaN;
 }
-
 
 
 function pasteClipboardCellAllExceptBorders(sheet, row, col, sourceCell, clipboard = null, sourceOffset = null) {
@@ -793,6 +795,7 @@ function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
     const nextCell = cloneCellModel(sourceCell);
     const formula = shiftedClipboardFormulaForTarget(nextCell, context);
     if (formula) {
+      if (context.clipboard) planFormula(nextCell, formula);
       nextCell.formula = formula;
       nextCell.raw = formula;
       nextCell.cached = null;
@@ -1131,6 +1134,7 @@ function insertCellsShiftRight(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, right: oldColCount + amount });
   shiftDeferredValidations(sheet, "col", range.left, amount, "insert", range.top, range.bottom);
+  shiftTablesForColumns(sheet, range.left, amount, "insert", {low:range.top, high:range.bottom});
 }
 
 
@@ -1149,6 +1153,7 @@ function insertCellsShiftDown(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, bottom: oldRowCount + amount });
   shiftDeferredValidations(sheet, "row", range.top, amount, "insert", range.left, range.right);
+  shiftTablesForRows(sheet, range.top, amount, "insert", {low:range.left, high:range.right});
 }
 
 
@@ -1166,6 +1171,7 @@ function deleteCellsShiftLeft(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, right: oldColCount });
   shiftDeferredValidations(sheet, "col", range.left, amount, "delete", range.top, range.bottom);
+  shiftTablesForColumns(sheet, range.left, amount, "delete", {low:range.top, high:range.bottom});
 }
 
 
@@ -1183,6 +1189,7 @@ function deleteCellsShiftUp(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, bottom: oldRowCount });
   shiftDeferredValidations(sheet, "row", range.top, amount, "delete", range.left, range.right);
+  shiftTablesForRows(sheet, range.top, amount, "delete", {low:range.left, high:range.right});
 }
 
 
@@ -1425,12 +1432,14 @@ function shiftImagesForColumns(sheet, startCol, amount, action) {
 
 
 
-function shiftTablesForRows(sheet, startRow, amount, action) {
-  shiftQueryOutputs(sheet, shiftRangeRows, startRow, amount, action);
+function shiftTablesForRows(sheet, startRow, amount, action, band = null) {
+  const affected = range => coversBand({ band, axis: "row" }, range);
+  shiftQueryOutputs(sheet, (range, ...args) => affected(range) ? shiftRangeRows(range, ...args) : range, startRow, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {
       const oldRange = table.range;
+      if (!affected(oldRange)) return table;
       const nextRange = shiftRangeRows(oldRange, startRow, amount, action);
       checkReportDestination(table,nextRange);
       if (!nextRange) { rebindTableControls(table,null); return null; }
@@ -1507,12 +1516,14 @@ function copyTableRowMetrics(sheet, sourceRow, targetRow) {
 
 
 
-function shiftTablesForColumns(sheet, startCol, amount, action) {
-  shiftQueryOutputs(sheet, shiftRangeColumns, startCol, amount, action);
+function shiftTablesForColumns(sheet, startCol, amount, action, band = null) {
+  const affected = range => coversBand({ band, axis: "col" }, range);
+  shiftQueryOutputs(sheet, (range, ...args) => affected(range) ? shiftRangeColumns(range, ...args) : range, startCol, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {
       const oldRange = table.range;
+      if (!affected(oldRange)) return table;
       const nextRange = shiftRangeColumns(oldRange, startCol, amount, action);
       checkReportDestination(table,nextRange);
       if (!nextRange) { rebindTableControls(table,null); return null; }
@@ -2222,6 +2233,7 @@ function cloneCellModel(cell) {
   return internCellModelStyles({
     row: cell.row,
     col: cell.col,
+    ...(cell[editIntent] && { [editIntent]: cell[editIntent] }),
     ...(cell.inferredFormat && { inferredFormat: cell.inferredFormat }),
     raw: cloneCellScalarValue(cell.raw),
     ...(cell.protection && { protection: { ...cell.protection } }),
@@ -2733,6 +2745,7 @@ function internCellModelStylesForSheet(sheet, cell) {
 function storeCellModelForSheet(sheet, key, cell) {
   const previousFormula = sheet?.cells?.[key]?.formula || null;
   const nextCell = internCellModelStylesForSheet(sheet, cell);
+  if (nextCell?.[editIntent]) checkEdit(nextCell, workbookLiteral);
   invalidateSheetUsedRangeCache(sheet);
   if (!isPersistentCell(nextCell)) {
     if (previousFormula) invalidateFormulaSpillAnchorCache(sheet);
@@ -2779,6 +2792,7 @@ function compactCellModelForStorage(cell) {
 
   if (storedRaw != null) compact.raw = storedRaw;
   if (formula) compact.formula = formula;
+  if (cell[editIntent]) compact[editIntent] = cell[editIntent];
   if (storedCached != null) compact.cached = storedCached;
   if (numFmt) compact.numFmt = numFmt;
   if (numFmt && cell.inferredFormat === numFmt) compact.inferredFormat = numFmt;

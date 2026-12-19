@@ -10,6 +10,18 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Formula edits, table fields and partial cell shifts
+
+Run `node --test scripts/tests/excel-reference-edits.test.mjs` against a current build. The synthetic `excel-c484907` inputs reproduce the original copy, fill, paste and structure interactions. The format and XLSB controls reuse `excel-25adeb0`. The matrix records the source expression and the two expected results for each of 168 formulas. Check all 336 observations on screen and against saved source, cache, value type and reopened cells.
+
+- Copy `SUM(Fees[A1])` to the right. The existing `B1` column has a different total. Verify 600 and the approval result before and after reopening. Horizontal fill should advance the single field to `B1` and return 18. Check that ordinary A1 operands still shift in a mixed expression.
+- Copy formulas containing `LOG10`, `A1_Tax`, `Q1.Rate`, quoted text and anchored references. Check the four grid edges with `IFERROR`. Explicitly test both a missing name and a valid second name that could silently change the result.
+- In the four local shifts, follow dependencies on the edited rows or columns, including absolute addresses, workbook names and a second worksheet. A rectangular range moves along the shift axis when its perpendicular extent falls inside the edited band. A partially intersected rectangle keeps its original boundaries. Check entire-row and entire-column controls, undo, redo and a later source edit.
+- Paste using arithmetic on values, all properties and values with number formats. A malformed amount yields a typed `#VALUE!` during arithmetic. A plain value paste retains its text. Time strings use workbook units.
+- Keep the planned formula or typed arithmetic result with the live edit through history and style changes. A new explicit edit replaces it. Test a model and matching XML with an incorrect reference, and an equal-value substitution in serialized XML. Cancel the warned save, retry and reopen.
+
+The percentage, theme and binary controls cover numeric equality, existing labels and cancellation of a lossy export. They do not certify automatic percentage formatting, theme inheritance or native XLSB formula retention.
+
 ## Monetary text, elapsed time and move dependencies
 
 The `450d31e` audit uses synthetic workbooks. Run `npm run test:excel-roundtrip` to include all interaction controls. For a focused run after building the app, use the following command.

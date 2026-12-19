@@ -1,3 +1,4 @@
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {ensureEditableRangeForProtection} from "../ui/sheet-protection-and-translation.js";
 import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
@@ -2483,6 +2484,7 @@ function changeWorkbookLinkSource(link, nextSource) {
         if (formula) {
           const updated = replaceWorkbookLinkSourceInFormula(formula, link.source, nextSource);
           if (updated !== formula) {
+            planFormula(cell, updated);
             cell.formula = updated;
             cell.raw = updated;
             cell.cached = null;
@@ -2620,6 +2622,7 @@ function removeWorkbookLink(link) {
         if (!formulaTexts.some((formula) => formulaReferencesWorkbookLinkSource(formula, link.source))) return;
         const point = pointFromCellKey(key, sheetIndex);
         const value = point ? getDisplayForCell(sheet, sheetId, point.row, point.col) : cell.display || cell.cached || "";
+        delete cell[editIntent];
         cell.formula = null;
         cell.raw = value;
         cell.cached = value;

@@ -2,7 +2,7 @@
 // Preserve sheet tokens (including doubled apostrophes) and the final
 // bracket of an external workbook qualifier so it cannot become local.
 export function referenceContext(source) {
-  if (!source.includes("[")) return source;
+  if (!source.includes("[") && !source.includes('"')) return source;
   let result = "",
     depth = 0,
     quote = "";

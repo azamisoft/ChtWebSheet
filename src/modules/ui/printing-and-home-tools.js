@@ -1,3 +1,4 @@
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "../workbook/typed-values.js";
 import { storedFormula } from "../workbook/cell-content.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2153,6 +2154,7 @@ function writeHomeSeriesCell(sheet, row, col, sourceCell, value) {
   nextCell.row = row;
   nextCell.col = col;
   nextCell.raw = value;
+  delete nextCell[editIntent];
   nextCell.formula = null;
   nextCell.cached = value;
   nextCell.display = displayValue(value, nextCell.numFmt);
@@ -2202,6 +2204,7 @@ function applyHomeJustifyFill() {
     nextCell.row = target.row;
     nextCell.col = target.col;
     nextCell.raw = value;
+    delete nextCell[editIntent];
     nextCell.formula = null;
     nextCell.cached = value;
     nextCell.display = value;
@@ -2627,7 +2630,9 @@ function writeHomeFillCells(sheet, sourceRange, fillRange, direction) {
     const rowOffset = row - sourcePoint.row;
     const colOffset = col - sourcePoint.col;
     if (typeof nextCell.formula === "string" && nextCell.formula.startsWith("=")) {
-      nextCell.formula = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset);
+      const planned = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset, true);
+      planFormula(nextCell, planned);
+      nextCell.formula = planned;
       nextCell.raw = nextCell.formula;
       nextCell.cached = null;
       nextCell.display = nextCell.formula;
@@ -2779,6 +2784,7 @@ function clearCellModelForHome(sheet, key, mode) {
   const cell = cloneCellModel(existing);
   if (mode === "contents") {
     cell.raw = null;
+    delete cell[editIntent];
     cell.formula = null;
     cell.cached = null;
     cell.display = "";

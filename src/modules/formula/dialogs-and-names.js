@@ -1,3 +1,7 @@
+import { referenceContext } from "./reference-context.js";
+import { inGrid } from "./reference-transform.js";
+import { columnNumber } from "../ui/help-and-utilities.js";
+import { EXCEL_MAX_ROWS, EXCEL_MAX_COLS } from "../../app-core.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2301,15 +2305,17 @@ function formulaReferenceTokenRegex() {
 
 function formulaReferenceTokensInText(text) {
   const source = String(text || "");
+  const masked = referenceContext(source);
   const regex = formulaReferenceTokenRegex();
   const tokens = [];
   let match;
-  while ((match = regex.exec(source))) {
+  while ((match = regex.exec(masked))) {
     const tokenStart = match.index;
     const tokenEnd = tokenStart + match[0].length;
     if (!isFormulaReferenceTokenBoundary(source, tokenStart, tokenEnd)) continue;
-    if (isInsideFormulaStringLiteral(source, tokenStart)) continue;
     const split = splitFormulaReferenceToken(match[0]);
+    if (!inGrid(split.body, EXCEL_MAX_ROWS, EXCEL_MAX_COLS, columnNumber)) continue;
+    if (split.sheetToken.includes("[") || source[tokenStart - 1] === "]") continue;
     tokens.push({
       text: match[0],
       start: tokenStart,
@@ -2338,7 +2344,11 @@ function formulaReferenceTokenAt(text, selectionStart, selectionEnd) {
 function isFormulaReferenceTokenBoundary(text, start, end) {
   const before = start > 0 ? text[start - 1] : "";
   const after = end < text.length ? text[end] : "";
-  return !/[A-Za-z0-9_$]/.test(before) && !/[A-Za-z0-9_]/.test(after);
+  // Names may include dots, underscores and Unicode letters. Exclude
+  // functions, qualified table names and names with an A1-like prefix.
+  return !/[\p{L}\p{N}\p{M}_.$\\]/u.test(before)
+    && !/[\p{L}\p{N}\p{M}_.$\\[!]/u.test(after)
+    && !(after === "(" || (/\s/.test(after) && /^\s+\(/.test(text.slice(end))));
 }
 
 

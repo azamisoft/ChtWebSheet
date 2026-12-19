@@ -1,3 +1,4 @@
+import { planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
@@ -1655,9 +1656,10 @@ function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, co
   if (!formula) return false;
   const targetCell = sheet.cells[cellKey(targetRow, col)];
   if (isOccupiedCell(targetCell)) return false;
-  const shifted = formula.includes("[") ? formula : shiftFormulaReferences(formula, targetRow - sourceRow, 0);
+  const shifted = shiftFormulaReferences(formula, targetRow - sourceRow, 0);
   const cell = ensureCellModel(sheet, targetRow, col);
   cell.raw = shifted;
+  planFormula(cell, shifted);
   cell.formula = shifted;
   cell.cached = null;
   cell.display = "";
@@ -1759,12 +1761,13 @@ function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula
     changed = true;
   }
   for (let row = dataRows.top; row <= dataRows.bottom; row += 1) {
-    const shifted = normalized.includes("[") ? normalized : shiftFormulaReferences(normalized, row - sourceRow, 0);
+    const shifted = shiftFormulaReferences(normalized, row - sourceRow, 0);
     const key = cellKey(row, col);
     const existing = sheet.cells[key];
     if (existing?.formula === shifted && existing.raw === shifted) continue;
     const cell = ensureCellModel(sheet, row, col);
     cell.raw = shifted;
+    planFormula(cell, shifted);
     cell.formula = shifted;
     cell.cached = null;
     cell.display = "";
@@ -1923,6 +1926,7 @@ function renameStructuredReferencesForTableColumn(sheet, table, previousName, ne
       const contextTable = sheetIndex === tableSheetIndex && isCellInRange(table.range, cell.row, cell.col);
       const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
       if (!result.changed) return;
+      planFormula(cell, result.formula);
       cell.formula = result.formula;
       cell.raw = result.formula;
       cell.cached = null;

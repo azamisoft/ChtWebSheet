@@ -6787,7 +6787,7 @@ const FORMULA_ARGUMENT_DESCRIPTIONS = {
 
 
 
-const FORMULA_REFERENCE_SHEET_TOKEN_SOURCE = "(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_. ]*)!";
+const FORMULA_REFERENCE_SHEET_TOKEN_SOURCE = "(?:'(?:[^']|'')+'|[A-Za-z_\\u0080-\\uffff][A-Za-z0-9_.\\u0080-\\uffff]*)!";
 
 
 const FORMULA_REFERENCE_BODY_TOKEN_SOURCE = "\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6})?|\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?[1-9][0-9]{0,6}:\\$?[1-9][0-9]{0,6}";

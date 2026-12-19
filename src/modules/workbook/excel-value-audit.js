@@ -1,3 +1,4 @@
+import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
 import { storedScalar } from "./cell-content.js";
 import { child, children, descendants, xml } from "./excel-xml.js";
@@ -130,6 +131,18 @@ function sameOperand(expected, actual, errorCode) {
 export async function verifyValueSemantics(zip, model, report, api, parse = xml) {
   const { columnName, mac, expectedSerial, spillFor, errorCode } = api;
   let strings, metadata, epoch;
+  const names = (model.definedNames || []).filter(n => n[editIntent] && !/^_xlnm\./i.test(n.name));
+  if (names.length) {
+    const book = parse(await zip.file("xl/workbook.xml").async("text"));
+    const bindings = new Map(descendants(book, "definedName").map(node => [
+      (node.getAttribute("localSheetId") ?? "book") + ":" + node.getAttribute("name"), node.textContent,
+    ]));
+    for (const n of names) {
+      const key = (n.scope === "sheet" ? n.sheetIndex : "book") + ":" + n.name;
+      if (n.refersTo !== n[editIntent] || bindings.get(key) !== n[editIntent].replace(/^=/, ""))
+        report("loss", key + " / defined name reference edit");
+    }
+  }
   for (const [index, sheet] of model.sheets.entries()) {
     const expected = new Map();
     const loss = (a, property) => report("loss", sheet.name + "!" + a + " / " + property);
@@ -138,6 +151,10 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
       dates = false;
     try {
       for (const cell of Object.values(sheet.cells || {})) {
+        if (cell[editIntent]) {
+          const mismatch = editDifference(cell, c => unchangedSerial(c, mac) ?? expectedSerial(c) ?? c.raw);
+          if (mismatch) loss(columnName(cell.col) + cell.row, mismatch);
+        }
         if (api.readOperand && !cell.formula && cell.raw != null && !cell.dataTableFormula) {
           const value = storedScalar(cell);
           const scalar = typeof value === "number" ? unchangedSerial(cell, mac) ?? expectedSerial(cell) ?? value : value;

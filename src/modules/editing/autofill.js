@@ -1,3 +1,7 @@
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
+import { coversBand, offsetReference, transformReferences } from "../formula/reference-transform.js";
+import { EXCEL_MAX_ROWS, EXCEL_MAX_COLS } from "../../app-core.js";
+import { shiftFillFields } from "./fill-fields.js";
 import { moveFormulaReferences } from "./move-references.js";
 import { setNumberFormat } from "../workbook/typed-values.js";
 import { shiftIgnoredErrors } from "../workbook/excel-metadata.js";
@@ -1398,6 +1402,7 @@ function storeBlankAutoFillCellWithFormatting(sheet, key, row, col, formatCell) 
   nextCell.row = row;
   nextCell.col = col;
   nextCell.raw = null;
+  delete nextCell[editIntent];
   nextCell.formula = null;
   nextCell.cached = null;
   nextCell.display = "";
@@ -1416,7 +1421,9 @@ function cloneCellForAutoFill(sheet, sourceRange, sourceCell, sourcePoint, targe
     applyAutoFillCellFormatting(nextCell, options.beforeCell);
   }
   if (typeof nextCell.formula === "string" && nextCell.formula.startsWith("=")) {
-    nextCell.formula = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset);
+    const planned = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset, true);
+    planFormula(nextCell, planned);
+    nextCell.formula = planned;
     nextCell.raw = nextCell.formula;
     nextCell.cached = null;
     nextCell.display = nextCell.formula;
@@ -1428,6 +1435,7 @@ function cloneCellForAutoFill(sheet, sourceRange, sourceCell, sourcePoint, targe
     explicitMode: options.explicitMode === true,
   });
   if (seriesValue) {
+    delete nextCell[editIntent];
     nextCell.raw = seriesValue.raw;
     nextCell.cached = seriesValue.cached ?? seriesValue.raw;
     nextCell.display = seriesValue.display ?? "";
@@ -2018,67 +2026,39 @@ function parseAutoFillNumber(value) {
 
 
 
-function shiftFormulaReferences(formula, rowOffset, colOffset) {
+function shiftFormulaReferences(formula, rowOffset, colOffset, fill = false) {
   const text = String(formula);
-  const referencePattern = /(^|[^A-Za-z0-9_.])((?:(?:'(?:(?:[^']|'')*)'|[A-Za-z0-9_]+)!)?(?:\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d+:\$?\d+))/gi;
-  return text.replace(referencePattern, (match, leading, reference, offset) => {
-    const referenceStart = offset + String(leading || "").length;
-    if (isFormulaIndexInsideStringLiteral(text, referenceStart)) return match;
-    return `${leading || ""}${shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset)}`;
+  const copied = transformReferences(text, formulaReferenceTokensInText(text), token =>
+    shiftFormulaReferenceForAutoFill(token.text, rowOffset, colOffset));
+  return fill && colOffset && copied.includes("[") ? shiftFillFields(copied, colOffset, state.model) : copied;
+}
+
+function shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
+  const index = reference.lastIndexOf("!") + 1;
+  const shifted = shiftBareFormulaReferenceForAutoFill(reference.slice(index), rowOffset, colOffset);
+  return shifted === "#REF!" ? shifted : reference.slice(0, index) + shifted;
+}
+
+function shiftBareFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
+  return offsetReference(reference, rowOffset, colOffset, {
+    maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS, columnName, columnNumber,
   });
 }
 
-
-
-function shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
-  const sheetMatch = String(reference || "").match(/^((?:'(?:(?:[^']|'')*)'|[A-Za-z0-9_]+)!)/);
-  const sheetPrefix = sheetMatch?.[1] || "";
-  const bareReference = sheetPrefix ? String(reference).slice(sheetPrefix.length) : String(reference || "");
-  const shifted = shiftBareFormulaReferenceForAutoFill(bareReference, rowOffset, colOffset);
-  return `${sheetPrefix}${shifted}`;
-}
-
-
-
-function shiftBareFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
-  const columnRangeMatch = String(reference || "").match(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/i);
-  if (columnRangeMatch) {
-    const [, startAbs, startText, endAbs, endText] = columnRangeMatch;
-    const startCol = startAbs ? columnNumber(startText) : Math.max(1, columnNumber(startText) + colOffset);
-    const endCol = endAbs ? columnNumber(endText) : Math.max(1, columnNumber(endText) + colOffset);
-    return `${startAbs || ""}${columnName(startCol)}:${endAbs || ""}${columnName(endCol)}`;
-  }
-
-  const rowRangeMatch = String(reference || "").match(/^(\$?)(\d+):(\$?)(\d+)$/);
-  if (rowRangeMatch) {
-    const [, startAbs, startText, endAbs, endText] = rowRangeMatch;
-    const startRow = startAbs ? Number(startText) : Math.max(1, Number(startText) + rowOffset);
-    const endRow = endAbs ? Number(endText) : Math.max(1, Number(endText) + rowOffset);
-    return `${startAbs || ""}${startRow}:${endAbs || ""}${endRow}`;
-  }
-
-  const match = String(reference || "").match(/^(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?$/i);
-  if (!match) return reference;
-  const [, colAbs, colName, rowAbs, rowNumber, endColAbs, endColName, endRowAbs, endRowNumber] = match;
-  const startCol = colAbs ? columnNumber(colName) : Math.max(1, columnNumber(colName) + colOffset);
-  const startRow = rowAbs ? Number(rowNumber) : Math.max(1, Number(rowNumber) + rowOffset);
-  if (!endColName) return `${colAbs || ""}${columnName(startCol)}${rowAbs || ""}${startRow}`;
-  const endCol = endColAbs ? columnNumber(endColName) : Math.max(1, columnNumber(endColName) + colOffset);
-  const endRow = endRowAbs ? Number(endRowNumber) : Math.max(1, Number(endRowNumber) + rowOffset);
-  return `${colAbs || ""}${columnName(startCol)}${rowAbs || ""}${startRow}:${endColAbs || ""}${columnName(endCol)}${endRowAbs || ""}${endRow}`;
-}
-
-
-
 function structureReferenceShiftForOperation(kind, option, range, sheetIndex = state.activeSheetIndex) {
   if (!range || (kind !== "insert" && kind !== "delete")) return null;
-  if (option !== "entire-row" && option !== "entire-column") return null;
-  const axis = option === "entire-row" ? "row" : "col";
+  const row = ["entire-row", "shift-down", "shift-up"].includes(option);
+  if (!row && !["entire-column", "shift-right", "shift-left"].includes(option)) return null;
+  const axis = row ? "row" : "col";
+  const band = option.startsWith("shift-") ? {
+    low: row ? range.left : range.top, high: row ? range.right : range.bottom,
+  } : null;
   const start = axis === "row" ? range.top : range.left;
   const amount = axis === "row" ? range.bottom - range.top + 1 : range.right - range.left + 1;
   if (!Number.isFinite(start) || !Number.isFinite(amount) || amount <= 0) return null;
   return {
     targetSheetIndex: sheetIndex,
+    band,
     axis,
     action: kind,
     start,
@@ -2113,6 +2093,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       const cellContext = carried ? { ...context, carried } : context;
       const nextFormula = shiftFormulaReferencesForStructureChange(cell.formula, cellContext, sheetIndex);
       if (nextFormula !== cell.formula) {
+        planFormula(cell, nextFormula);
         cell.formula = nextFormula;
         cell.raw = typeof cell.raw === "string" && cell.raw.trim().startsWith("=") ? nextFormula : cell.raw;
         cell.cached = null;
@@ -2156,6 +2137,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
     const ownerSheetIndex = definition.scope === "sheet" ? Number(definition.sheetIndex) : null;
     const shifted = shiftFormulaReferencesForStructureChange(definition.refersTo, context, ownerSheetIndex);
     if (shifted !== definition.refersTo) {
+      definition[editIntent] = shifted;
       definition.refersTo = shifted;
       changed = true;
     }
@@ -2531,26 +2513,14 @@ function shiftFormulaReferencesForStructureChange(formula, context, ownerSheetIn
   if (context.move) return moveFormulaReferences(formula, context.move, ownerSheetIndex, context.carried);
   const targetSheet = state.model?.sheets?.[context.targetSheetIndex];
   if (!targetSheet) return formula;
-  const tokens = formulaReferenceTokensInText(formula);
-  if (!tokens.length) return formula;
-  let output = "";
-  let cursor = 0;
-  for (const token of tokens) {
-    output += formula.slice(cursor, token.start);
-    const sheetPrefix = token.sheetToken ? `${token.sheetToken}!` : "";
-    if (!formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, context.targetSheetIndex, targetSheet.name)) {
-      output += token.text;
-      cursor = token.end;
-      continue;
-    }
+  return transformReferences(formula, formulaReferenceTokensInText(formula), token => {
+    const prefix = token.sheetToken ? token.sheetToken + "!" : "";
+    if (!formulaReferenceTargetsSheet(prefix, ownerSheetIndex, context.targetSheetIndex, targetSheet.name))
+      return token.text;
     const shifted = shiftA1ReferenceForStructureChange(token.body, context);
-    output += shifted === "#REF!" ? "#REF!" : `${sheetPrefix}${shifted}`;
-    cursor = token.end;
-  }
-  output += formula.slice(cursor);
-  return output;
+    return shifted === "#REF!" ? shifted : prefix + shifted;
+  });
 }
-
 
 
 function formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, targetSheetIndex, targetSheetName) {
@@ -2567,7 +2537,7 @@ function formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, targetSheetI
 function shiftA1ReferenceForStructureChange(reference, context) {
   const columnRangeMatch = String(reference || "").match(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/i);
   if (columnRangeMatch) {
-    if (context.axis !== "col") return reference;
+    if (context.band || context.axis !== "col") return reference;
     const [, startAbs, startText, endAbs, endText] = columnRangeMatch;
     const startCol = columnNumber(startText);
     const endCol = columnNumber(endText);
@@ -2578,7 +2548,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
       context.amount,
       context.action,
     );
-    if (!shifted) return "#REF!";
+    if (!shifted || shifted.end > EXCEL_MAX_COLS) return "#REF!";
     const nextStart = startCol <= endCol ? shifted.start : shifted.end;
     const nextEnd = startCol <= endCol ? shifted.end : shifted.start;
     return `${startAbs || ""}${columnName(nextStart)}:${endAbs || ""}${columnName(nextEnd)}`;
@@ -2586,7 +2556,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
 
   const rowRangeMatch = String(reference || "").match(/^(\$?)(\d+):(\$?)(\d+)$/);
   if (rowRangeMatch) {
-    if (context.axis !== "row") return reference;
+    if (context.band || context.axis !== "row") return reference;
     const [, startAbs, startText, endAbs, endText] = rowRangeMatch;
     const startRow = Number(startText);
     const endRow = Number(endText);
@@ -2597,7 +2567,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
       context.amount,
       context.action,
     );
-    if (!shifted) return "#REF!";
+    if (!shifted || shifted.end > EXCEL_MAX_ROWS) return "#REF!";
     const nextStart = startRow <= endRow ? shifted.start : shifted.end;
     const nextEnd = startRow <= endRow ? shifted.end : shifted.start;
     return `${startAbs || ""}${nextStart}:${endAbs || ""}${nextEnd}`;
@@ -2619,7 +2589,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
     right: Math.max(startPoint.col, endPoint.col),
   };
   const shiftedRange = shiftA1RangeForStructureChange(range, context);
-  if (!shiftedRange) return "#REF!";
+  if (!shiftedRange || shiftedRange.bottom > EXCEL_MAX_ROWS || shiftedRange.right > EXCEL_MAX_COLS) return "#REF!";
   const start = {
     col: startPoint.col <= endPoint.col ? shiftedRange.left : shiftedRange.right,
     row: startPoint.row <= endPoint.row ? shiftedRange.top : shiftedRange.bottom,
@@ -2638,17 +2608,19 @@ function shiftA1ReferenceForStructureChange(reference, context) {
 
 
 function shiftA1PointForStructureChange(point, context) {
+  if (!coversBand(context, { left: point.col, right: point.col, top: point.row, bottom: point.row })) return point;
   if (context.axis === "row") {
     const row = shiftStructureIndex(point.row, context.start, context.amount, context.action);
-    return row == null ? null : { ...point, row };
+    return row == null || row > EXCEL_MAX_ROWS ? null : { ...point, row };
   }
   const col = shiftStructureIndex(point.col, context.start, context.amount, context.action);
-  return col == null ? null : { ...point, col };
+  return col == null || col > EXCEL_MAX_COLS ? null : { ...point, col };
 }
 
 
 
 function shiftA1RangeForStructureChange(range, context) {
+  if (!coversBand(context, range)) return range;
   if (context.axis === "row") {
     const rows = shiftRangeAxisForStructureChange(range.top, range.bottom, context.start, context.amount, context.action);
     if (!rows) return null;
