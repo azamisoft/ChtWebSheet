@@ -7,7 +7,7 @@ import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
 import { r1c1ToA1 } from "./reference-compiler.js";
-import { registerReferenceAggregates, statisticInputs } from "./excel-values.js";
+import { registerReferenceAggregates, statisticArgument } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {referenceAggregate} from "./visibility-aggregates.js";
@@ -343,6 +343,26 @@ function createWebSheetFormulaPluginClass() {
     super(interpreter);
     configureArithmetic(this.arithmeticHelper);
   }
+  // Apply reference semantics before HyperFormula can unwrap or propagate
+  // a single-cell error. Rates, guesses and other scalar parameters keep
+  // the engine's normal argument validation and coercion.
+  evaluateArguments(args, state, metadata) {
+    const start = metadata.referenceStart;
+    if (start == null) return super.evaluateArguments(args, state, metadata);
+    return args.map((node, index) => {
+      const value = this.evaluateAst(node, state);
+      return [index < start ? value : statisticArgument(node, value), false];
+    });
+  }
+
+  statistic(ast, state, name, compute, referenceStart = 0) {
+    return this.runFunction(ast.args, state, { ...this.metadata(name), referenceStart }, compute);
+  }
+
+  modeValues(ast, state) {
+    return webSheetFormulaNumericValues(ast.args.map((arg) => statisticArgument(arg, this.evaluateAst(arg, state))));
+  }
+
   referenceValue(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("CWSREFERENCE"), (value) =>
       webSheetFormulaIsBlankCell(value) ? 0 : value);
@@ -657,37 +677,37 @@ function createWebSheetFormulaPluginClass() {
   }
 
   averagea(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEA"), (...args) => {
-      const values = webSheetFormulaAValues(statisticInputs(ast, args));
+    return this.statistic(ast, state, "AVERAGEA", (...args) => {
+      const values = webSheetFormulaAValues(args);
       if (values instanceof CellError) return values;
       return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
     });
   }
 
   maxa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MAXA"), (...args) => {
-      const values = webSheetFormulaAValues(statisticInputs(ast, args));
+    return this.statistic(ast, state, "MAXA", (...args) => {
+      const values = webSheetFormulaAValues(args);
       return values instanceof CellError ? values : values.length ? Math.max(...values) : 0;
     });
   }
 
   mina(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MINA"), (...args) => {
-      const values = webSheetFormulaAValues(statisticInputs(ast, args));
+    return this.statistic(ast, state, "MINA", (...args) => {
+      const values = webSheetFormulaAValues(args);
       return values instanceof CellError ? values : values.length ? Math.min(...values) : 0;
     });
   }
 
   median(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MEDIAN"), (...args) => {
-      const values = webSheetFormulaNumericValues(statisticInputs(ast, args));
+    return this.statistic(ast, state, "MEDIAN", (...args) => {
+      const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaMedian(values);
     });
   }
 
   numericStatistic(ast, state, name, compute, sample) {
-    return this.runFunction(ast.args, state, this.metadata(name), (...args) =>
-      compute(statisticInputs(ast, args), sample));
+    return this.statistic(ast, state, name, (...args) =>
+      compute(args, sample));
   }
 
   stdevS(ast, state) {
@@ -707,11 +727,11 @@ function createWebSheetFormulaPluginClass() {
   }
 
   stdeva(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVA"), (...args) => webSheetFormulaStdevFromArgs(statisticInputs(ast, args), true, true));
+    return this.statistic(ast, state, "STDEVA", (...args) => webSheetFormulaStdevFromArgs(args, true, true));
   }
 
   stdevpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVPA"), (...args) => webSheetFormulaStdevFromArgs(statisticInputs(ast, args), false, true));
+    return this.statistic(ast, state, "STDEVPA", (...args) => webSheetFormulaStdevFromArgs(args, false, true));
   }
 
   varS(ast, state) {
@@ -731,11 +751,11 @@ function createWebSheetFormulaPluginClass() {
   }
 
   vara(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARA"), (...args) => webSheetFormulaVarianceFromArgs(statisticInputs(ast, args), true, true));
+    return this.statistic(ast, state, "VARA", (...args) => webSheetFormulaVarianceFromArgs(args, true, true));
   }
 
   varpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARPA"), (...args) => webSheetFormulaVarianceFromArgs(statisticInputs(ast, args), false, true));
+    return this.statistic(ast, state, "VARPA", (...args) => webSheetFormulaVarianceFromArgs(args, false, true));
   }
 
   correl(ast, state) {
@@ -762,28 +782,28 @@ function createWebSheetFormulaPluginClass() {
   }
 
   avedev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVEDEV"), (...args) => {
+    return this.statistic(ast, state, "AVEDEV", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaAverageDeviation(values);
     });
   }
 
   devsq(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DEVSQ"), (...args) => {
+    return this.statistic(ast, state, "DEVSQ", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaDevSq(values);
     });
   }
 
   geomean(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("GEOMEAN"), (...args) => {
+    return this.statistic(ast, state, "GEOMEAN", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaGeoMean(values);
     });
   }
 
   harmean(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("HARMEAN"), (...args) => {
+    return this.statistic(ast, state, "HARMEAN", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaHarMean(values);
     });
@@ -805,14 +825,14 @@ function createWebSheetFormulaPluginClass() {
   }
 
   skew(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SKEW"), (...args) => {
+    return this.statistic(ast, state, "SKEW", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaSkew(values, false);
     });
   }
 
   skewP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SKEW.P"), (...args) => {
+    return this.statistic(ast, state, "SKEW.P", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaSkew(values, true);
     });
@@ -1501,8 +1521,8 @@ function createWebSheetFormulaPluginClass() {
   }
 
   sumsq(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMSQ"), (...args) => {
-      const values = webSheetFormulaNumericValues(args);
+    return this.statistic(ast, state, "SUMSQ", (...args) => {
+      const values = webSheetFormulaNumericValues(args, { ignoreReferenceErrors: true });
       return values instanceof CellError ? values : values.reduce((sum, value) => sum + value * value, 0);
     });
   }
@@ -1554,14 +1574,14 @@ function createWebSheetFormulaPluginClass() {
   }
 
   modeSngl(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MODE.SNGL"), (...args) => {
+    return this.statistic(ast, state, "MODE.SNGL", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaModeSnglValue(values);
     });
   }
 
   modeMult(ast, state) {
-    const values = webSheetFormulaNumericValues((ast.args || []).map((arg) => this.evaluateAst(arg, state)));
+    const values = this.modeValues(ast, state);
     if (values instanceof CellError) return values;
     const modes = webSheetFormulaModeMultValues(values);
     return modes instanceof CellError ? modes : SimpleRangeValue.onlyValues(modes.map((value) => [value]));
@@ -1569,7 +1589,7 @@ function createWebSheetFormulaPluginClass() {
 
   modeMultArraySize(ast, state) {
     try {
-      const values = webSheetFormulaNumericValues((ast.args || []).map((arg) => this.evaluateAst(arg, state)));
+      const values = this.modeValues(ast, state);
       const modes = values instanceof CellError ? [] : webSheetFormulaModeMultValues(values);
       if (Array.isArray(modes) && modes.length) return new ArraySize(1, modes.length);
     } catch {
@@ -1581,7 +1601,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   kurt(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("KURT"), (...args) => {
+    return this.statistic(ast, state, "KURT", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaKurt(values);
     });
@@ -1733,7 +1753,7 @@ function createWebSheetFormulaPluginClass() {
   forecastLinear(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("FORECAST.LINEAR"), (x, knownY, knownX) => {
       const regression = webSheetFormulaRegression(knownY, knownX);
-      return regression instanceof CellError ? regression : regression.intercept + regression.slope * x;
+      return regression instanceof CellError ? regression : regression.predict(x);
     });
   }
 
@@ -2687,7 +2707,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   npv(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("NPV"), (rate, ...values) => webSheetFormulaNpv(rate, values));
+    return this.statistic(ast, state, "NPV", (rate, ...values) => webSheetFormulaNpv(rate, values), 1);
   }
 
   fvSchedule(ast, state) {

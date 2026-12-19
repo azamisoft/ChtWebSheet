@@ -196,6 +196,9 @@ export function settleReferences(hf) {
 // strings. IFERROR can mask missing function implementations in precedents.
 function hasUnknownCall(node, registered, scope) {
   if (!node || typeof node !== "object") return false;
+  // Array literals contain rows of expressions. Inspect each member before
+  // trusting an aggregate or its IFERROR / IFNA dependents.
+  if (Array.isArray(node)) return node.some((entry) => hasUnknownCall(entry, registered, scope));
   const name = node.procedureName,
     args = node.args || [];
   if (name === "CWSNAMED" || name === "CWSINVOKE") {

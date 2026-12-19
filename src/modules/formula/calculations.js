@@ -1,6 +1,6 @@
 import { numericText, parseAmount } from "./numeric-text.js";
 import { integerBoundary } from "./excel-arithmetic.js";
-import { compareLookup, errorCode } from "./excel-values.js";
+import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
 import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
@@ -118,13 +118,18 @@ function webSheetFormulaNumber(value) {
 
 
 
-function webSheetFormulaNumericValues(args) {
+// Keep the original container until coercion. Explicit scalars, referenced
+// cells and dated payments have different Excel conversion contracts.
+function webSheetFormulaNumericValues(args, { coerceScalar = true, ignoreReferenceErrors = false } = {}) {
   const numbers = [];
   for (const arg of args) {
     const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      const number = reference ? webSheetFormulaRawValue(value) : webSheetFormulaNumber(value);
-      if (number instanceof CellError) return number;
+      const number = reference || !coerceScalar ? webSheetFormulaRawValue(value) : webSheetFormulaNumber(value);
+      if (number instanceof CellError) {
+        if (reference && ignoreReferenceErrors) continue;
+        return number;
+      }
       if (Number.isFinite(number)) numbers.push(number);
     }
   }
@@ -992,13 +997,7 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
 
 
 function webSheetFormulaFinancialValues(values) {
-  const numbers = [];
-  for (const value of webSheetFormulaFlattenValues(values)) {
-    const number = webSheetFormulaNumber(value);
-    if (number instanceof CellError) return number;
-    if (Number.isFinite(number)) numbers.push(number);
-  }
-  return numbers;
+  return webSheetFormulaNumericValues([values], { coerceScalar: false });
 }
 
 
@@ -1006,17 +1005,10 @@ function webSheetFormulaFinancialValues(values) {
 function webSheetFormulaNpv(rate, values) {
   const r = Number(rate);
   if (!Number.isFinite(r) || r === -1) return webSheetFormulaError(ErrorType.NUM);
-  let period = 1;
-  let total = 0;
-  for (const arg of values) {
-    const numbers = webSheetFormulaFinancialValues(arg);
-    if (numbers instanceof CellError) return numbers;
-    for (const number of numbers) {
-      total += number / ((1 + r) ** period);
-      period += 1;
-    }
-  }
-  return total;
+  // Only real payments advance the period, even across separate arguments.
+  const amounts = webSheetFormulaNumericValues(values, { coerceScalar: false, ignoreReferenceErrors: true });
+  if (amounts instanceof CellError) return amounts;
+  return amounts.reduce((sum, value, i) => sum + value / (1 + r) ** (i + 1), 0);
 }
 
 
@@ -1031,41 +1023,45 @@ function webSheetFormulaFvSchedule(principal, schedule) {
 
 
 
+// Dated payments must stay aligned with their dates. Filtering the amount
+// column on its own could bind a later cash flow to an earlier day.
+function datedPayments(values, dates) {
+  const amounts = webSheetFormulaFlattenValues(values);
+  const days = webSheetFormulaFlattenValues(dates);
+  if (!amounts.length || amounts.length !== days.length) return webSheetFormulaError(ErrorType.NUM);
+  const cashFlows = [], dateValues = [];
+  for (let i = 0; i < amounts.length; i++) {
+    const amount = webSheetFormulaRawValue(amounts[i]);
+    const day = webSheetFormulaDateSerial(days[i]);
+    if (amount instanceof CellError) return amount;
+    if (days[i] instanceof CellError) return days[i];
+    if (!Number.isFinite(amount) || !Number.isFinite(day)) return webSheetFormulaError(ErrorType.VALUE);
+    if (i && day < dateValues[0]) return webSheetFormulaError(ErrorType.NUM);
+    cashFlows.push(amount);
+    dateValues.push(day);
+  }
+  return { cashFlows, dateValues, firstDate: dateValues[0] };
+}
+
+
+
 function webSheetFormulaXnpv(rate, values, dates) {
   const r = Number(rate);
   if (!Number.isFinite(r) || r <= -1) return webSheetFormulaError(ErrorType.NUM);
-  const cashFlows = webSheetFormulaFinancialValues(values);
-  if (cashFlows instanceof CellError) return cashFlows;
-  const dateValues = webSheetFormulaFlattenValues(dates).map((value) => webSheetFormulaDateSerial(value));
-  const dateError = dateValues.find((value) => value instanceof CellError);
-  if (dateError) return dateError;
-  if (!cashFlows.length || cashFlows.length !== dateValues.length) return webSheetFormulaError(ErrorType.NUM);
-  const firstDate = dateValues[0];
-  if (!Number.isFinite(firstDate)) return webSheetFormulaError(ErrorType.VALUE);
-  return cashFlows.reduce((total, value, index) => {
-    const days = dateValues[index] - firstDate;
-    return total + value / ((1 + r) ** (days / 365));
-  }, 0);
+  const schedule = datedPayments(values, dates);
+  if (schedule instanceof CellError) return schedule;
+  const { cashFlows, dateValues, firstDate } = schedule;
+  return cashFlows.reduce((total, value, index) =>
+    total + value / ((1 + r) ** ((dateValues[index] - firstDate) / 365)), 0);
 }
 
 
 
 function webSheetFormulaXirr(values, dates, guess = 0.1) {
-  const cashFlows = webSheetFormulaFinancialValues(values);
-  if (cashFlows instanceof CellError) return cashFlows;
-  const dateValues = webSheetFormulaFlattenValues(dates).map((value) => webSheetFormulaDateSerial(value));
-  const dateError = dateValues.find((value) => value instanceof CellError);
-  if (dateError) return dateError;
-  if (
-    cashFlows.length < 2 ||
-    cashFlows.length !== dateValues.length ||
-    !cashFlows.some((value) => value > 0) ||
-    !cashFlows.some((value) => value < 0)
-  ) {
-    return webSheetFormulaError(ErrorType.NUM);
-  }
-  const firstDate = dateValues[0];
-  if (!Number.isFinite(firstDate)) return webSheetFormulaError(ErrorType.VALUE);
+  const schedule = datedPayments(values, dates);
+  if (schedule instanceof CellError) return schedule;
+  const { cashFlows, dateValues, firstDate } = schedule;
+  if (!cashFlows.some((v) => v > 0) || !cashFlows.some((v) => v < 0)) return webSheetFormulaError(ErrorType.NUM);
   const valueAt = (rate) => cashFlows.reduce((sum, value, index) =>
     sum + value / ((1 + rate) ** ((dateValues[index] - firstDate) / 365)),
   0);
@@ -2648,10 +2644,12 @@ function webSheetFormulaPairedNumericValues(left, right) {
   const leftValues = webSheetFormulaFlattenValues(left);
   const rightValues = webSheetFormulaFlattenValues(right);
   const pairs = [];
-  const length = Math.min(leftValues.length, rightValues.length);
-  for (let index = 0; index < length; index += 1) {
-    const leftNumber = webSheetFormulaNumber(leftValues[index]);
-    const rightNumber = webSheetFormulaNumber(rightValues[index]);
+  // Check geometry before dropping incomplete observations. Never compact
+  // each axis separately or zip just the common prefix of unequal series.
+  if (leftValues.length !== rightValues.length) return webSheetFormulaError(ErrorType.NA);
+  for (let index = 0; index < leftValues.length; index += 1) {
+    const leftNumber = webSheetFormulaRawValue(leftValues[index]);
+    const rightNumber = webSheetFormulaRawValue(rightValues[index]);
     if (leftNumber instanceof CellError) return leftNumber;
     if (rightNumber instanceof CellError) return rightNumber;
     if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) pairs.push([leftNumber, rightNumber]);
@@ -2661,14 +2659,37 @@ function webSheetFormulaPairedNumericValues(left, right) {
 
 
 
+// Center relative to a real observation. Work in n times the deviation
+// until division, so recurring means cannot turn a perfect line into a
+// tiny nonzero intercept. No tolerance is applied to actual residuals.
+function pairedMoments(pairs) {
+  const n = pairs.length;
+  const [y0, x0] = pairs[0];
+  let sx = 0, sy = 0;
+  for (const [y, x] of pairs) {
+    sx += x - x0;
+    sy += y - y0;
+  }
+  let xx = 0, xy = 0, yy = 0;
+  for (const [y, x] of pairs) {
+    const dx = n * (x - x0) - sx;
+    const dy = n * (y - y0) - sy;
+    xx += dx * dx;
+    xy += dx * dy;
+    yy += dy * dy;
+  }
+  return { n, x0, y0, sx, sy, xx, xy, yy };
+}
+
+
+
 function webSheetFormulaCovariance(left, right, sample = true) {
   const pairs = webSheetFormulaPairedNumericValues(left, right);
   if (pairs instanceof CellError) return pairs;
   const divisor = sample ? pairs.length - 1 : pairs.length;
   if (divisor <= 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const meanLeft = pairs.reduce((sum, pair) => sum + pair[0], 0) / pairs.length;
-  const meanRight = pairs.reduce((sum, pair) => sum + pair[1], 0) / pairs.length;
-  return pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) * (pair[1] - meanRight), 0) / divisor;
+  const { xy, n } = pairedMoments(pairs);
+  return xy / (n * n * divisor);
 }
 
 
@@ -2689,13 +2710,10 @@ function webSheetFormulaCorrelation(left, right) {
   const pairs = webSheetFormulaPairedNumericValues(left, right);
   if (pairs instanceof CellError) return pairs;
   if (pairs.length < 2) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const meanLeft = pairs.reduce((sum, pair) => sum + pair[0], 0) / pairs.length;
-  const meanRight = pairs.reduce((sum, pair) => sum + pair[1], 0) / pairs.length;
-  const sumProducts = pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) * (pair[1] - meanRight), 0);
-  const leftSquares = pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) ** 2, 0);
-  const rightSquares = pairs.reduce((sum, pair) => sum + (pair[1] - meanRight) ** 2, 0);
-  const denominator = Math.sqrt(leftSquares * rightSquares);
-  return denominator ? sumProducts / denominator : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const { xx, xy, yy } = pairedMoments(pairs);
+  if (!xx || !yy) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const product = xx * yy;
+  return product && Number.isFinite(product) ? xy / Math.sqrt(product) : xy / Math.sqrt(xx) / Math.sqrt(yy);
 }
 
 
@@ -2704,12 +2722,12 @@ function webSheetFormulaSteyx(knownY, knownX) {
   const pairs = webSheetFormulaPairedNumericValues(knownY, knownX);
   if (pairs instanceof CellError) return pairs;
   if (pairs.length < 3) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const regression = webSheetFormulaRegression(knownY, knownX);
+  const regression = fitNumericPairs(pairs);
   if (regression instanceof CellError) return regression;
   const residualSquares = pairs.reduce((sum, pair) => {
     const y = pair[0];
     const x = pair[1];
-    const predicted = regression.intercept + regression.slope * x;
+    const predicted = regression.predict(x);
     return sum + (y - predicted) ** 2;
   }, 0);
   return Math.sqrt(residualSquares / (pairs.length - 2));
@@ -3668,9 +3686,19 @@ function webSheetFormulaAggregate(functionNum, options, args) {
 
 
 function webSheetFormulaRegression(valuesY, valuesX) {
-  const fit = webSheetFormulaMultipleRegression(valuesY, valuesX, { constant: true });
-  if (fit instanceof CellError) return fit;
-  return { slope: fit.coefficients[0], intercept: fit.intercept };
+  const pairs = webSheetFormulaPairedNumericValues(valuesY, valuesX);
+  return pairs instanceof CellError ? pairs : fitNumericPairs(pairs);
+}
+
+// SLOPE and FORECAST use one pair per observation, even for horizontal
+// vectors. LINEST has a separate design matrix with multiple predictors.
+function fitNumericPairs(pairs) {
+  if (!pairs.length) return webSheetFormulaError(ErrorType.NA);
+  const { n, x0, y0, sx, sy, xx, xy } = pairedMoments(pairs);
+  if (!xx) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const slope = xy / xx;
+  const predict = (x) => y0 + (sy + slope * (n * (x - x0) - sx)) / n;
+  return { slope, intercept: predict(0), predict };
 }
 
 
@@ -4604,14 +4632,6 @@ function webSheetFormulaConvertTemperature(number, fromUnit, toUnit) {
   };
   if (!toKelvin[fromUnit] || !fromKelvin[toUnit]) return null;
   return fromKelvin[toUnit](toKelvin[fromUnit](number));
-}
-
-
-
-function webSheetFormulaUnwrapAstParenthesis(arg) {
-  let current = arg;
-  while (current?.type === "PARENTHESES" || current?.type === "PARENTHESIS") current = current.expression;
-  return current;
 }
 
 

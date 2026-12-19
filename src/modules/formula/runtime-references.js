@@ -1,3 +1,4 @@
+import { unwrapArgument } from "./excel-values.js";
 import { observeReference } from "./calculation-state.js";
 import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
 
@@ -90,7 +91,7 @@ export function selectedReference(plugin, ast, context, shape) {
 }
 
 export function referencePosition(plugin, node, context) {
-  while (node?.type === "PARENTHESIS") node = node.expression;
+  node = unwrapArgument(node);
   if (node?.procedureName === "INDIRECT") return plugin.indirect(node, context, "address");
   if (["CWSINDEX", "CWSOFFSET"].includes(node?.procedureName))
     return selectedReference(plugin, node, context, "address");

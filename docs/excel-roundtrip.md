@@ -10,6 +10,21 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Typed statistics, financial schedules and paired inputs
+
+Run `npm run test:excel-roundtrip` for the full suite. A focused run against a fresh build uses the following command.
+
+```sh
+node --test scripts/tests/excel-typed-statistics.test.mjs scripts/tests/excel-typed-interactions.test.mjs
+```
+
+The 51 synthetic inputs in `scripts/tests/fixtures/excel-360fe21` cover 4,004 results across 87 exports. The coverage check binds expectations to the original formula addresses. Two passes on each of 36 workbooks cover 2,150 mixed-input and 1,680 boundary results. The other 15 workbooks exercise 174 formulas through editing, paste, undo, redo and table header fills. Each pass checks the rendered grid, saved formula results and types, then reopens the downloaded file. The expected values come from the known source records, independent moment formulas and bisection in `scripts/tests/helpers/excel-statistics-expectations.mjs`.
+
+- Keep individual cells, parenthesized references, 1x1 regions and indirect inputs distinguishable from literal arguments. Verify numeric text, logical cells, blanks, empty strings and typed errors. [SUMSQ](https://support.microsoft.com/en-us/excel/functions/sumsq-function) and [NPV](https://support.microsoft.com/en-us/excel/functions/npv-function) apply their own reference rules.
+- In [XNPV](https://support.microsoft.com/en-us/excel/functions/xnpv-function) and [XIRR](https://support.microsoft.com/en-us/excel/functions/xirr-function), preserve the amount/date correspondence. Reject unequal lengths and dates before the first day. Accept subsequent payments out of order, duplicate days and fractional dates truncated to a day.
+- Check lengths before selecting complete numeric pairs. Compare [CORREL](https://support.microsoft.com/en-us/excel/functions/correl-function), [SLOPE](https://support.microsoft.com/en-us/excel/functions/slope-function), covariance, pairwise sums and predictions with independent results. Follow errors through IFERROR, IFNA and ISNA. Verify that unknown formulas inside arrays or precedents block dependent caches, that cancellation produces no file, and that correcting the input restores caching.
+- The independent Calc pass strips cached values and recalculates 16 exports. It checks 688 agreed results. The browser assertions also cover cases where Calc differs from Excel, including mismatched vector error codes and dates before the initial payment. Do not use agreement between two engines as the only acceptance test.
+
 ## Database calculations, table headers and clock values
 
 Run `npm run test:excel-roundtrip` to include these cases. For a focused pass after building the app, use the following command.

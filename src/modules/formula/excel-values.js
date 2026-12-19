@@ -25,8 +25,13 @@ export function errorCode(value) {
 
 // In a variadic aggregate, a bare A1 has the same provenance as A1:A1.
 // Literal arguments, including logical values and numeric text, stay scalar.
+export function unwrapArgument(node) {
+  while (node?.type === "PARENTHESES" || node?.type === "PARENTHESIS") node = node.expression;
+  return node;
+}
+
 function computedReference(node) {
-  while (node?.type === "PARENTHESIS") node = node.expression;
+  node = unwrapArgument(node);
   return ["CWSINDEX", "CWSOFFSET", "CWSRANGE", "INDIRECT"].includes(node?.procedureName);
 }
 
@@ -38,7 +43,9 @@ export function registerReferenceAggregates(engine) {
   class ReferenceAggregates extends Numeric {
     evaluateAst(node, context) {
       const value = super.evaluateAst(node, context);
-      if (!computedReference(node) || value instanceof SimpleRangeValue) return value;
+      const base = unwrapArgument(node);
+      const enclosed = base !== node && (base?.type === "CELL_REFERENCE" || base?.type === "CELL_RANGE");
+      if ((!enclosed && !computedReference(base)) || value instanceof SimpleRangeValue) return value;
       return SimpleRangeValue.onlyValues([[value]]);
     }
   }
@@ -52,14 +59,16 @@ export function registerReferenceAggregates(engine) {
   }
 }
 
-export function statisticInputs(ast, args) {
-  return args.map((value, i) => {
-    let arg = ast.args[i];
-    while (arg?.type === "PARENTHESIS") arg = arg.expression;
-    if (value instanceof SimpleRangeValue || (arg?.type !== "CELL_REFERENCE" && !computedReference(arg)))
-      return value;
+export function statisticArgument(arg, value) {
+  if (value instanceof SimpleRangeValue) return value;
+  arg = unwrapArgument(arg);
+  // A 1x1 range or array can also arrive as an unwrapped value. A failed
+  // lookup (e.g. INDIRECT with an invalid address) is still a scalar error.
+  if (arg?.type === "CELL_REFERENCE" || arg?.type === "CELL_RANGE" || arg?.type === "ARRAY" ||
+      (computedReference(arg) && !(value instanceof CellError))) {
     return SimpleRangeValue.onlyValues([[value]]);
-  });
+  }
+  return value;
 }
 
 // Exact lookups keep identifiers such as "0012", "12" and 12 distinct.

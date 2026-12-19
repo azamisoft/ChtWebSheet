@@ -1,3 +1,4 @@
+import { unwrapArgument } from "./excel-values.js";
 import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
 import { visibilityVersion } from "../data/row-visibility.js";
 
@@ -26,8 +27,7 @@ export function referenceAggregate(plugin, ast, context, model, subtotal, aggreg
   const ignoreErrors = [2, 3, 6, 7].includes(option);
   const inputs = [];
   for (let i = offset; i < args.length; ++i) {
-    let node = ast.args[i];
-    while (node?.type === "PARENTHESIS") node = node.expression;
+    const node = unwrapArgument(ast.args[i]);
     const v = args[i];
     const range = v instanceof SimpleRangeValue;
     const start = range
