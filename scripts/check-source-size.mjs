@@ -3,7 +3,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const sourceRoots = ['src', 'scripts', 'cws-agent/src', 'cws-agent/api', 'cws-agent/scripts', 'cws-agent/test'];
+const sourceRoots = ['src', 'scripts'];
+// The public editor can be checked out without the separate Agent tree.
+// A present but incomplete checkout must still fail the size check.
+try {
+  await fs.lstat(path.join(root, 'cws-agent'));
+  sourceRoots.push('cws-agent/src', 'cws-agent/api', 'cws-agent/scripts', 'cws-agent/test');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
 const extensions = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.scss', '.php', '.py', '.sh']);
 const files = [];
 async function walk(directory) {

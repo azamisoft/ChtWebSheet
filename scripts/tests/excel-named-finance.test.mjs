@@ -247,3 +247,43 @@ test("Finance / partial payments, residual value, invalid type, zero yield and p
     for (const [a, v] of Object.entries(values)) saved(cells, a, v);
   });
 });
+
+test("Actual/360 / published Excel prices, durations and calendar days use independent controls", async (t) => {
+  // https://fsprojects.github.io/ExcelFinancialFunctions/openofficediff.html
+  // and the Microsoft Support examples for DURATION and COUPDAYSNC.
+  const wb = new Excel.Workbook();
+  const s = wb.addWorksheet("Sales");
+  const formulas = {
+    A1: "DATE(1980,2,15)",
+    A2: "DATE(2000,2,28)",
+    B1: "PRICE(A1,A2,0.07,0.1,100,1,2)",
+    B2: "DURATION(A1,A2,100,0.03,1,2)",
+    B3: "MDURATION(A1,A2,100,0.03,2,2)",
+    B4: "COUPDAYSNC(A1,A2,1,2)",
+    B5: "COUPDAYS(A1,A2,1,2)",
+    B6: "COUPDAYBS(A1,A2,1,2)",
+    B7: "YIELD(A1,A2,0.07,74.44251583657,100,1,2)",
+    B8: "DURATION(DATE(2018,7,1),DATE(2048,1,1),0.08,0.09,2,1)",
+    B9: "COUPDAYSNC(DATE(2011,1,25),DATE(2011,11,15),2,1)",
+    C1: "ROUND(B1,6)",
+    C2: "ROUND(B2,6)",
+    C3: "ROUND(B3,6)",
+    C4: "ROUND(B8,7)",
+  };
+  for (const [a, formula] of Object.entries(formulas)) s.getCell(a).value = { formula };
+  const e = await openEditor(t, () => wb.xlsx.writeBuffer(), "nominal-period");
+  const expected = {
+    B4: 13,
+    B5: 360,
+    B6: 352,
+    B7: 0.1,
+    B9: 110,
+    C1: 74.442516,
+    C2: 8.949173,
+    C3: 8.860247,
+    C4: 10.9191453,
+  };
+  await e.cycle(expected, (cells) => {
+    for (const [a, v] of Object.entries(expected)) saved(cells, a, v);
+  });
+});

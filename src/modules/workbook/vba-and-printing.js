@@ -4,6 +4,7 @@ import { roundDecimal } from "../formula/display-precision.js";
 import { assertWritable } from "./write-policy.js";
 import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
 import { fitCell } from "../rendering/office-text.js";
+import { measuredNumber } from "../rendering/general-numbers.js";
 import { printMargins } from "./excel-print.js";
 import { printEffects } from "./excel-conditional-effects.js";
 import { conditionalPainter } from "./excel-conditions.js";
@@ -53,6 +54,7 @@ import {
   activeSelectionRanges,
   cssEscape,
   expandRangeForMerges,
+  generalNumberForLayout,
   getDisplayForCell,
   materializeSelectionRange,
   materializedRangesForSheet,
@@ -3327,16 +3329,27 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const scaleValue = printRenderScale(renderScale);
   const cellHeight = printCellSpanHeight(sheet, printRows, row, rowSpan) * scaleValue;
   const showMergedContent = !merge || (sourceRow === row && sourceCol === col);
-  const display = showMergedContent
+  let display = showMergedContent
     ? (state.showFormulas && cell.formula && !hiddenFormula(sheet,sourceRow,sourceCol) ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
     : "";
-  let fontRatio=1;
-  if(cell.excelTextAlignment?.shrinkToFit&&display!==""){
-    const css=cellEffectiveCss(sheet,cell);
-    const cellWidth=printCols.filter(c=>c>=col&&c<(merge?merge.right+1:col+1)).reduce((n,c)=>n+printColumnWidth(sheet,c),0);
-    fontRatio=fitCell(document.createElement("canvas").getContext("2d"),display,css,cell,cellWidth,cellHeight/scaleValue,canvasFontSize(css.fontSize),canvasFont(css));
+  let fontRatio = 1;
+  const css = cellEffectiveCss(sheet,cell);
+  const number = generalNumberForLayout(sheet,sheetId,sourceRow,sourceCol,cell,css,display);
+  const shrink = cell.excelTextAlignment?.shrinkToFit;
+  if ((shrink || number != null) && display !== "") {
+    const cellWidth = merge
+      ? printCols.filter(c => c >= col && c <= merge.right).reduce((n,c) => n + printColumnWidth(sheet,c),0)
+      : printColumnWidth(sheet,col);
+    if (shrink) {
+      fontRatio = fitCell(document.createElement("canvas").getContext("2d"),display,css,cell,
+        cellWidth,cellHeight/scaleValue,canvasFontSize(css.fontSize),canvasFont(css));
+    } else {
+      const font = canvasFont(css,canvasFontSize(css.fontSize,scaleValue));
+      display = measuredNumber(null,font,String(display),number,cellWidth*scaleValue-9);
+    }
   }
-  const overflowWidth = cell.excelTextAlignment?.shrinkToFit?null:printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
+  const overflowWidth = shrink || number != null ? null :
+    printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
   const suppressGridSides = merge ? printMergeSliceSuppressedSides(merge) : null;
   const attrs = [
     overflowWidth ? `class="workbook-print-cell-overflow"` : "",

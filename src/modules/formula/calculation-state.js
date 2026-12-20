@@ -15,6 +15,24 @@ function column(col) {
   return result;
 }
 const label = (r, c) => column(c) + (r + 1);
+// Formula addresses used for relative translation are virtual while a
+// database predicate runs. Attach its runtime reads to the real D-function
+// instead. The interpreter may create fresh contexts for nested calls.
+export function withReferenceOwner(graph, owner, evaluate) {
+  const tracker = run(graph);
+  const previous = tracker.owner;
+  tracker.owner = previous ?? owner;
+  try {
+    return evaluate();
+  } finally {
+    tracker.owner = previous;
+  }
+}
+
+export function referenceOwner(graph, at) {
+  return runs.get(graph)?.owner ?? at;
+}
+
 export function observeReference(graph, at, start, h, w) {
   const tracker = run(graph),
     key = id(at);

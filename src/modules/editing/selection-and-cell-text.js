@@ -1,3 +1,4 @@
+import { measuredNumber } from "../rendering/general-numbers.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import { chartFields } from "../ui/pivot-panel.js";
@@ -120,6 +121,8 @@ import {
   formatPainterPointFromPointerEvent,
   getCellEditInput,
   getCellRawInput,
+  autoFitCellControlInset,
+  generalNumberForLayout,
   getDisplayForCell,
   isActiveCell,
   isCellInActiveSelection,
@@ -428,13 +431,16 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   const rowModel = sheet.rows[row - 1] || {};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
   const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
-  const overflowWidth = textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display);
-  const css = overlayCellCss(cellEffectiveCss(sheet, cell), {
+  const frozenClasses = frozenCellClassNames(sheet, row, col);
+  const style = cellEffectiveCss(sheet, cell);
+  // Only frozen panes paint DOM labels; the scrolling grid uses canvas.
+  const number = frozenClasses.length ? generalNumberForLayout(sheet, sheetId, row, col, cell, style, display) : null;
+  const overflowWidth = number == null ? textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display) : null;
+  const css = overlayCellCss(style, {
     gridColumn: `${visualGridColumnStart(sheet, col, colSpan)} / span ${colSpan}`,
     gridRow: `${row + 1} / span ${rowSpan}`,
   }, canvasFontDisplayScale(sheet));
   Object.assign(css, frozenCellStickyCss(sheet, row, col));
-  const frozenClasses = frozenCellClassNames(sheet, row, col);
   const column = sheet.columns[col - 1];
   if (column?.hidden || rowModel.hidden) css.display = "none";
   const attrs = [
@@ -481,7 +487,12 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   }
   if (classNames.length) attrs.push(`class="${classNames.join(" ")}"`);
 
-  return `<div ${attrs.join(" ")}>${cellInnerHtml(cell, display, overflowWidth, sheet)}</div>`;
+  let label = display;
+  if (number != null) {
+    const width = widthBetweenColumns(sheet, col, col + colSpan - 1) / canvasFontDisplayScale(sheet);
+    label = measuredNumber(null, canvasFont(style), String(display), number, width - autoFitCellControlInset(sheet, row, col, cell) - 7);
+  }
+  return `<div ${attrs.join(" ")}>${cellInnerHtml(cell, label, overflowWidth, sheet)}</div>`;
 }
 
 

@@ -1565,6 +1565,19 @@ function statusBarCellValue(sheet, sheetId, row, col, cell) {
 
 
 
+// A numeric-looking string may be an identifier or a formula returning
+// text. Select by the actual source type, never by parsing the label.
+function generalNumberForLayout(sheet, sheetId, row, col, cell, css, display) {
+  if (!display || cell.richText?.length || cell.excelTextAlignment?.shrinkToFit ||
+      css.textRotation || css.whiteSpace === "pre-wrap" ||
+      (cell.numFmt && !/^general$/i.test(cell.numFmt)) ||
+      (cell.formula && state.showFormulas) || !/\d/.test(display) || /^#/.test(display)) return null;
+  if (cell.formula && state.model?.calcProperties?.calcMode === "manual" && cell.cached != null)
+    return typeof cell.cached === "number" ? cell.cached : null;
+  const value = !cell.formula && cell.raw != null ? cell.raw : statusBarCellValue(sheet, sheetId, row, col, cell);
+  return Number.isFinite(value) ? value : null;
+}
+
 function statusBarCellDisplay(sheet, sheetId, row, col, cell) {
   if (!cell?.formula && cell?.display == null) return cell?.raw ?? cell?.cached ?? "";
   return getDisplayForCell(sheet, sheetId, row, col);
@@ -3850,6 +3863,7 @@ export {
   formulaSpillRenderCacheForSheet,
   getCellEditInput,
   getCellRawInput,
+  generalNumberForLayout,
   getDisplayForCell,
   groupedRangesForSheet,
   handleStatusBarMenuItem,

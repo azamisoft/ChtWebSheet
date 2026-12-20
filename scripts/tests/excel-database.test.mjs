@@ -205,7 +205,9 @@ test("Calculated criteria / relative reads outside the table and absolute thresh
 });
 test("Unverified calculated criteria taint IFERROR but not independent caches, then recover", async (t) => {
   const e = await session(t);
-  await e.open("uncertain.xlsx", await criterionBook('INDIRECT("B"&ROW(B2))>15'));
+  // Dynamic addresses are now supported. Keep the negative path with
+  // an array-valued expression whose translated reads are not verified.
+  await e.open("uncertain.xlsx", await criterionBook('INDIRECT("B"&ROW(B2))>SUM({10,5})'));
   await e.save("xlsx", false);
   assert.equal(e.downloads.length, 0);
   assert.match(e.prompts[0], /D1/);
@@ -225,4 +227,70 @@ test("Unverified calculated criteria taint IFERROR but not independent caches, t
   for (const k of ["D1", "D2"]) saved(changed.cells, k, 30);
   assert.equal(e.prompts.length, 2);
   assert.deepEqual(e.errors, []);
+});
+
+for (const expression of [
+  'INDIRECT("B"&ROW(B2))>15',
+  'INDIRECT("R[-5]C["&$C$2&"]",FALSE)>15',
+  "OFFSET($B$2,A2-1,0)>15",
+  "INDEX($B$2:$B$4,A2)>15",
+  "SUM(B2:INDEX($B$2:$B$4,A2))>15",
+]) {
+  test("Calculated criteria / row-specific targets and round trip / " + expression, async (t) => {
+    const e = await openEditor(t, () => criterionBook(expression), "computed");
+    await e.cycle({ D1: 50, D2: 50, D3: 60 }, (cells) => {
+      assert.equal(cells.A7.f, expression);
+      for (const a of ["D1", "D2"]) saved(cells, a, 50);
+    });
+    await e.edit("B4", "12");
+    await e.display({ D1: 20, D2: 20, D3: 42 });
+    await press(e, "Control+z");
+    await e.display({ D1: 50, D2: 50, D3: 60 });
+    await press(e, "Control+y");
+    await e.cycle({ D1: 20, D2: 20, D3: 42 }, (cells) => {
+      for (const a of ["D1", "D2"]) saved(cells, a, 20);
+    });
+  });
+}
+
+test("Calculated criteria / redirects, external columns, two consumers and a stale first Boolean", async (t) => {
+  const book = new Excel.Workbook();
+  const s = book.addWorksheet("Sales");
+  s.addRows([
+    ["ID", "Amount", "Target"],
+    [1, 10, "E2"],
+    [2, 20, "E3"],
+    [3, 30, "E4"],
+  ]);
+  for (const [a, v] of Object.entries({ A6: "Check", B6: 15, E2: 10, E3: 20, E4: 30, E5: 2, F4: 25 }))
+    s.getCell(a).value = v;
+  const formulas = {
+    A7: "INDIRECT($C2)>$B$6",
+    D1: 'DSUM(A1:B4,"Amount",A6:A7)',
+    D2: "IFERROR(D1,555)",
+    D3: 'DCOUNT(A1:B4,"Amount",A6:A7)',
+    D4: "SUM(B2:B4)",
+  };
+  for (const [a, formula] of Object.entries(formulas)) s.getCell(a).value = { formula };
+  const e = await openEditor(t, () => book.xlsx.writeBuffer(), "redirect");
+  const totals = (amount, count) => ({ A7: false, D1: amount, D2: amount, D3: count, D4: 60 });
+  await e.display(totals(50, 2));
+  await e.edit("E4", "2");
+  await e.display(totals(20, 1));
+  await e.edit("C4", "F4");
+  await e.display(totals(50, 2));
+  await e.edit("F4", "1");
+  await e.cycle(totals(20, 1), (cells) => {
+    for (const [addr, formula] of Object.entries(formulas)) assert.equal(cells[addr].f, formula);
+    for (const [addr, value] of Object.entries(totals(20, 1))) saved(cells, addr, value);
+  });
+  await e.edit("A7", "=SUM(INDIRECT($C2):INDIRECT($C2))>$B$6");
+  await e.display(totals(20, 1));
+  await e.edit("F4", "35");
+  await e.display(totals(50, 2));
+  await e.edit("A7", "=INDIRECT($C2)>30");
+  await e.cycle(totals(30, 1), (cells) => {
+    assert.equal(cells.A7.f, "INDIRECT($C2)>30");
+    for (const [addr, value] of Object.entries(totals(30, 1))) saved(cells, addr, value);
+  });
 });

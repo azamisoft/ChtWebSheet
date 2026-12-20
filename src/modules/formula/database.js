@@ -1,7 +1,7 @@
 // Database functions consume typed cells. A quoted field is always a label,
 // even when the label happens to look like a number.
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
-import { observeReference, observePredicate, unverifiedCalculation } from "./calculation-state.js";
+import { observeReference, observePredicate, unverifiedCalculation, withReferenceOwner, referenceOwner } from "./calculation-state.js";
 import {
   webSheetFormulaCriteriaMatcher as match,
   webSheetFormulaRawValue as raw,
@@ -57,13 +57,8 @@ function observeCriteria(plugin, at, node, origin, rows, source) {
       observeReference(plugin.dependencyGraph, at, start, bottom - start.row + 1, right - start.col + 1);
     return true;
   }
-  // A dynamic address would record a dependency for a virtual row instead
-  // of the consumer. Do not let an IFERROR fallback become a trusted cache.
-  if (
-    ["INDIRECT", "CWSOFFSET", "CWSINDEX", "CWSRANGE", "CWSTRACK"].includes(node.procedureName) ||
-    ["ROW_RANGE", "COLUMN_RANGE", "ARRAY"].includes(node.type)
-  )
-    return false;
+  // Do not trust ranges we cannot translate and track for every record.
+  if (["ROW_RANGE", "COLUMN_RANGE", "ARRAY"].includes(node.type)) return false;
   return (
     (node.args || []).every((n) => observeCriteria(plugin, at, n, origin, rows, source)) &&
     [node.left, node.right, node.expression].every(
@@ -76,16 +71,21 @@ function predicate(plugin, ctx, criteria, r, c, db) {
   const origin = criteria.range?.start;
   if (!origin) return bad();
   const addr = { sheet: origin.sheet, row: origin.row + r, col: origin.col + c };
-  observePredicate(plugin.dependencyGraph, ctx.formulaAddress, addr);
+  const owner = referenceOwner(plugin.dependencyGraph, ctx.formulaAddress);
+  observePredicate(plugin.dependencyGraph, owner, addr);
   let expr = plugin.dependencyGraph.getCell(addr)?.formula;
   if (!expr) return bad();
-  if (expr.procedureName === "CWSCELL") expr = expr.args[0];
-  if (!observeCriteria(plugin, ctx.formulaAddress, expr, addr, db.height() - 1, db.range)) {
-    unverifiedCalculation(plugin.dependencyGraph, ctx.formulaAddress);
+  // The stored predicate may have graph-only edges for its first record.
+  // Each virtual record needs its own addresses, never those cached edges.
+  while (expr.procedureName === "CWSTRACK" || expr.procedureName === "CWSCELL") expr = expr.args[0];
+  if (!observeCriteria(plugin, owner, expr, addr, db.height() - 1, db.range)) {
+    unverifiedCalculation(plugin.dependencyGraph, owner);
     return bad();
   }
   return (_, index) => {
-    const result = plugin.evaluateAst(expr, { ...ctx, formulaAddress: { ...addr, row: addr.row + index } });
+    const result = withReferenceOwner(plugin.dependencyGraph, owner, () =>
+      plugin.evaluateAst(expr, { ...ctx, formulaAddress: { ...addr, row: addr.row + index } }),
+    );
     if (result instanceof CellError) return result;
     if (typeof result !== "boolean") return bad();
     return result;

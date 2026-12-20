@@ -70,6 +70,7 @@ import {
   expandRangeForMerges,
   findMergeForCell,
   formulaSpillRenderCacheForSheet,
+  generalNumberForLayout,
   getDisplayForCell,
   invalidateFormulaSpillAnchorCache,
   invalidateSheetUsedRangeCache,
@@ -3300,7 +3301,8 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
   const text = String(display);
   const css = cellEffectiveCss(sheet, cell);
   const controlInset = autoFitCellControlInset(sheet, row, col, cell) * canvasFontDisplayScale(sheet);
-  const clipWidth = (cell.excelTextAlignment?.shrinkToFit?rect.width:textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
+  const number = generalNumberForLayout(sheet,sheetId,row,col,cell,css,display);
+  const clipWidth = (number != null || cell.excelTextAlignment?.shrinkToFit ? rect.width : textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
   let clipRect = { left: rect.left, top: rect.top, width: Math.max(1, clipWidth), height: rect.height };
   // Match the space reserved by the DOM filter/validation buttons and auto-fit.
   // Both wrapped text and right/center alignment must use the remaining area.
@@ -3313,7 +3315,9 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
   context.save();
   try {
     if (displayScale !== 1) context.scale(displayScale, displayScale);
-    paintCanvasCellTextLayout(context, text, css, cell, rect, clipRect);
+    const label = number == null ? text :
+      measuredNumber(context, canvasFont(css), text, number, clipRect.width - 7);
+    paintCanvasCellTextLayout(context, label, css, cell, rect, clipRect);
   } finally {
     context.restore();
   }
@@ -3322,6 +3326,7 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
 
 
 import {fitCell} from "./office-text.js";
+import { measuredNumber } from "./general-numbers.js";
 function paintCanvasCellTextLayout(context, text, css, cell, rect, clipRect) {
   const paddingX = 3;
   const fontScale = fitCell(context,text,css,cell,rect.width,rect.height,canvasFontSize(css.fontSize),canvasFont(css));

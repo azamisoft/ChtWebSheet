@@ -1330,7 +1330,11 @@ function webSheetFormulaCouponInfo(settlement, maturity, frequency, basis = 0) {
   if (![days, daysBefore, daysAfter].every(Number.isFinite) || days <= 0 || daysBefore < 0 || daysAfter < 0) {
     return webSheetFormulaError(ErrorType.NUM);
   }
-  return { settlement: settle, maturity: mature, frequency: freq, basis: dayBasis, previous, next, couponCount, days, daysBefore, daysAfter };
+  // Actual/360 and Actual/365 use nominal coupon periods for discounting.
+  // COUPDAYSNC still counts actual days to the next payment.
+  const discountPeriods = (days - daysBefore) / days;
+  return { settlement: settle, maturity: mature, frequency: freq, basis: dayBasis,
+    previous, next, couponCount, days, daysBefore, daysAfter, discountPeriods };
 }
 
 
@@ -1392,7 +1396,7 @@ function webSheetFormulaSecurityPrice(settlement, maturity, rate, yld, redemptio
 function securityPriceAtYield(info, couponRate, yieldRate, redeem) {
   const coupon = 100 * couponRate / info.frequency;
   const yieldFactor = 1 + yieldRate / info.frequency;
-  const offset = info.daysAfter / info.days;
+  const offset = info.discountPeriods;
   const accrued = coupon * info.daysBefore / info.days;
   if (info.couponCount === 1) {
     return (redeem + coupon) / (1 + yieldRate / info.frequency * offset) - accrued;
@@ -1415,10 +1419,10 @@ function webSheetFormulaSecurityYield(settlement, maturity, rate, pr, redemption
   const info = webSheetFormulaCouponInfo(settlement, maturity, freq, basis);
   if (info instanceof CellError) return info;
   if (info.couponCount === 1) {
-    if (info.daysAfter === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+    if (info.discountPeriods === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
     const coupon = 100 * couponRate / freq;
     const dirty = price + coupon * info.daysBefore / info.days;
-    return (redeem + coupon - dirty) / dirty * freq * info.days / info.daysAfter;
+    return (redeem + coupon - dirty) / dirty * freq / info.discountPeriods;
   }
   const valueAt = (candidate) => securityPriceAtYield(info, couponRate, candidate, redeem) - price;
   let low = 0;
@@ -1455,7 +1459,7 @@ function webSheetFormulaSecurityDuration(settlement, maturity, coupon, yld, freq
   if (![couponRate, yieldRate].every(Number.isFinite) || couponRate < 0 || yieldRate < 0) return webSheetFormulaError(ErrorType.NUM);
   const couponPayment = 100 * couponRate / info.frequency;
   const yieldFactor = 1 + yieldRate / info.frequency;
-  const offset = info.daysAfter / info.days;
+  const offset = info.discountPeriods;
   let presentValueTotal = 0;
   let weightedTimeTotal = 0;
   for (let couponIndex = 0; couponIndex < info.couponCount; couponIndex += 1) {

@@ -1,5 +1,5 @@
 import { unwrapArgument } from "./excel-values.js";
-import { observeReference } from "./calculation-state.js";
+import { observeReference, referenceOwner } from "./calculation-state.js";
 import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
 
 const badRef = () => new CellError(ErrorType.REF);
@@ -24,7 +24,7 @@ export function graphRectangle(plugin, context, start, height, width, shape) {
   )
     return badRef();
   if (shape === "address") return start;
-  const origin = context.formulaAddress;
+  const origin = referenceOwner(plugin.dependencyGraph, context.formulaAddress);
   if (
     origin.sheet === start.sheet &&
     origin.row >= start.row &&
