@@ -1,6 +1,7 @@
 // Database functions consume typed cells. A quoted field is always a label,
 // even when the label happens to look like a number.
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
+import { EXCEL_MAX_COLS, EXCEL_MAX_ROWS } from "../../app-core.js";
 import { observeReference, observePredicate, unverifiedCalculation, withReferenceOwner, referenceOwner } from "./calculation-state.js";
 import {
   webSheetFormulaCriteriaMatcher as match,
@@ -19,6 +20,25 @@ const scalar = (v) => raw(v instanceof SimpleRangeValue ? v.data[0]?.[0] : v);
 // additional cells the translated references can read.
 function observeCriteria(plugin, at, node, origin, rows, source) {
   if (!node) return true;
+  // An ARRAY node has a list of rows, each a list of expressions. Walk
+  // every member, including references inside a function in an array.
+  if (Array.isArray(node)) return node.every((n) => observeCriteria(plugin, at, n, origin, rows, source));
+  if (node.type === "COLUMN_RANGE" || node.type === "ROW_RANGE") {
+    const columns = node.type === "COLUMN_RANGE";
+    const axis = columns ? "col" : "row";
+    const resolve = columns ? "toSimpleColumnAddress" : "toSimpleRowAddress";
+    const last = { ...origin, row: origin.row + rows - 1 };
+    const points = [node.start, node.end].flatMap((p) => [p[resolve](origin), p[resolve](last)]);
+    const sheet = points[0].sheet;
+    const start = Math.min(...points.map((p) => p[axis]));
+    const end = Math.max(...points.map((p) => p[axis]));
+    if (points.some((p) => p.sheet !== sheet) || start < 0 || end >= (columns ? EXCEL_MAX_COLS : EXCEL_MAX_ROWS))
+      return false;
+    const anchor = { sheet, col: 0, row: 0, [axis]: start };
+    const size = end - start + 1;
+    observeReference(plugin.dependencyGraph, at, anchor, columns ? Infinity : size, columns ? size : Infinity);
+    return true;
+  }
   if (node.type === "CELL_REFERENCE" || node.type === "CELL_RANGE") {
     const a = node.reference || node.start,
       b = node.end || a;
@@ -39,9 +59,9 @@ function observeCriteria(plugin, at, node, origin, rows, source) {
     if (
       points.some((p) => p.sheet !== start.sheet) ||
       start.row < 0 ||
-      bottom >= 1048576 ||
+      bottom >= EXCEL_MAX_ROWS ||
       start.col < 0 ||
-      right >= 16384
+      right >= EXCEL_MAX_COLS
     )
       return false;
     if (
@@ -57,8 +77,6 @@ function observeCriteria(plugin, at, node, origin, rows, source) {
       observeReference(plugin.dependencyGraph, at, start, bottom - start.row + 1, right - start.col + 1);
     return true;
   }
-  // Do not trust ranges we cannot translate and track for every record.
-  if (["ROW_RANGE", "COLUMN_RANGE", "ARRAY"].includes(node.type)) return false;
   return (
     (node.args || []).every((n) => observeCriteria(plugin, at, n, origin, rows, source)) &&
     [node.left, node.right, node.expression].every(
@@ -87,6 +105,9 @@ function predicate(plugin, ctx, criteria, r, c, db) {
       plugin.evaluateAst(expr, { ...ctx, formulaAddress: { ...addr, row: addr.row + index } }),
     );
     if (result instanceof CellError) return result;
+    // A scalar reducer can consume an array, but a predicate returning
+    // multiple answers has no verified Boolean per record.
+    if (result instanceof SimpleRangeValue) unverifiedCalculation(plugin.dependencyGraph, owner);
     if (typeof result !== "boolean") return bad();
     return result;
   };

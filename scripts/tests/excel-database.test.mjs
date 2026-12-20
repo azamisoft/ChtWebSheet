@@ -205,9 +205,9 @@ test("Calculated criteria / relative reads outside the table and absolute thresh
 });
 test("Unverified calculated criteria taint IFERROR but not independent caches, then recover", async (t) => {
   const e = await session(t);
-  // Dynamic addresses are now supported. Keep the negative path with
-  // an array-valued expression whose translated reads are not verified.
-  await e.open("uncertain.xlsx", await criterionBook('INDIRECT("B"&ROW(B2))>SUM({10,5})'));
+  // An array reducer is valid. A relative reference that would move
+  // past the last worksheet row must still taint the consuming formulas.
+  await e.open("uncertain.xlsx", await criterionBook('B2>SUM(1048576:1048576)'));
   await e.save("xlsx", false);
   assert.equal(e.downloads.length, 0);
   assert.match(e.prompts[0], /D1/);

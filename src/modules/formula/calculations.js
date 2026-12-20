@@ -10,6 +10,8 @@ import {
   ArraySize,
   CellError,
   ErrorType,
+  EXCEL_MAX_COLS,
+  EXCEL_MAX_ROWS,
   SimpleRangeValue,
   WEBSHEET_FORMULA_NA_SENTINEL,
   WEBSHEET_ROMAN_VALUES,
@@ -96,6 +98,17 @@ function webSheetFormulaFlattenValues(value) {
 }
 
 
+
+// HyperFormula materializes whole axes only up to the occupied extent.
+// Preserve the Excel shape without allocating all of its empty cells.
+export function referenceDimensions(value) {
+  if (!(value instanceof SimpleRangeValue)) return { height: 1, width: 1 };
+  const end = value.range?.end;
+  return {
+    height: end?.row === Infinity ? EXCEL_MAX_ROWS : value.height(),
+    width: end?.col === Infinity ? EXCEL_MAX_COLS : value.width(),
+  };
+}
 
 function webSheetFormulaRangeData(value) {
   if (value instanceof SimpleRangeValue) return value.rawData();
@@ -382,41 +395,51 @@ function webSheetFormulaCriteriaMatcher(criteria, { database = false } = {}) {
 
 
 
-function webSheetFormulaCriteriaPairs(targetData, criteriaArgs) {
+function webSheetFormulaCriteriaPairs(shape, criteriaArgs) {
   const pairs = [];
   for (let index = 0; index < criteriaArgs.length; index += 2) {
-    const data = webSheetFormulaRangeData(criteriaArgs[index]);
-    if (data.length !== targetData.length || data.some((row, rowIndex) => row.length !== (targetData[rowIndex] || []).length)) {
-      return webSheetFormulaError(ErrorType.VALUE);
-    }
+    const range = criteriaArgs[index];
+    const { height, width } = referenceDimensions(range);
+    if (height !== shape.height || width !== shape.width) return webSheetFormulaError(ErrorType.VALUE);
     const criterion = criteriaArgs[index + 1];
     if (criterion instanceof CellError) return criterion;
-    pairs.push({ data, matches: webSheetFormulaCriteriaMatcher(criterion) });
+    pairs.push({ data: webSheetFormulaRangeData(range), matches: webSheetFormulaCriteriaMatcher(criterion) });
   }
   return pairs;
 }
 
-
-
-function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { numericOnly = true } = {}) {
-  const targetData = webSheetFormulaRangeData(targetRange);
-  const pairs = webSheetFormulaCriteriaPairs(targetData, criteriaArgs);
+function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { countOnly = false, aligned = false } = {}) {
+  // SUMIF and AVERAGEIF already project an anchor to the criterion shape.
+  // Multiple-condition functions require all logical dimensions to match.
+  const shape = referenceDimensions(aligned ? criteriaArgs[0] : targetRange);
+  const pairs = webSheetFormulaCriteriaPairs(shape, criteriaArgs);
   if (pairs instanceof CellError) return pairs;
+  const matches = (row, col) => pairs.every((p) => p.matches(p.data[row]?.[col]));
+  if (countOnly) {
+    // Different sheets may have different used extents. Only the union
+    // needs inspection. The rest represents the same all-empty tuple.
+    let rows = 0, cols = 0;
+    for (const { data } of pairs) {
+      rows = Math.max(rows, data.length);
+      cols = Math.max(cols, data[0]?.length ?? 0);
+    }
+    let count = pairs.every((p) => p.matches(undefined)) ? shape.height * shape.width - rows * cols : 0;
+    for (let row = 0; row < rows; row++)
+      for (let col = 0; col < cols; col++)
+        if (matches(row, col)) count++;
+    return count;
+  }
+  const target = webSheetFormulaRangeData(targetRange);
   const values = [];
-  targetData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!pairs.every((pair) => pair.matches(pair.data[rowIndex][colIndex]))) return;
-      if (!numericOnly) {
-        values.push(value);
-        return;
-      }
-      const number = webSheetFormulaRawValue(value);
-      if (number instanceof CellError || Number.isFinite(number)) values.push(number);
-    });
-  });
-  if (!numericOnly) return values;
-  const error = values.find((value) => value instanceof CellError);
-  return error || values;
+  for (let row = 0; row < Math.min(target.length, shape.height); row++) {
+    for (let col = 0; col < Math.min(target[row].length, shape.width); col++) {
+      if (!matches(row, col)) continue;
+      const number = webSheetFormulaRawValue(target[row][col]);
+      if (number instanceof CellError) return number;
+      if (Number.isFinite(number)) values.push(number);
+    }
+  }
+  return values;
 }
 
 
@@ -448,15 +471,18 @@ function webSheetFormulaSumProduct(args) {
 
 
 function webSheetFormulaCountBlank(range) {
-  return webSheetFormulaFlattenValues(range)
-    .filter((value) => webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value)))
-    .length;
+  const { height, width } = referenceDimensions(range);
+  let blanks = height * width;
+  for (const row of webSheetFormulaRangeData(range))
+    for (const value of row)
+      if (!webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))) blanks--;
+  return blanks;
 }
 
 
 
-function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = false) {
-  const values = webSheetFormulaConditionalValues(target, criteriaArgs);
+function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = false, aligned = false) {
+  const values = webSheetFormulaConditionalValues(target, criteriaArgs, { aligned });
   if (values instanceof CellError) return values;
   if (average && !values.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
   const sum = values.reduce((total, value) => total + value, 0);
@@ -1402,7 +1428,7 @@ function securityPriceAtYield(info, couponRate, yieldRate, redeem) {
     return (redeem + coupon) / (1 + yieldRate / info.frequency * offset) - accrued;
   }
   let dirtyPrice = redeem / (yieldFactor ** (info.couponCount - 1 + offset));
-  for (let couponIndex = 0; couponIndex < info.couponCount; couponIndex += 1) {
+  for (let couponIndex = 0; coupon && couponIndex < info.couponCount; couponIndex += 1) {
     dirtyPrice += coupon / (yieldFactor ** (couponIndex + offset));
   }
   return dirtyPrice - accrued;
@@ -1425,26 +1451,25 @@ function webSheetFormulaSecurityYield(settlement, maturity, rate, pr, redemption
     return (redeem + coupon - dirty) / dirty * freq / info.discountPeriods;
   }
   const valueAt = (candidate) => securityPriceAtYield(info, couponRate, candidate, redeem) - price;
-  let low = 0;
-  let high = Math.max(1, couponRate || 0.1);
-  let fLow = valueAt(low);
-  let fHigh = valueAt(high);
-  if (fLow === 0) return low;
-  for (let index = 0; index < 80 && Math.sign(fLow) === Math.sign(fHigh); index += 1) {
-    high *= 2;
-    fHigh = valueAt(high);
+  const atZero = valueAt(0);
+  if (!Number.isFinite(atZero)) return webSheetFormulaError(ErrorType.NUM);
+  if (atZero === 0) return 0;
+  // A quote above the undiscounted cash flows implies a negative yield.
+  // The open lower bound keeps the periodic discount factor positive.
+  let low = atZero < 0 ? -freq : 0;
+  let high = 0;
+  if (atZero > 0) {
+    high = Math.max(1, couponRate);
+    for (let i = 0; i < 80 && valueAt(high) > 0; i++) high *= 2;
+    if (!(valueAt(high) <= 0)) return webSheetFormulaError(ErrorType.NUM);
   }
-  if (!Number.isFinite(fLow) || !Number.isFinite(fHigh) || Math.sign(fLow) === Math.sign(fHigh)) return webSheetFormulaError(ErrorType.NUM);
-  for (let index = 0; index < 120; index += 1) {
+  for (let index = 0; index < 120; index++) {
     const mid = (low + high) / 2;
-    const fMid = valueAt(mid);
-    if (Math.abs(fMid) < 1e-12 || Math.abs(high - low) < 1e-14) return mid;
-    if (Math.sign(fLow) === Math.sign(fMid)) {
-      low = mid;
-      fLow = fMid;
-    } else {
-      high = mid;
-    }
+    const residual = valueAt(mid);
+    if (Number.isNaN(residual)) break;
+    if (Math.abs(residual) < 1e-12 || Math.abs(high - low) < 1e-14) return mid;
+    if (residual > 0) low = mid;
+    else high = mid;
   }
   return webSheetFormulaError(ErrorType.NUM);
 }

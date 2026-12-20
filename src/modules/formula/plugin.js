@@ -3,11 +3,10 @@ import { separatedNumber } from "./numeric-text.js";
 import { observeFormulaIdentity } from "./calculation-state.js";
 import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
-import { calculationError } from "./excel-values.js";
 import { graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
 import { r1c1ToA1 } from "./reference-compiler.js";
-import { registerReferenceAggregates, statisticArgument } from "./excel-values.js";
+import { calculationError, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {referenceAggregate} from "./visibility-aggregates.js";
@@ -95,6 +94,7 @@ import {
   webSheetFormulaConvertUnitKey,
   webSheetFormulaCorrelation,
   webSheetFormulaCountBlank,
+  referenceDimensions,
   webSheetFormulaCoupDayBs,
   webSheetFormulaCoupDays,
   webSheetFormulaCoupDaysNc,
@@ -340,6 +340,16 @@ export function registerExcelMatch(engine) {
 
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
+  // A sheet with one occupied row or column gives whole-axis references
+  // a physical 1x1 extent. Keep the range until the consumer chooses how
+  // to handle blanks, rather than losing its bounds to scalar coercion.
+  evaluateAst(node, context) {
+    const base = unwrapArgument(node);
+    if (base?.type === "ROW_RANGE" || base?.type === "COLUMN_RANGE")
+      return this.interpreter.evaluateAstWithoutPostprocessing(base, context);
+    return super.evaluateAst(node, context);
+  }
+
   constructor(interpreter) {
     super(interpreter);
     configureArithmetic(this.arithmeticHelper);
@@ -624,16 +634,14 @@ function createWebSheetFormulaPluginClass() {
 
   countif(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("COUNTIF"), (range, criteria) => {
-      const values = webSheetFormulaConditionalValues(range, [range, criteria], { numericOnly: false });
-      return values instanceof CellError ? values : values.length;
+      return webSheetFormulaConditionalValues(range, [range, criteria], { countOnly: true });
     });
   }
 
   countifs(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("COUNTIFS"), (...criteriaArgs) => {
       const firstRange = criteriaArgs[0];
-      const values = webSheetFormulaConditionalValues(firstRange, criteriaArgs, { numericOnly: false });
-      return values instanceof CellError ? values : values.length;
+      return webSheetFormulaConditionalValues(firstRange, criteriaArgs, { countOnly: true });
     });
   }
 
@@ -657,7 +665,7 @@ function createWebSheetFormulaPluginClass() {
         const start = originOf(anchor, state);
         if (start) target = graphRectangle(this, state, start, range.height(), range.width(), range);
       }
-      return webSheetFormulaConditionalAggregate(target, [range, criteria], average);
+      return webSheetFormulaConditionalAggregate(target, [range, criteria], average, true);
     });
   }
 
@@ -2000,14 +2008,14 @@ function createWebSheetFormulaPluginClass() {
 
   rows(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("ROWS"), (array) => {
-      const { height } = webSheetFormulaMatrixDimensions(webSheetFormulaMatrix(array));
+      const { height } = referenceDimensions(array);
       return Math.max(1, height);
     });
   }
 
   columns(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("COLUMNS"), (array) => {
-      const { width } = webSheetFormulaMatrixDimensions(webSheetFormulaMatrix(array));
+      const { width } = referenceDimensions(array);
       return Math.max(1, width);
     });
   }

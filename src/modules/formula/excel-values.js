@@ -1,3 +1,4 @@
+import { referenceOwner } from "./calculation-state.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 
 // HyperFormula has no separate CALC type. Retain an error through IFERROR,
@@ -40,22 +41,36 @@ function computedReference(node) {
 // COUNTA) while retaining the engine's normal reduction and range caching.
 export function registerReferenceAggregates(engine) {
   const Numeric = engine.getFunctionPlugin("AVERAGE");
+  // A calculated criterion is re-evaluated at virtual row offsets. Its
+  // translated ranges have no dedicated cached range vertex. Parentheses
+  // select the native value reducer without altering the stored formula.
+  const preserveReferences = new Set(["SUM", "SUMSQ", "MIN", "MAX", "COUNT", "COUNTA", "AVERAGE", "PRODUCT"]);
+  class VirtualAggregates extends Numeric {}
   class ReferenceAggregates extends Numeric {
     evaluateAst(node, context) {
       const value = super.evaluateAst(node, context);
       const base = unwrapArgument(node);
-      const enclosed = base !== node && (base?.type === "CELL_REFERENCE" || base?.type === "CELL_RANGE");
+      const enclosed = base !== node && ["CELL_REFERENCE", "CELL_RANGE", "COLUMN_RANGE", "ROW_RANGE"].includes(base?.type);
       if ((!enclosed && !computedReference(base)) || value instanceof SimpleRangeValue) return value;
       return SimpleRangeValue.onlyValues([[value]]);
     }
   }
-  for (const name of ["SUM", "SUMSQ", "MIN", "MAX", "COUNT", "COUNTA", "AVERAGE", "PRODUCT"]) {
+  for (const name of Object.keys(Numeric.implementedFunctions)) {
     if (engine.getFunctionPlugin(name) !== Numeric) continue;
     const method = Numeric.implementedFunctions[name].method;
-    ReferenceAggregates.prototype[method] = function (ast, context) {
+    const Plugin = preserveReferences.has(name) ? ReferenceAggregates : VirtualAggregates;
+    Plugin.prototype[method] = function (ast, context) {
+      if (referenceOwner(this.dependencyGraph, context.formulaAddress) !== context.formulaAddress) {
+        const args = ast.args.map((arg) =>
+          ["CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(arg.type)
+            ? { type: "PARENTHESES", expression: arg }
+            : arg,
+        );
+        ast = { ...ast, args };
+      }
       return Numeric.prototype[method].call(this, ast, context);
     };
-    engine.registerFunction(name, ReferenceAggregates);
+    engine.registerFunction(name, Plugin);
   }
 }
 

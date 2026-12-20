@@ -42,6 +42,16 @@ export function observeReference(graph, at, start, h, w) {
     start.sheet === at.sheet
       ? ""
       : "'" + graph.sheetMapping.getSheetName(start.sheet).replaceAll("'", "''") + "'!";
+  // Keep full axes open. A later edit can populate a previously unused
+  // column of a translated row (or a new row in a referenced column).
+  if (h === Infinity) {
+    entry.refs.add(prefix + column(start.col) + ":" + column(start.col + w - 1));
+    return;
+  }
+  if (w === Infinity) {
+    entry.refs.add(prefix + (start.row + 1) + ":" + (start.row + h));
+    return;
+  }
   const end = h === 1 && w === 1 ? "" : ":" + label(start.row + h - 1, start.col + w - 1);
   entry.refs.add(prefix + label(start.row, start.col) + end);
 }

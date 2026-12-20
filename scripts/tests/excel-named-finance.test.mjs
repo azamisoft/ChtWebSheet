@@ -287,3 +287,65 @@ test("Actual/360 / published Excel prices, durations and calendar days use indep
     for (const [a, v] of Object.entries(expected)) saved(cells, a, v);
   });
 });
+
+test("YIELD / premium and discount quotes across zero with independent cash flows", async (t) => {
+  // The first two premiums imply negative yields. Invert a zero-coupon
+  // cash flow and a two-payment quadratic independently of PRICE.
+  const wb = new Excel.Workbook(),
+    s = wb.addWorksheet("Sales");
+  const formulas = {
+    A1: "DATE(2025,1,1)",
+    A2: "DATE(2027,1,1)",
+    B1: "YIELD(A1,A2,0,C1,100,1,0)",
+    B2: "YIELD(A1,A2,0.05,120,100,1,0)",
+    B3: "YIELD(A1,A2,0,100,100,2,0)",
+    B4: "YIELD(A1,A2,0.05,110,100,1,0)",
+    B5: "PRICE(A1,A2,0.05,-0.01,100,1,0)",
+    B6: "YIELD(A1,A2,0,90,100,2,0)",
+    B7: "YIELD(DATE(2008,2,15),DATE(2016,11,15),0.0575,95.04287,100,2,0)",
+    B8: "PRICE(DATE(2008,2,15),DATE(2017,11,15),0.0575,0.065,100,2,0)",
+    B9: "DURATION(A1,A2,0,0.1,1,0)",
+    B10: "MDURATION(A1,A2,0,0.1,1,0)",
+    B11: "YIELD(DATE(2026,1,1),A2,0,110,100,1,0)",
+    B12: "YIELD(A1,A2,0,105,100,4,0)",
+    B13: "YIELD(A1,A2,0,0,100,1,0)",
+    B14: "YIELD(A1,A2,-0.01,105,100,1,0)",
+    B15: "ROUND(B7,6)",
+    B16: "ROUND(B8,2)",
+    B17: "YIELD(A1,A2,0.05,100,100,1,0)",
+  };
+  for (const [a, formula] of Object.entries(formulas)) s.getCell(a).value = { formula };
+  s.getCell("C1").value = 110;
+  const expected = {
+    B1: Math.sqrt(100 / 110) - 1,
+    B2: (5 + Math.sqrt(25 + 4 * 120 * 105)) / (2 * 120) - 1,
+    B3: 0,
+    B4: 0,
+    B5: "#NUM!",
+    B6: 2 * ((100 / 90) ** 0.25 - 1),
+    B9: 2,
+    B10: 2 / 1.1,
+    B11: 100 / 110 - 1,
+    B12: 4 * ((100 / 105) ** (1 / 8) - 1),
+    B13: "#NUM!",
+    B14: "#NUM!",
+    B15: 0.065,
+    B16: 94.63,
+    B17: 0.05,
+  };
+  const e = await openEditor(t, () => wb.xlsx.writeBuffer(), "yield");
+  const controls = [];
+  const cycle = async (checks) =>
+    e.cycle(checks, (cells, { zip }) => {
+      for (const [a, v] of Object.entries(checks)) saved(cells, a, v);
+      for (const [a, formula] of Object.entries(formulas)) assert.equal(cells[a].f, formula);
+      const { B5, B13, B14, ...values } = checks;
+      controls.push({ zip, values });
+    });
+  await cycle(expected);
+  await e.edit("C1", "100");
+  await e.display({ B1: 0 });
+  await e.edit("C1", "90");
+  await cycle({ ...expected, B1: Math.sqrt(100 / 90) - 1 });
+  await recalculate(controls);
+});
