@@ -66,6 +66,36 @@ function unionGroups(source) {
     .join("");
 }
 
+// A name on either side of ":" can expand to a rectangle in its own
+// right. Combine all endpoints, retaining the original sheet qualifier.
+const point = "(?:" + sheet + ")?" + address;
+const chain = new RegExp(
+  "(?<![\\p{L}\\p{M}\\p{N}_.!\\]])" + point + "(?:\\s*:\\s*" + point +
+    ")+(?![\\p{L}\\p{M}\\p{N}_.(!])|" + literal.source,
+  "gu",
+);
+const endpoint = new RegExp(point, "gu");
+
+function joinRanges(source, decode, columnName, currentSheet, maxRows, maxCols) {
+  return source.replace(chain, (text) => {
+    if (/^["[{]/.test(text) || text.endsWith("'")) return text;
+    const points = text.match(endpoint);
+    if (!points || (points.length === 2 && !points[1].includes("!"))) return text;
+    const first = reference(points[0], decode, columnName, currentSheet, maxRows, maxCols);
+    if (!first) return text;
+    for (const item of points.slice(1)) {
+      const other = reference(item, decode, columnName, first.sheet, maxRows, maxCols);
+      if (!other) return text;
+      if (other.sheet !== first.sheet) return "#REF!";
+      first.top = Math.min(first.top, other.top);
+      first.left = Math.min(first.left, other.left);
+      first.bottom = Math.max(first.bottom, other.bottom);
+      first.right = Math.max(first.right, other.right);
+    }
+    return first.prefix + columnName(first.left) + first.top + ":" + columnName(first.right) + first.bottom;
+  });
+}
+
 export function compileReferenceSets(
   source,
   decode,
@@ -74,6 +104,8 @@ export function compileReferenceSets(
   maxRows = 1048576,
   maxCols = 16384,
 ) {
+  if (source.includes(":") && (source.includes("!") || source.indexOf(":") !== source.lastIndexOf(":")))
+    source = joinRanges(source, decode, columnName, currentSheet, maxRows, maxCols);
   if (!/\s|\(\s*\(/.test(source) && !source.includes(",(")) return source;
   let output = "",
     cursor = 0,

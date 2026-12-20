@@ -1,3 +1,4 @@
+import { compileDefinedNames, indexNamedAddresses } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
 import { workbookLiteral } from "./typed-values.js";
@@ -967,7 +968,7 @@ function definedNameExpressionForFormulaEngine(refersTo, definedNameAliases = nu
 
 
 function formulaEngineDefinedNameAliases(model) {
-  const aliases = { references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
+  const aliases = { scopes: new Map(), references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
   const usedGeneratedAliases = new Set();
   (model?.definedNames || []).forEach((definition, index) => {
     if (!definition?.name || definition.hidden) return;
@@ -976,6 +977,8 @@ function formulaEngineDefinedNameAliases(model) {
       : hyperFormulaSafeDefinedName(definition.name, index, usedGeneratedAliases);
     usedGeneratedAliases.add(engineName.toLowerCase());
     aliases.byKey.set(definedNameEngineKey(definition), engineName);
+    aliases.scopes.set(engineName.toUpperCase(), definition.sheetIndex);
+    const key = definition.name.toUpperCase();
     if (definition.refersTo) {
       const source = "=" + String(definition.refersTo).replace(/^=/, "");
       const reference = qualifySheetLocalDefinedNameExpression(source, model, definition.sheetIndex);
@@ -984,17 +987,18 @@ function formulaEngineDefinedNameAliases(model) {
     if (definition.scope === "sheet") {
       const sheetIndex = Number(definition.sheetIndex);
       if (!aliases.bySheetName.has(sheetIndex)) aliases.bySheetName.set(sheetIndex, new Map());
-      aliases.bySheetName.get(sheetIndex).set(definition.name, engineName);
+      aliases.bySheetName.get(sheetIndex).set(key, engineName);
       const sheetName = model?.sheets?.[sheetIndex]?.name;
       if (sheetName) {
         const normalizedSheetName = normalizeFormulaSheetName(sheetName);
         if (!aliases.bySheetDisplayName.has(normalizedSheetName)) aliases.bySheetDisplayName.set(normalizedSheetName, new Map());
-        aliases.bySheetDisplayName.get(normalizedSheetName).set(definition.name, engineName);
+        aliases.bySheetDisplayName.get(normalizedSheetName).set(key, engineName);
       }
-    } else if (!aliases.byName.has(definition.name)) {
-      aliases.byName.set(definition.name, engineName);
+    } else if (!aliases.byName.has(key)) {
+      aliases.byName.set(key, engineName);
     }
   });
+  aliases.addresses = indexNamedAddresses(aliases);
   return aliases;
 }
 
@@ -1026,101 +1030,8 @@ function generatedFormulaEngineDefinedName(index, usedGeneratedAliases) {
 
 
 function translateDefinedNamesForFormulaEngine(formula, definedNameAliases, sheetIndex = null) {
-  if (typeof formula !== "string" || !formula.startsWith("=")) return formula;
-  const names = new Map(definedNameAliases?.byName || []);
-  const localNames = definedNameAliases?.bySheetName?.get(Number(sheetIndex));
-  if (localNames?.size) {
-    localNames.forEach((alias, name) => names.set(name, alias));
-  }
-  if (!names.size) return formula;
-  const replacements = [...names.entries()]
-    .filter(([name, alias]) => name && alias && name !== alias)
-    .sort((left, right) => right[0].length - left[0].length);
-  if (!replacements.length) return formula;
-
-  let output = "";
-  let index = 0;
-  while (index < formula.length) {
-    const char = formula[index];
-    if (char === '"') {
-      const end = consumeFormulaDoubleQuotedText(formula, index);
-      output += formula.slice(index, end);
-      index = end;
-      continue;
-    }
-    if (char === "'") {
-      const end = consumeFormulaSingleQuotedSheetName(formula, index);
-      output += formula.slice(index, end);
-      index = end;
-      continue;
-    }
-    const qualifier = formulaSheetQualifierBeforeIndex(formula, index);
-    if (qualifier) {
-      const qualifiedNames = definedNameAliases?.bySheetDisplayName?.get(normalizeFormulaSheetName(qualifier.sheetName));
-      const replacement = definedNameReplacementAt(formula, index, qualifiedNames);
-      if (replacement) {
-        output = output.slice(0, Math.max(0, output.length - (index - qualifier.start)));
-        output += replacement[1];
-        index += replacement[0].length;
-        continue;
-      }
-    }
-    const replacement = replacements.find(([name]) =>
-      formula.startsWith(name, index) &&
-      isDefinedNameTokenBoundary(formula, index, name.length) &&
-      formula[index + name.length] !== "!",
-    );
-    if (replacement) {
-      output += replacement[1];
-      index += replacement[0].length;
-      continue;
-    }
-    output += char;
-    index += 1;
-  }
-  return output;
+  return compileDefinedNames(formula, definedNameAliases, sheetIndex);
 }
-
-
-
-function definedNameReplacementAt(formula, index, names) {
-  if (!names?.size) return null;
-  return [...names.entries()]
-    .filter(([name, alias]) => name && alias)
-    .sort((left, right) => right[0].length - left[0].length)
-    .find(([name]) =>
-      formula.startsWith(name, index) &&
-      isDefinedNameTokenBoundary(formula, index, name.length) &&
-      formula[index + name.length] !== "!",
-    ) || null;
-}
-
-
-
-function formulaSheetQualifierBeforeIndex(formula, index) {
-  if (formula[index - 1] !== "!") return null;
-  const end = index - 1;
-  if (formula[end - 1] === "'") {
-    let cursor = end - 2;
-    while (cursor >= 0) {
-      if (formula[cursor] === "'") {
-        if (formula[cursor - 1] === "'") {
-          cursor -= 2;
-          continue;
-        }
-        return { start: cursor, sheetName: formula.slice(cursor + 1, end - 1).replace(/''/g, "'") };
-      }
-      cursor -= 1;
-    }
-    return null;
-  }
-  let start = end - 1;
-  while (start >= 0 && isDefinedNameTokenChar(formula[start])) start -= 1;
-  const sheetName = formula.slice(start + 1, end);
-  return sheetName ? { start: start + 1, sheetName } : null;
-}
-
-
 
 function normalizeFormulaSheetName(name) {
   return String(name || "").toLocaleLowerCase("ja-JP");
@@ -1201,12 +1112,6 @@ function consumeFormulaSingleQuotedSheetName(formula, start) {
     index += 1;
   }
   return formula.length;
-}
-
-
-
-function isDefinedNameTokenBoundary(formula, start, length) {
-  return !isDefinedNameTokenChar(formula[start - 1]) && !isDefinedNameTokenChar(formula[start + length]);
 }
 
 
@@ -3401,7 +3306,6 @@ export {
   copySheetsToPosition,
   definedNameEngineKey,
   definedNameExpressionForFormulaEngine,
-  definedNameReplacementAt,
   deleteSheetAt,
   deleteSheetsAt,
   denseFormulaDataForSheet,
@@ -3435,7 +3339,6 @@ export {
   formulaEngineStripOuterParentheses,
   formulaEngineValueForCell,
   formulaReferenceSheetNavigationContext,
-  formulaSheetQualifierBeforeIndex,
   generatedFormulaEngineDefinedName,
   handleFormulaReferenceSheetTabPointerDown,
   handleSheetInsertTemplateDoubleClick,
@@ -3457,7 +3360,6 @@ export {
   importedColumnDimensionExtent,
   insertBlankSheetAt,
   insertSpecialSheetAt,
-  isDefinedNameTokenBoundary,
   isDefinedNameTokenChar,
   isFormulaEngineArrayResizeError,
   isFormulaReferenceBoundary,

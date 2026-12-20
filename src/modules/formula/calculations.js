@@ -1305,18 +1305,28 @@ function webSheetFormulaCouponInfo(settlement, maturity, frequency, basis = 0) {
   if (mature instanceof CellError) return mature;
   if (!freq || dayBasis == null || settle >= mature) return webSheetFormulaError(ErrorType.NUM);
   const months = 12 / freq;
-  let next = mature;
-  let previous = webSheetFormulaAddMonths(next, -months);
-  let couponCount = 1;
-  while (!(previous instanceof CellError) && previous > settle) {
-    next = previous;
-    previous = webSheetFormulaAddMonths(previous, -months);
-    couponCount += 1;
-  }
+  // The redemption date fixes both the day and the month-end convention.
+  // Stepping back from a clipped February would lose the original anchor.
+  const monthEnd = webSheetFormulaAddMonths(mature, 0, true) === mature;
+  const couponAt = (n) => webSheetFormulaAddMonths(mature, -months * n, monthEnd);
+  const from = webSheetFormulaDateParts(settle);
+  const to = webSheetFormulaDateParts(mature);
+  if (from instanceof CellError) return from;
+  if (to instanceof CellError) return to;
+  const distance = (to.year - from.year) * 12 + to.month - from.month;
+  let couponCount = Math.max(1, Math.floor(distance / months));
+  let previous = couponAt(couponCount);
+  if (!(previous instanceof CellError) && previous > settle) previous = couponAt(++couponCount);
+  const next = couponAt(couponCount - 1);
+  if (next instanceof CellError) return next;
   if (previous instanceof CellError) return previous;
   const days = webSheetFormulaCouponPeriodDays(previous, next, dayBasis, freq);
   const daysBefore = webSheetFormulaCouponPartialDays(previous, settle, dayBasis);
-  const daysAfter = webSheetFormulaCouponPartialDays(settle, next, dayBasis);
+  // US 30/360 uses the same adjusted coupon start for both legs.
+  // Starting a second DAYS360 at settlement can count the 31st twice.
+  const daysAfter = dayBasis === 0
+    ? days - daysBefore
+    : webSheetFormulaCouponPartialDays(settle, next, dayBasis);
   if (![days, daysBefore, daysAfter].every(Number.isFinite) || days <= 0 || daysBefore < 0 || daysAfter < 0) {
     return webSheetFormulaError(ErrorType.NUM);
   }
@@ -1374,10 +1384,19 @@ function webSheetFormulaSecurityPrice(settlement, maturity, rate, yld, redemptio
   const redeem = Number(redemption);
   if (info instanceof CellError) return info;
   if (![couponRate, yieldRate, redeem].every(Number.isFinite) || couponRate < 0 || yieldRate < 0 || redeem <= 0) return webSheetFormulaError(ErrorType.NUM);
+  return securityPriceAtYield(info, couponRate, yieldRate, redeem);
+}
+
+// Excel discounts the last coupon using simple interest. Keep the clean
+// price and its inverse on the same day-count basis.
+function securityPriceAtYield(info, couponRate, yieldRate, redeem) {
   const coupon = 100 * couponRate / info.frequency;
   const yieldFactor = 1 + yieldRate / info.frequency;
   const offset = info.daysAfter / info.days;
   const accrued = coupon * info.daysBefore / info.days;
+  if (info.couponCount === 1) {
+    return (redeem + coupon) / (1 + yieldRate / info.frequency * offset) - accrued;
+  }
   let dirtyPrice = redeem / (yieldFactor ** (info.couponCount - 1 + offset));
   for (let couponIndex = 0; couponIndex < info.couponCount; couponIndex += 1) {
     dirtyPrice += coupon / (yieldFactor ** (couponIndex + offset));
@@ -1393,27 +1412,29 @@ function webSheetFormulaSecurityYield(settlement, maturity, rate, pr, redemption
   const redeem = Number(redemption);
   const freq = webSheetFormulaSecurityFrequency(frequency);
   if (![price, couponRate, redeem].every(Number.isFinite) || price <= 0 || couponRate < 0 || redeem <= 0 || !freq) return webSheetFormulaError(ErrorType.NUM);
-  const valueAt = (candidate) => {
-    const value = webSheetFormulaSecurityPrice(settlement, maturity, couponRate, candidate, redeem, freq, basis);
-    return value instanceof CellError ? value : value - price;
-  };
+  const info = webSheetFormulaCouponInfo(settlement, maturity, freq, basis);
+  if (info instanceof CellError) return info;
+  if (info.couponCount === 1) {
+    if (info.daysAfter === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+    const coupon = 100 * couponRate / freq;
+    const dirty = price + coupon * info.daysBefore / info.days;
+    return (redeem + coupon - dirty) / dirty * freq * info.days / info.daysAfter;
+  }
+  const valueAt = (candidate) => securityPriceAtYield(info, couponRate, candidate, redeem) - price;
   let low = 0;
   let high = Math.max(1, couponRate || 0.1);
   let fLow = valueAt(low);
   let fHigh = valueAt(high);
-  if (fLow instanceof CellError) return fLow;
-  if (fHigh instanceof CellError) return fHigh;
+  if (fLow === 0) return low;
   for (let index = 0; index < 80 && Math.sign(fLow) === Math.sign(fHigh); index += 1) {
     high *= 2;
     fHigh = valueAt(high);
-    if (fHigh instanceof CellError) return fHigh;
   }
   if (!Number.isFinite(fLow) || !Number.isFinite(fHigh) || Math.sign(fLow) === Math.sign(fHigh)) return webSheetFormulaError(ErrorType.NUM);
   for (let index = 0; index < 120; index += 1) {
     const mid = (low + high) / 2;
     const fMid = valueAt(mid);
-    if (fMid instanceof CellError) return fMid;
-    if (Math.abs(fMid) < 1e-8 || Math.abs(high - low) < 1e-10) return mid;
+    if (Math.abs(fMid) < 1e-12 || Math.abs(high - low) < 1e-14) return mid;
     if (Math.sign(fLow) === Math.sign(fMid)) {
       low = mid;
       fLow = fMid;
@@ -1843,12 +1864,35 @@ function webSheetFormulaIpmt(rate, per, nper, pv, fv = 0, type = 0) {
   const r = Number(rate);
   if (r === 0) return 0;
   if (paymentType === 1 && period === 1) return 0;
-  const balancePeriod = paymentType === 1 ? period - 2 : period - 1;
-  const balance = webSheetFormulaFutureValue(r, balancePeriod, payment, pv, paymentType);
-  return balance instanceof CellError ? balance : balance * r;
+  const balance = balanceAfterPayment(r, period - 1, payment, pv, paymentType);
+  return balance instanceof CellError ? balance : -balance * r;
 }
 
+// FV for an annuity due includes interest through the end of the period.
+// The next interest charge starts on the balance immediately after payment.
+function balanceAfterPayment(rate, number, payment, pv, type) {
+  if (!number) return Number(pv);
+  const fv = webSheetFormulaFutureValue(rate, number, payment, pv, type);
+  if (fv instanceof CellError) return fv;
+  return -fv / (1 + type * rate);
+}
 
+function webSheetFormulaCumulativePayment(rate, nper, pv, first, last, type, principal) {
+  const start = Math.trunc(first);
+  const end = Math.trunc(last);
+  if (![rate, nper, pv, start, end].every(Number.isFinite) ||
+      rate <= 0 || nper <= 0 || pv <= 0 || start < 1 || end < start || end > nper ||
+      (type !== 0 && type !== 1)) return webSheetFormulaError(ErrorType.NUM);
+  const payment = webSheetFormulaPayment(rate, nper, pv, 0, type);
+  if (payment instanceof CellError) return payment;
+  if (start === 1 && end === 1 && type === 1) return principal ? payment : 0;
+  const before = balanceAfterPayment(rate, start - 1, payment, pv, type);
+  const after = end === nper ? 0 : balanceAfterPayment(rate, end, payment, pv, type);
+  if (before instanceof CellError) return before;
+  if (after instanceof CellError) return after;
+  const paid = after - before;
+  return principal ? paid : (end - start + 1) * payment - paid;
+}
 
 function webSheetFormulaPpmt(rate, per, nper, pv, fv = 0, type = 0) {
   const payment = webSheetFormulaPayment(rate, nper, pv, fv, type);
@@ -2561,7 +2605,8 @@ function webSheetFormulaPercentRank(values, x, significance = 3, exclusive = fal
   if (!n || !Number.isFinite(target) || !Number.isFinite(digits) || digits < 1) return webSheetFormulaError(ErrorType.NUM);
   const min = sorted[0];
   const max = sorted[n - 1];
-  if (exclusive ? target <= min || target >= max : target < min || target > max) return webSheetFormulaError(ErrorType.NA);
+  // EXC excludes the ranks 0 and 1, not the observations at either end.
+  if (target < min || target > max) return webSheetFormulaError(ErrorType.NA);
   let rank = null;
   for (let index = 0; index < n; index += 1) {
     if (sorted[index] === target) {
@@ -4893,6 +4938,7 @@ export {
   webSheetFormulaIntrate,
   webSheetFormulaInverseByBisection,
   webSheetFormulaInverseStandardNormal,
+  webSheetFormulaCumulativePayment,
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
   webSheetFormulaIsEmptyValue,

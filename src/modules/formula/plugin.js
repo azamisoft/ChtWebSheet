@@ -143,6 +143,7 @@ import {
   webSheetFormulaInfoN,
   webSheetFormulaIntrate,
   webSheetFormulaInverseStandardNormal,
+  webSheetFormulaCumulativePayment,
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
   webSheetFormulaIsBlankCell,
@@ -2955,33 +2956,15 @@ function createWebSheetFormulaPluginClass() {
   }
 
   cumipmt(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CUMIPMT"), (rate, nper, pv, startPeriod, endPeriod, type) => {
-      const start = Math.trunc(Number(startPeriod));
-      const end = Math.trunc(Number(endPeriod));
-      if (start < 1 || end < start) return webSheetFormulaError(ErrorType.NUM);
-      let total = 0;
-      for (let period = start; period <= end; period += 1) {
-        const value = webSheetFormulaIpmt(rate, period, nper, pv, 0, type);
-        if (value instanceof CellError) return value;
-        total += value;
-      }
-      return total;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CUMIPMT"), (rate, nper, pv, start, end, type) =>
+      webSheetFormulaCumulativePayment(rate, nper, pv, start, end, type, false),
+    );
   }
 
   cumprinc(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CUMPRINC"), (rate, nper, pv, startPeriod, endPeriod, type) => {
-      const start = Math.trunc(Number(startPeriod));
-      const end = Math.trunc(Number(endPeriod));
-      if (start < 1 || end < start) return webSheetFormulaError(ErrorType.NUM);
-      let total = 0;
-      for (let period = start; period <= end; period += 1) {
-        const value = webSheetFormulaPpmt(rate, period, nper, pv, 0, type);
-        if (value instanceof CellError) return value;
-        total += value;
-      }
-      return total;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CUMPRINC"), (rate, nper, pv, start, end, type) =>
+      webSheetFormulaCumulativePayment(rate, nper, pv, start, end, type, true),
+    );
   }
 
   effect(ast, state) {

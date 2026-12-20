@@ -10,6 +10,16 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Named references, percentage ranks and financial schedules
+
+After building the app, run `node --test scripts/tests/excel-named-finance.test.mjs`. The 29 synthetic inputs in `scripts/tests/fixtures/excel-9e0bab1` cover 3,658 formula checks across 58 XLSX exports. Each check compares the visible result, the original Excel formula, the type and cached value in the export, and the visible result after reopening. An unexpected compatibility prompt fails the test.
+
+- The 980 name checks distinguish numbers, numeric text, labels, booleans and empty cells. Compare direct, named, parenthesized, INDIRECT and INDEX arguments. Verify the name targets in workbook.xml after each edit.
+- The 336 area and 168 offset checks follow an edited parameter into a new source rectangle, including references to other formulas. Check both the coordinates and values. A range used as an endpoint must contribute its full bounds.
+- The 434 interaction checks cover value-only paste, undo, redo, changing the payment convention and comparing names with literal text. The [exclusive percentile rank](https://support.microsoft.com/en-us/excel/functions/percentrank-exc-function) cases include both observed endpoints and out-of-range queries.
+- The 1,740 financial checks use a forward amortization schedule, explicit coupon dates, five day-count bases and an independently quoted price. The [PRICE](https://support.microsoft.com/en-us/excel/functions/price-function) and [YIELD](https://support.microsoft.com/en-us/excel/functions/yield-function) tests include the single-coupon rules. An inverse round trip alone could pass with the same mistake in both functions.
+- Calc recalculates copies of all 58 exports after clearing formula caches. Compare the portable controls with the same expectations. The browser checks use independent expectations for differences in logical coercion, error codes, rank precision, day counts and single-coupon discounting. Desktop Excel validation remains separate.
+
 ## Typed statistics, financial schedules and paired inputs
 
 Run `npm run test:excel-roundtrip` for the full suite. A focused run against a fresh build uses the following command.
