@@ -1,3 +1,4 @@
+import { classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
 import { observeFormulaIdentity } from "./calculation-state.js";
@@ -45,7 +46,6 @@ import {
   webSheetFormulaAmorDegrc,
   webSheetFormulaAmorLinc,
   webSheetFormulaApplyLambda,
-  webSheetFormulaApproximateLookup,
   webSheetFormulaArabic,
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
@@ -157,7 +157,6 @@ import {
   webSheetFormulaLogGammaPositive,
   webSheetFormulaLogNormDist,
   webSheetFormulaLogNormInv,
-  webSheetFormulaLookupEntries,
   webSheetFormulaLookupMatchIndex,
   webSheetFormulaMakeArraySize,
   webSheetFormulaMatrix,
@@ -277,8 +276,7 @@ import {
   wrapColsFormulaMatrix,
   wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
-// Keep HyperFormula's indexed search and approximate-match ordering for
-// non-patterns. Its MATCH implementation skips wildcard matching entirely.
+
 export function registerExcelMatch(engine) {
   registerReferenceAggregates(engine);
   const Lookup = engine.getFunctionPlugin("MATCH");
@@ -289,27 +287,16 @@ export function registerExcelMatch(engine) {
     }
 
     vlookup(ast, context) {
-      return super.vlookup(ast, context);
-    }
-    hlookup(ast, context) {
-      return super.hlookup(ast, context);
+      return tableLookup(this, ast, context, false);
     }
 
-    // HF forwards an explicit undefined direction to its wildcard matcher.
-    // Keep approximate lookup's sorted search and XLOOKUP's reverse mode.
-    searchInRange(key, range, wildcard, options, strategy) {
-      return super.searchInRange(
-        key,
-        range,
-        wildcard,
-        wildcard ? { ...options, returnOccurrence: "first" } : options,
-        strategy,
-      );
+    hlookup(ast, context) {
+      return tableLookup(this, ast, context, true);
     }
+
     doMatch(key, range, type) {
-      if (type !== 0 || typeof key !== "string" || !/[*?]|~~/.test(key)) {
-        return super.doMatch(key, range, type);
-      }
+      if (type === 1 || type === -1) return sortedMatch(key, range, type === -1);
+      if (type !== 0 || !hasLookupPattern(key)) return super.doMatch(key, range, type);
       if (range.width() > 1 && range.height() > 1) return webSheetFormulaError(ErrorType.NA);
       const match = webSheetFormulaLookupMatchIndex(key, range, 2, 1);
       return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
@@ -2039,10 +2026,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   lookup(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("LOOKUP"), (lookupValue, lookupVector, resultVector) => {
-      const entries = webSheetFormulaLookupEntries(lookupVector, resultVector);
-      return webSheetFormulaApproximateLookup(lookupValue, entries);
-    });
+    return this.runFunction(ast.args, state, this.metadata("LOOKUP"), classicLookup);
   }
 
   mmult(ast, state) {

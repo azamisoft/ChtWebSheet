@@ -1,9 +1,9 @@
+import { lookupPattern } from "./lookup.js";
 import { annuityPayment, annuityValue, interestPayment, principalPayments, cumulativeInterest } from "./annuity.js";
 import { numericText, parseAmount } from "./numeric-text.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
 import { fixedDigits, roundDecimal } from "./display-precision.js";
-import { wildcardPattern } from "./excel-text.js";
 import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
@@ -334,7 +334,7 @@ function webSheetFormulaByColArraySize(ast, state, plugin) {
 
 
 function webSheetFormulaWildcardRegex(pattern) {
-  return new RegExp("^" + wildcardPattern(String(pattern)) + "$", "isu");
+  return lookupPattern(String(pattern));
 }
 
 // Criteria allow decimal and properly grouped numeric text. A separator
@@ -4398,56 +4398,26 @@ function webSheetFormulaCompareForSort(left, right) {
 
 
 
-function webSheetFormulaLookupEntries(lookupRange, resultRange) {
-  const lookupData = webSheetFormulaMatrix(lookupRange);
-  const resultData = resultRange == null ? null : webSheetFormulaMatrix(resultRange);
-  const { height, width } = webSheetFormulaMatrixDimensions(lookupData);
-  if (!height || !width) return [];
-  if (resultData) {
-    const lookupValues = lookupData.flat();
-    const resultValues = resultData.flat();
-    return lookupValues.slice(0, resultValues.length).map((lookup, index) => ({ lookup, result: resultValues[index] }));
-  }
-  if (height >= width) {
-    return lookupData.map((row) => ({ lookup: row[0], result: row[Math.max(0, width - 1)] }));
-  }
-  const firstRow = lookupData[0] || [];
-  const lastRow = lookupData[Math.max(0, height - 1)] || [];
-  return firstRow.map((lookup, index) => ({ lookup, result: lastRow[index] }));
-}
-
-
-
-function webSheetFormulaApproximateLookup(lookupValue, entries) {
-  const target = webSheetFormulaRawValue(lookupValue);
-  let best = null;
-  for (const entry of entries) {
-    if (entry.lookup instanceof CellError || webSheetFormulaIsEmptyValue(entry.lookup)) continue;
-    const comparison = webSheetFormulaCompareValues(entry.lookup, target);
-    if (!Number.isFinite(comparison) || comparison > 0) continue;
-    if (!best || webSheetFormulaCompareValues(entry.lookup, best.lookup) >= 0) best = entry;
-  }
-  return best ? best.result : webSheetFormulaError(ErrorType.NA);
-}
-
-
-
 function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0, searchMode = 1) {
   lookupValue = webSheetFormulaRawValue(lookupValue);
   if (lookupValue instanceof CellError) return { error: lookupValue, index: -1 };
   const normalizedMatchMode = Math.trunc(Number(matchMode ?? 0));
   const normalizedSearchMode = Math.trunc(Number(searchMode ?? 1));
-  if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode)) {
+  // A wildcard predicate has no sorted order. Never silently switch a
+  // binary search to a linear search or consume the not-found fallback.
+  const binary = Math.abs(normalizedSearchMode) === 2;
+  if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode) ||
+      (binary && normalizedMatchMode === 2)) {
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   }
   const matrix = webSheetFormulaMatrix(lookupArray);
   if (matrix.length > 1 && matrix[0]?.length > 1)
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   const values = webSheetFormulaFlattenValues(lookupArray).map(webSheetFormulaRawValue);
-  if (Math.abs(normalizedSearchMode) === 2 && normalizedMatchMode !== 2) {
+  if (binary) {
     return { index: webSheetFormulaBinaryMatchIndex(lookupValue, values, normalizedMatchMode, normalizedSearchMode < 0) };
   }
-  const reverse = normalizedSearchMode === -1 || normalizedSearchMode === -2;
+  const reverse = normalizedSearchMode === -1;
   const exactIndex = webSheetFormulaExactMatchIndex(lookupValue, values, normalizedMatchMode === 2, reverse);
   if (exactIndex >= 0) return { index: exactIndex };
   if (normalizedMatchMode === 0 || normalizedMatchMode === 2) return { index: -1 };
@@ -4574,7 +4544,7 @@ function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, r
   const step = reverse ? -1 : 1;
   const matcher =
     wildcard && typeof webSheetFormulaRawValue(lookupValue) === "string"
-      ? webSheetFormulaWildcardRegex(String(webSheetFormulaRawValue(lookupValue)))
+      ? lookupPattern(webSheetFormulaRawValue(lookupValue))
       : null;
   for (let index = 0; index < source.length; index += 1) {
     const value = source[index];
@@ -4820,7 +4790,6 @@ export {
   webSheetFormulaAmorFirstFraction,
   webSheetFormulaAmorLinc,
   webSheetFormulaApplyLambda,
-  webSheetFormulaApproximateLookup,
   webSheetFormulaArabic,
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
@@ -4968,7 +4937,6 @@ export {
   webSheetFormulaLogGammaPositive,
   webSheetFormulaLogNormDist,
   webSheetFormulaLogNormInv,
-  webSheetFormulaLookupEntries,
   webSheetFormulaLookupMatchIndex,
   webSheetFormulaMakeArraySize,
   webSheetFormulaMatrix,

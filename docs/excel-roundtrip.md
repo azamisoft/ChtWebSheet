@@ -14,6 +14,15 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## Lookup keys, computed tables and spill recovery
+
+Build the app and run `node --test scripts/tests/excel-lookup.test.mjs`. Every editor case inspects the displayed values, the exported formula and its typed cache, then reopens the workbook. Portable controls also run in a separate spreadsheet engine with the formula caches removed.
+
+- The 20 original MATCH and XMATCH cases distinguish a two-dimensional range, numeric text, and wildcard mode. In seven cases the independent engine uses a different error code, converts text to a number, or treats a literal asterisk as a wildcard. Preserve these as explicit expectations. See [MATCH](https://support.microsoft.com/en-us/excel/functions/match-function) and [XMATCH](https://support.microsoft.com/en-us/excel/functions/xmatch-function).
+- Check [LOOKUP](https://support.microsoft.com/en-us/excel/functions/lookup-function) on mixed types, duplicate boundaries, missing results and error gaps. Keep text identifiers in lexical order. A missing output slot must never redirect the search to a different record.
+- Exercise [wildcard escapes](https://support.microsoft.com/en-au/excel/using-wildcard-characters-in-searches) in both directions. Compare sheet ranges with inline arrays, FILTER and TRANSPOSE. Verify that invalid search modes propagate an error even with an explicit fallback.
+- For array keys, block two spills, decline the compatibility prompt, and assert that no file was downloaded. Clear the blockers, undo and redo. Inspect the anchor refs and every follower value after saving. Edit the source after reopening and check downstream formulas and named keys again.
+
 ## Payment precision, percentile boundaries and typed statistics
 
 Build the app and run `node --test scripts/tests/excel-rank-payment.test.mjs`. Exercise the editor, inspect formula text and cached values in XLSX, then reopen each export. The following counts exclude edits, undo and redo.

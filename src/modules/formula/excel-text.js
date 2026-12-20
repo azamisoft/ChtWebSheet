@@ -64,7 +64,7 @@ function slice(text, from, until) {
   return result;
 }
 
-export function wildcardPattern(search) {
+export function wildcardPattern(search, escapeOrdinary = false) {
   let star = false;
   let source = "";
   for (let i = 0; i < search.length; i++) {
@@ -79,7 +79,9 @@ export function wildcardPattern(search) {
       source += ".";
       continue;
     }
-    if (ch === "~" && /[~*?]/.test(search[i + 1] || "")) ch = search[++i];
+    if (ch === "~" && i + 1 < search.length && (escapeOrdinary || /[~*?]/.test(search[i + 1]))) {
+      ch = search[++i];
+    }
     source += ch.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
   }
   return source;
