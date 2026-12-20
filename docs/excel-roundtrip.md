@@ -14,6 +14,15 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## Payment precision, percentile boundaries and typed statistics
+
+Build the app and run `node --test scripts/tests/excel-rank-payment.test.mjs`. Exercise the editor, inspect formula text and cached values in XLSX, then reopen each export. The following counts exclude edits, undo and redo.
+
+- 415 rank checks cover every hundredth, interpolation, large opposite signs, and error handling. Preserve the legacy [PERCENTRANK](https://support.microsoft.com/en-us/excel/functions/percentrank-function) spelling in XML. Verify the published [inclusive](https://support.microsoft.com/en-us/excel/functions/percentrank-inc-function) and [exclusive](https://support.microsoft.com/en-us/excel/functions/percentrank-exc-function) examples. Truncate after interpolation and keep exact hundredths such as 0.29.
+- 465 statistics checks distinguish scalar arguments, references and arrays, including single-element arrays. Verify [MEDIAN](https://support.microsoft.com/en-us/excel/functions/median-function) with invalid text and check the result seen by IFERROR. Keep array literals unchanged on export.
+- 234 loan checks compare payments at the beginning and end of a period with a 40-decimal-place forward schedule. Include very small positive and negative rates, zero, overflowing intermediate powers, and Microsoft examples for [PMT](https://support.microsoft.com/en-us/excel/functions/pmt-function), [CUMIPMT](https://support.microsoft.com/en-us/excel/functions/cumipmt-function) and [CUMPRINC](https://support.microsoft.com/en-us/excel/functions/cumprinc-function). Recalculate 396 portable rank cases and eight loan controls independently after removing cached results.
+- Compare fixed decimal strings exactly in cells and TEXT. Check percentages, scientific masks, signed sections and grouping in FIXED and DOLLAR. A tiny numeric cache must survive even when the selected display format shows zero.
+
 ## Named references, percentage ranks and financial schedules
 
 After building the app, run `node --test scripts/tests/excel-named-finance.test.mjs`. The 29 synthetic inputs in `scripts/tests/fixtures/excel-9e0bab1` cover 3,658 formula checks across 58 XLSX exports. Each check compares the visible result, the original Excel formula, the type and cached value in the export, and the visible result after reopening. An unexpected compatibility prompt fails the test.

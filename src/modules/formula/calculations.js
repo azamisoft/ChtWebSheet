@@ -1,7 +1,8 @@
+import { annuityPayment, annuityValue, interestPayment, principalPayments, cumulativeInterest } from "./annuity.js";
 import { numericText, parseAmount } from "./numeric-text.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
-import { roundDecimal } from "./display-precision.js";
+import { fixedDigits, roundDecimal } from "./display-precision.js";
 import { wildcardPattern } from "./excel-text.js";
 import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
 import { bindExpression } from "./lexical.js";
@@ -131,6 +132,13 @@ function webSheetFormulaNumber(value) {
 
 
 
+// A nonnumeric literal is a bad scalar argument. A cell containing the
+// same text is ignored by numeric aggregates and is zero for A-functions.
+function statisticNumber(value) {
+  const number = webSheetFormulaNumber(value);
+  return number == null && typeof value === "string" ? webSheetFormulaError(ErrorType.VALUE) : number;
+}
+
 // Keep the original container until coercion. Explicit scalars, referenced
 // cells and dated payments have different Excel conversion contracts.
 function webSheetFormulaNumericValues(args, { coerceScalar = true, ignoreReferenceErrors = false } = {}) {
@@ -138,7 +146,7 @@ function webSheetFormulaNumericValues(args, { coerceScalar = true, ignoreReferen
   for (const arg of args) {
     const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      const number = reference || !coerceScalar ? webSheetFormulaRawValue(value) : webSheetFormulaNumber(value);
+      const number = reference || !coerceScalar ? webSheetFormulaRawValue(value) : statisticNumber(value);
       if (number instanceof CellError) {
         if (reference && ignoreReferenceErrors) continue;
         return number;
@@ -160,7 +168,11 @@ function webSheetFormulaAValues(args) {
       if (raw instanceof CellError) return raw;
       if (webSheetFormulaIsBlankCell(raw)) continue;
       if (reference && typeof raw === "string") values.push(0);
-      else values.push(webSheetFormulaNumber(raw) ?? 0);
+      else {
+        const number = statisticNumber(raw);
+        if (number instanceof CellError) return number;
+        values.push(number ?? 0);
+      }
     }
   }
   return values;
@@ -920,9 +932,7 @@ function webSheetFormulaPayment(rate, nper, pv, fv = 0, type = 0) {
   const paymentType = webSheetFormulaFinancialType(type);
   if (![r, periods, present, future].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
   if (periods === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  if (r === 0) return -(present + future) / periods;
-  const factor = (1 + r) ** periods;
-  return -(r * (future + present * factor)) / ((1 + r * paymentType) * (factor - 1));
+  return annuityPayment(r, periods, present, future, paymentType);
 }
 
 
@@ -934,9 +944,7 @@ function webSheetFormulaFutureValue(rate, nper, pmt, pv = 0, type = 0) {
   const present = Number(pv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![r, periods, payment, present].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  if (r === 0) return -(present + payment * periods);
-  const factor = (1 + r) ** periods;
-  return -(present * factor + payment * (1 + r * paymentType) * (factor - 1) / r);
+  return annuityValue(r, periods, payment, present, paymentType, false);
 }
 
 
@@ -948,9 +956,7 @@ function webSheetFormulaPresentValue(rate, nper, pmt, fv = 0, type = 0) {
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![r, periods, payment, future].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  if (r === 0) return -(future + payment * periods);
-  const factor = (1 + r) ** periods;
-  return -(future + payment * (1 + r * paymentType) * (factor - 1) / r) / factor;
+  return annuityValue(r, periods, payment, future, paymentType, true);
 }
 
 
@@ -968,7 +974,9 @@ function webSheetFormulaNper(rate, pmt, pv, fv = 0, type = 0) {
   const denominator = present * r + adjustedPayment;
   const ratio = numerator / denominator;
   if (!Number.isFinite(ratio) || ratio <= 0 || 1 + r <= 0) return webSheetFormulaError(ErrorType.NUM);
-  return Math.log(ratio) / Math.log(1 + r);
+  // Keep the relative change even if ratio rounded to exactly one.
+  const change = -(present + future) * r / denominator;
+  return (Math.abs(change) < 0.5 ? Math.log1p(change) : Math.log(ratio)) / Math.log1p(r);
 }
 
 
@@ -980,11 +988,9 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![periods, payment, present, future].every(Number.isFinite) || paymentType == null || periods <= 0) return webSheetFormulaError(ErrorType.NUM);
-  const valueAt = (rate) => {
-    if (Math.abs(rate) < 1e-10) return present + payment * periods + future;
-    const factor = (1 + rate) ** periods;
-    return present * factor + payment * (1 + rate * paymentType) * (factor - 1) / rate + future;
-  };
+  // Solve for the payment directly. This residual stays finite for long
+  // terms and changes smoothly through a zero interest rate.
+  const valueAt = (rate) => payment - annuityPayment(rate, periods, present, future, paymentType);
   let rate = Number.isFinite(Number(guess)) ? Number(guess) : 0.1;
   for (let index = 0; index < 80; index += 1) {
     const f = valueAt(rate);
@@ -993,7 +999,8 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
     if (!Number.isFinite(f) || !Number.isFinite(derivative) || Math.abs(derivative) < 1e-12) break;
     const next = rate - f / derivative;
     if (!Number.isFinite(next) || next <= -0.999999999) break;
-    if (Math.abs(next - rate) < 1e-10) return next;
+    if (Math.abs(next - rate) < 1e-14 * Math.max(1, Math.abs(rate)))
+      return Math.abs(next) < 1e-14 && valueAt(0) === 0 ? 0 : next;
     rate = next;
   }
   let low = -0.999999;
@@ -1009,7 +1016,7 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
     const mid = (low + high) / 2;
     const fMid = valueAt(mid);
     if (!Number.isFinite(fMid)) return webSheetFormulaError(ErrorType.NUM);
-    if (Math.abs(fMid) < 1e-8 || Math.abs(high - low) < 1e-10) return mid;
+    if (fMid === 0 || Math.abs(high - low) < 1e-14) return mid;
     if (Math.sign(fLow) === Math.sign(fMid)) {
       low = mid;
       fLow = fMid;
@@ -1883,27 +1890,23 @@ function webSheetFormulaTbillYield(settlement, maturity, price) {
 
 
 
-function webSheetFormulaIpmt(rate, per, nper, pv, fv = 0, type = 0) {
+function installment(rate, per, nper, pv, fv, type, principal) {
   const period = Math.trunc(Number(per));
   const periods = Number(nper);
   const paymentType = webSheetFormulaFinancialType(type);
-  if (!Number.isFinite(periods) || period < 1 || period > periods || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  const payment = webSheetFormulaPayment(rate, periods, pv, fv, paymentType);
-  if (payment instanceof CellError) return payment;
-  const r = Number(rate);
-  if (r === 0) return 0;
-  if (paymentType === 1 && period === 1) return 0;
-  const balance = balanceAfterPayment(r, period - 1, payment, pv, paymentType);
-  return balance instanceof CellError ? balance : -balance * r;
+  if (![rate, period, periods, pv, fv].every(Number.isFinite) ||
+      period < 1 || period > periods || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
+  return principal
+    ? principalPayments(rate, periods, pv, fv, paymentType, period, period)
+    : interestPayment(rate, period, periods, pv, fv, paymentType);
 }
 
-// FV for an annuity due includes interest through the end of the period.
-// The next interest charge starts on the balance immediately after payment.
-function balanceAfterPayment(rate, number, payment, pv, type) {
-  if (!number) return Number(pv);
-  const fv = webSheetFormulaFutureValue(rate, number, payment, pv, type);
-  if (fv instanceof CellError) return fv;
-  return -fv / (1 + type * rate);
+function webSheetFormulaIpmt(rate, per, nper, pv, fv = 0, type = 0) {
+  return installment(rate, per, nper, pv, fv, type, false);
+}
+
+function webSheetFormulaPpmt(rate, per, nper, pv, fv = 0, type = 0) {
+  return installment(rate, per, nper, pv, fv, type, true);
 }
 
 function webSheetFormulaCumulativePayment(rate, nper, pv, first, last, type, principal) {
@@ -1912,22 +1915,9 @@ function webSheetFormulaCumulativePayment(rate, nper, pv, first, last, type, pri
   if (![rate, nper, pv, start, end].every(Number.isFinite) ||
       rate <= 0 || nper <= 0 || pv <= 0 || start < 1 || end < start || end > nper ||
       (type !== 0 && type !== 1)) return webSheetFormulaError(ErrorType.NUM);
-  const payment = webSheetFormulaPayment(rate, nper, pv, 0, type);
-  if (payment instanceof CellError) return payment;
-  if (start === 1 && end === 1 && type === 1) return principal ? payment : 0;
-  const before = balanceAfterPayment(rate, start - 1, payment, pv, type);
-  const after = end === nper ? 0 : balanceAfterPayment(rate, end, payment, pv, type);
-  if (before instanceof CellError) return before;
-  if (after instanceof CellError) return after;
-  const paid = after - before;
-  return principal ? paid : (end - start + 1) * payment - paid;
-}
-
-function webSheetFormulaPpmt(rate, per, nper, pv, fv = 0, type = 0) {
-  const payment = webSheetFormulaPayment(rate, nper, pv, fv, type);
-  if (payment instanceof CellError) return payment;
-  const interest = webSheetFormulaIpmt(rate, per, nper, pv, fv, type);
-  return interest instanceof CellError ? interest : payment - interest;
+  return principal
+    ? principalPayments(rate, nper, pv, 0, type, start, end)
+    : cumulativeInterest(rate, nper, pv, type, start, end);
 }
 
 
@@ -2636,25 +2626,17 @@ function webSheetFormulaPercentRank(values, x, significance = 3, exclusive = fal
   const max = sorted[n - 1];
   // EXC excludes the ranks 0 and 1, not the observations at either end.
   if (target < min || target > max) return webSheetFormulaError(ErrorType.NA);
-  let rank = null;
-  for (let index = 0; index < n; index += 1) {
-    if (sorted[index] === target) {
-      rank = exclusive ? (index + 1) / (n + 1) : (n === 1 ? 0 : index / (n - 1));
-      break;
-    }
-    if (sorted[index] > target) {
-      const lowerIndex = index - 1;
-      const upperIndex = index;
-      const lowerRank = exclusive ? (lowerIndex + 1) / (n + 1) : lowerIndex / (n - 1);
-      const upperRank = exclusive ? (upperIndex + 1) / (n + 1) : upperIndex / (n - 1);
-      const fraction = (target - sorted[lowerIndex]) / (sorted[upperIndex] - sorted[lowerIndex]);
-      rank = lowerRank + (upperRank - lowerRank) * fraction;
-      break;
-    }
+  if (n === 1) return exclusive ? 0.5 : 0;
+  const index = sorted.findIndex((item) => item >= target);
+  let position = index;
+  if (sorted[index] !== target) {
+    const low = sorted[index - 1], high = sorted[index];
+    // Scale only if subtraction would overflow at opposite extremes.
+    const scale = Number.isFinite(high - low) ? 1 : 0.5;
+    position = index - 1 + (target * scale - low * scale) / (high * scale - low * scale);
   }
-  if (rank == null) rank = exclusive ? n / (n + 1) : 1;
-  const factor = 10 ** Math.min(15, digits);
-  return Math.floor(rank * factor) / factor;
+  const rank = exclusive ? (position + 1) / (n + 1) : position / (n - 1);
+  return roundDecimal(rank, Math.min(15, digits), "ROUNDDOWN");
 }
 
 
@@ -4115,9 +4097,7 @@ function webSheetFormulaRoundToDecimals(value, decimals = 0) {
 function webSheetFormulaFormatFixed(value, decimals = 2, useCommas = true) {
   const places = Math.max(0, Math.min(30, Math.trunc(Number(decimals) || 0)));
   const rounded = webSheetFormulaRoundToDecimals(value, decimals);
-  const absolute = Math.abs(rounded);
-  const text = absolute.toFixed(places);
-  const formatted = useCommas ? text.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : text;
+  const formatted = fixedDigits(rounded, places, useCommas);
   return rounded < 0 ? `-${formatted}` : formatted;
 }
 

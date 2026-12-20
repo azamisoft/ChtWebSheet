@@ -51,7 +51,10 @@ export function registerReferenceAggregates(engine) {
       const value = super.evaluateAst(node, context);
       const base = unwrapArgument(node);
       const enclosed = base !== node && ["CELL_REFERENCE", "CELL_RANGE", "COLUMN_RANGE", "ROW_RANGE"].includes(base?.type);
-      if ((!enclosed && !computedReference(base)) || value instanceof SimpleRangeValue) return value;
+      // A one-element array must retain the same coercion as a larger
+      // array. In particular, {TRUE} and {"42"} are not scalar literals.
+      if (value instanceof SimpleRangeValue) return value;
+      if (!enclosed && base?.type !== "ARRAY" && !computedReference(base)) return value;
       return SimpleRangeValue.onlyValues([[value]]);
     }
   }

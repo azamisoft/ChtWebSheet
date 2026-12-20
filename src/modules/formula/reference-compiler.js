@@ -86,9 +86,17 @@ export function r1c1ToA1(text, origin, columnName) {
 // HF uses a lowercase exponent marker. Excel's doubled quote and literal
 // backslash need to be encoded as characters, not backslash escapes.
 export function engineLiterals(source) {
+  let arrayDepth = 0;
   return source.replace(
-    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|#(?:NULL|CALC)!|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)[Ee][+-]?\d+(?![\p{L}\p{N}_!])/gu,
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|[{}]|(?<=[{,;])\s*(?:[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])(?=\s*[,;}])|#(?:NULL|CALC)!|(?<![#\p{L}\p{M}\p{N}_.\]])[\p{L}\p{M}\p{N}_.]+!|(?<![\p{L}\p{N}_.])(?:\d+(?:\.\d*)?|\.\d+)[Ee][+-]?\d+(?![\p{L}\p{N}_!])/gu,
     (token) => {
+      if (token === "{" || token === "}") {
+        arrayDepth += token === "{" ? 1 : -1;
+        return token;
+      }
+      // Named TRUE/FALSE are not resolved as array constants by HF.
+      // Emit intrinsic calls only inside the evaluator copy of an array.
+      if (/^\s*(?:TRUE|FALSE)$/i.test(token)) return arrayDepth ? token + "()" : token;
       if (token[0] === "#") return engineError(token);
       if (token[0] === "'" || token[0] === "[") return token;
       // Excel accepts unquoted names in scripts outside HF's identifier

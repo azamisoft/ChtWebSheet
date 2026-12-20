@@ -1,7 +1,7 @@
 import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
 import { ErrorType } from "hyperformula";
-import { roundDisplayed } from "../formula/display-precision.js";
+import { fixedDisplayMask, roundDisplayed } from "../formula/display-precision.js";
 import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
@@ -1650,6 +1650,8 @@ function displayValue(value, numFmt = "") {
       try {
         // SSF rounds binary fractions inconsistently at decimal ties.
         // Keep the original sign and conditional section selection intact.
+        const fixed = fixedDisplayMask(value, numFmt);
+        if (fixed) return XLSX.SSF.format(fixed, value);
         const rounded = /\[[<>=]/.test(numFmt) ? value : roundDisplayed(value, numFmt);
         return XLSX.SSF.format(numFmt, rounded === 0 ? value : rounded);
       } catch {
