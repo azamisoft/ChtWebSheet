@@ -227,6 +227,9 @@ export function registerExcelFunctions(Plugin, api) {
           v === EmptyValue || v == null ? 0 : typeof v.val === "number" ? v.val : v)));
       };
       if (name === "CWSMATRIX") {
+        // Matrix roots bypass CWSCELL. Reset only after the reuse check,
+        // when the expression will actually be evaluated again.
+        resetFormulaReads(this.dependencyGraph, address);
         const master = arrayMaster(sheet, address);
         const root = unwrapArgument(ast.args[0]);
         const axis = axisName(root);

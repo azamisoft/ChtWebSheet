@@ -16,14 +16,43 @@ const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
 // Share the reference producers across call rewriting, range endpoints
 // and metadata consumers. Excel's # and ANCHORARRAY both lower to CWSSPILL.
 const producers = new Set(["CWSEXTERNAL", "CWSINDEX", "CWSOFFSET", "CWSRANGE", "CWSSPILL", "INDIRECT", "XLOOKUP"]);
-// A scoped expression may return either an address or a calculated value.
+// A scoped expression or a selected branch may return either an address or a calculated value.
 // Keep it out of producers until its result is known.
-export const lexicalCall = name => name === "LET" || name === "CWSINVOKE" || name === "CWSAPPLY";
-const referencePattern = "(?:" + [...producers, "CWSINVOKE", "LET"].join("|") + ")\\s*\\(";
+const selections = new Set(["IF", "CHOOSE", "IFS", "SWITCH"]);
+export const lexicalCall = name =>
+  name === "LET" || name === "CWSINVOKE" || name === "CWSAPPLY" || selections.has(name);
+const referencePattern = "(?:" + [...producers, "CWSINVOKE", "LET", ...selections].join("|") + ")\\s*\\(";
 const referenceStart = new RegExp("^" + referencePattern, "i");
 const referenceAnywhere = new RegExp("\\b" + referencePattern, "i");
 export function containsReferenceCall(text) {
   return referenceAnywhere.test(text.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, ""));
+}
+
+const branchToken = new RegExp(
+  '"(?:[^"]|"")*"|\\[[^\\]]*\\]|(?<![\\p{L}\\p{N}_.!])(?:' + qualifier + ')?' +
+  '(' + cell + '(?::' + cell + ')?)(?![\\p{L}\\p{N}_.!:]|\\s*\\()' +
+  "|'(?:[^']|'')*'|([\\p{L}_][\\p{L}\\p{N}_.]*)?\\s*\\(|[),{}]", "giu");
+
+// HyperFormula has already normalized separators. Track result positions
+// through nested calls without rewriting strings, selectors or spill anchors.
+export function deferResultReads(formula) {
+  const stack = [];
+  return formula.replace(branchToken, (text, ref, name) => {
+    const frame = stack.at(-1);
+    if (ref) {
+      if (!frame?.lazy || frame.literal) return text;
+      return 'INDIRECT("' + text.replaceAll('"', '""') + '")';
+    }
+    if (text.endsWith("(") || text === "{") {
+      stack.push({
+        branch: /^(IF|CHOOSE|IFERROR|IFNA)$/i.test(name),
+        lazy: frame?.lazy,
+        literal: frame?.literal || /^CWSSPILL$/i.test(name),
+      });
+    } else if (text === ")" || text === "}") stack.pop();
+    else if (text === "," && frame?.branch) frame.lazy = true;
+    return text;
+  });
 }
 
 export function referenceProducer(name) {

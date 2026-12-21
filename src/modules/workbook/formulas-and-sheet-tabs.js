@@ -1556,7 +1556,12 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
       (referenceCall(formula) || (normalized !== rewritten && graphArrayCall(rewritten)))) {
     return "=CWSMATRIX(" + engineLiterals(body) + ")";
   }
-  if (/^=\s*(?:IF|IFNA|IFERROR|CHOOSE|XLOOKUP|VLOOKUP|HLOOKUP)\s*\(/i.test(rewritten))
+  // A metadata reader may sit inside an aggregate or a nested branch.
+  // Start a fresh set of reads once for the entire cell, never per branch.
+  const readsFormula = /\b(?:ISFORMULA|FORMULATEXT)\s*\(/i;
+  if (/^=\s*(?:IF|IFNA|IFERROR|CHOOSE|XLOOKUP|VLOOKUP|HLOOKUP)\s*\(/i.test(rewritten) ||
+      (!/^CWSMATRIX\(/i.test(body) && readsFormula.test(body) &&
+        readsFormula.test(body.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, ""))))
     return "=CWSCELL(" + engineLiterals(body) + ")";
   return engineLiterals(rewritten);
 }

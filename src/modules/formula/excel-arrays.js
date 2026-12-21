@@ -1,3 +1,4 @@
+import { resolveBranchCycles } from "./branch-cycles.js";
 import { matrixFormula } from "./array-context.js";
 import { engineLiteral } from "../workbook/cell-content.js";
 import { errorCode } from "./excel-values.js";
@@ -196,6 +197,7 @@ function retrySpills(hf, sheet, released) {
 // while saving still writes one master formula per array.
 export function syncArrayDependents(hf, model, edited) {
   if (!hf || !model?.sheets) return;
+  resolveBranchCycles(hf, model, edited);
   settleReferences(hf);
   if (edited) {
     const { sheet, row, col } = edited;

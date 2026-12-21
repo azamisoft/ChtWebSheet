@@ -46,12 +46,15 @@ export function conditionalResult(plugin, nodes, state, name, compute) {
 // SWITCH. Discover it on demand, without evaluating unused branches.
 // Each argument is evaluated at most once. Widen earlier rows only when
 // a later row selected a previously unseen, wider branch.
-export function branchResult(evaluate, choose) {
+// A scalar decision can forward the selected operand as a reference.
+// An array of decisions is a new value grid, even when all positions
+// happen to select the same operand.
+export function branchResult(evaluate, choose, select, mode) {
   const cache = new Map();
   const rows = [];
   let height = 1, width = 1;
   function element(row, col) {
-    return choose(i => {
+    const get = i => {
       if (!cache.has(i)) {
         const value = evaluate(i);
         if (value instanceof SimpleRangeValue) {
@@ -62,13 +65,15 @@ export function branchResult(evaluate, choose) {
         cache.set(i, value);
       }
       return at(cache.get(i), row, col);
-    });
+    };
+    return choose(get, i => height === 1 && width === 1 ? select(i) : get(i));
   }
   do {
     for (let r = 0; r < height; r++) {
       const row = rows[r] ??= [];
       while (row.length < width) {
         const value = element(r, row.length);
+        if (mode === "address" && (height > 1 || width > 1)) return undefined;
         if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
         row.push(value);
       }

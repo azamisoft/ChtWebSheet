@@ -106,7 +106,6 @@ export function bindExpression(node, env) {
     const args = node.args.map((n) => bindExpression(n, env));
     const closure = env.get(fn);
     if (closure?.procedureName === "LAMBDA") return { ...node, procedureName: "CWSAPPLY", args, closure };
-    if (fn === "IF" || fn === "IFS") return { ...node, procedureName: "CWSBRANCH", args, conditional: fn };
     return { ...node, args };
   }
   if (node.type === "ARRAY") return { ...node, args: bindExpression(node.args, env) };
@@ -127,23 +126,50 @@ export function registerClosures(Plugin, api) {
   };
   register("ISOMITTED", ({ args }) =>
     args.length === 1 ? !!unwrapArgument(args[0])?.omitted : api.valueError());
-  register("CWSBRANCH", ({ args, conditional }, ctx, plugin, evaluate) => {
-    if (conditional === "IFS") return plugin.ifs({ args }, ctx);
-    if (args.length !== 2 && args.length !== 3) return api.valueError();
-    // Coerce the predicate exactly as the worksheet does. Evaluate only
-    // the selected arm for a scalar condition, including recursive calls.
-    const test = plugin.runFunction([args[0]], ctx, { parameters: [api.bool] }, value => value);
-    if (test instanceof CellError) return test;
-    const arm = i => args[i]?.procedureName === "LAMBDA" ? args[i] : evaluate(args[i]);
-    if (!(test instanceof SimpleRangeValue)) return test ? arm(1) : args.length === 3 ? arm(2) : false;
-    return branchResult(i => i === 0 ? test : arm(i), get => {
-      const condition = get(0);
-      if (condition instanceof CellError) return condition;
-      return condition ? get(1) : args.length === 3 ? get(2) : false;
+  // Both worksheet calls and bound calls use the same selection rules.
+  // Evaluate the selector once, then read only the requested scalar arm.
+  Plugin.prototype.selectBranch = function (node, ctx, mode) {
+    const { args, procedureName } = node;
+    const indexed = procedureName === "CHOOSE";
+    if (args.length < 2 || args.length > (indexed ? 255 : 3)) return api.valueError();
+    const parameter = indexed ? api.number : api.bool;
+    const test = this.runFunction([args[0]], ctx, { parameters: [parameter] }, value => value);
+    const arm = (i, use) => {
+      if (args[i].type === "EMPTY") return use === "address" ? undefined : 0;
+      return lexicalValue(args[i], ctx, this, use);
+    };
+    return branchResult(i => i === 0 ? test : arm(i), (get, select) => {
+      const value = get(0);
+      if (value instanceof CellError) return value;
+      if (indexed) {
+        const index = Math.trunc(value);
+        return index >= 1 && index < args.length ? select(index) : api.valueError();
+      }
+      if (value) return select(1);
+      return args.length === 3 ? select(2) : mode === "address" ? undefined : false;
+    }, i => arm(i, mode), mode);
+  };
+  for (const name of ["IF", "CHOOSE"]) {
+    register(name, (node, ctx, plugin) => plugin.selectBranch(node, ctx, "return"));
+  }
+  // Error handlers transform values one element at a time. Don't create
+  // a dependency on the fallback if no element needs it.
+  for (const name of ["IFERROR", "IFNA"]) {
+    register(name, ({ args }, ctx, plugin, evaluate) => {
+      if (args.length !== 2) return api.valueError();
+      return branchResult(i => args[i].type === "EMPTY" ? 0 : evaluate(args[i]), get => {
+        const value = get(0);
+        return value instanceof CellError && (name === "IFERROR" || value.type === ErrorType.NA)
+          ? get(1) : value;
+      });
     });
-  });
+  }
   Plugin.prototype.lexicalResult = function (node, ctx, mode) {
     if (node.procedureName === "LET") return this.letFunction(node, ctx, mode);
+    if (node.procedureName === "IF" || node.procedureName === "CHOOSE")
+      return this.selectBranch(node, ctx, mode);
+    if (node.procedureName === "IFS") return this.ifs(node, ctx, mode);
+    if (node.procedureName === "SWITCH") return this.switchFunction(node, ctx, mode);
     const { args, closure } = node;
     if (!closure && args[1]?.procedureName !== "LAMBDA") return api.valueError();
     const lambda = closure ?? { ...args[1], self: key(args[0].value) };

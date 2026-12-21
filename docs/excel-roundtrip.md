@@ -10,6 +10,17 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Selected references and conditional dependencies
+
+Run `node --test scripts/tests/excel-branch-references.test.mjs` after building. Fourteen fixtures cover 2,240 formulas across ten paths and sixteen consumers. Verify the displayed result, native formula spelling, cached value and type, then reopen. These checks include value-only controls and do not establish desktop Excel parity.
+
+- Follow the [CHOOSE rules](https://support.microsoft.com/en-us/excel/functions/choose-function) for fractional indexes, invalid positions and range results. Compare a scalar choice to the operand itself, including error cells, numeric text, remote references, LET and named LAMBDA calls. An array of indexes produces values by position.
+- Switch between worksheets, replace a formula with the same numeric constant, undo, redo, shrink and regrow the spill. Check metadata, OFFSET, range endpoints, SUMIF and XLOOKUP separately. Verify that an unused range cannot inflate a scalar result.
+- Keep [IFERROR](https://support.microsoft.com/en-us/excel/functions/iferror-function) and IFNA as element-wise value controls. The 48 coordinate and metadata results that differ from a bare reference need a separate Microsoft 365 comparison. Do not use Calc as the authority on those addresses.
+- Check inactive direct and indirect back edges (see the [published Excel for Mac cases](https://github.com/sheetmill/xlrecalc/blob/main/tests/captures/dynrefs.tsv)). Activate a cycle, require a save warning and an absent cache for the affected formula, then break the cycle and repeat the round trip. Only the private evaluator may contain deferred reads.
+- Disable nested branches inside SUM, LEN and a spill, then replace a source formula with an equal constant. Confirm that the save audit drops inactive reads and the remaining active reader sees the new identity. Reactivate the branches and reopen.
+- Remove cached results before recalculating 234 controls in Calc. These use direct operands, CHOOSE and IF. The matrix also tests address strings and formula metadata in CWS separately.
+
 ## References passed through LET and LAMBDA
 
 Run `node --test scripts/tests/excel-lexical-references.test.mjs` after building. Each of 16 inputs passes through 10 direct, local, named and nested paths to 16 consumers. The 2,560 checks compare grid text and typed XML results, check Excel function spelling and reopen the file. They cover numeric cells, ranges, cross-sheet addresses, singletons, text, errors, blanks, logical values and calculated scalars.

@@ -1,6 +1,6 @@
 import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "./array-records.js";
 import { reshapeArray, reshapeDimensions } from "./array-reshape.js";
-import { acceptsArguments, lambdaGrid } from "./lexical.js";
+import { acceptsArguments, lambdaGrid, lexicalValue } from "./lexical.js";
 import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
@@ -522,38 +522,38 @@ function createWebSheetFormulaPluginClass() {
     return referenceAggregate(this, ast, context, state.model, false, webSheetFormulaAggregate, webSheetFormulaRawValue);
   }
 
-  ifs(ast, state) {
+  ifs(ast, state, mode = "return") {
     const args = ast.args;
     if (!args.length || args.length % 2) return webSheetFormulaError(ErrorType.NA);
     const predicate = { parameters: [this.metadata("IFS").parameters[0]] };
     const evaluate = i => i % 2
       ? this.evaluateAst(args[i], state)
       : this.runFunction([args[i]], state, predicate, value => value);
-    return branchResult(evaluate, get => {
+    return branchResult(evaluate, (get, select) => {
       for (let i = 0; i < args.length; i += 2) {
         const match = get(i);
         if (match instanceof CellError) return match;
-        if (match) return get(i + 1);
+        if (match) return select(i + 1);
       }
       return webSheetFormulaError(ErrorType.NA);
-    });
+    }, i => lexicalValue(args[i], state, this, mode), mode);
   }
 
-  switchFunction(ast, state) {
+  switchFunction(ast, state, mode = "return") {
     const args = ast.args || [];
     if (args.length < 3) return webSheetFormulaError(ErrorType.NA);
     const hasDefault = args.length % 2 === 0;
     const end = hasDefault ? args.length - 1 : args.length;
-    return branchResult(i => this.evaluateAst(args[i], state), get => {
+    return branchResult(i => this.evaluateAst(args[i], state), (get, select) => {
       const expression = get(0);
       if (expression instanceof CellError) return expression;
       for (let i = 1; i < end; i += 2) {
         const match = webSheetFormulaExactMatch(expression, get(i));
         if (match instanceof CellError) return match;
-        if (match) return get(i + 1);
+        if (match) return select(i + 1);
       }
-      return hasDefault ? get(end) : webSheetFormulaError(ErrorType.NA);
-    });
+      return hasDefault ? select(end) : webSheetFormulaError(ErrorType.NA);
+    }, i => lexicalValue(args[i], state, this, mode), mode);
   }
 
   xor(ast, state) {
