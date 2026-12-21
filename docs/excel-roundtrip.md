@@ -17,7 +17,16 @@ After building, run `node --test scripts/tests/excel-moved-names.test.mjs`.
 - Cut formulas, their inputs, or both between sheets that define the same names with different values. Check edits, undo, redo, worksheet copies, renames, deletion and recreation in the grid and in exported and reopened workbooks.
 - An unqualified name bound to the source sheet must keep its original binding when its formula moves. If a destination name would shadow a workbook name, stop before clearing either range. Exercise parameters, quoted strings, explicit qualifiers and text passed to INDIRECT separately.
 - Compare fifteen endpoint expressions before and after a rename. Distinguish two explicitly qualified endpoints from a true 3D span, including absolute addresses and sheet names containing apostrophes.
-- Run independent cache-free Calc checks for moving formulas, editing inputs, moving inputs, moving both, copying and renaming. Check LET parameter shadowing and textual sheet-qualified INDIRECT in CWS and OOXML separately because Calc resolves those expressions differently.
+- Run independent cache-free Calc checks for moving formulas, editing inputs, moving inputs, moving both, copying and renaming. Include LET parameter shadowing in the 204 assertions. Check textual sheet-qualified INDIRECT separately in CWS and OOXML because Calc resolves this expression differently.
+
+## Worksheet functions and parameter scope
+
+After building, run `node --test scripts/tests/excel-{moved-names,lambda-arrays}.test.mjs`.
+
+- Define LAMBDA functions with identical names and different local inputs on three worksheets. Check local calls, explicitly qualified calls, nested calls, MAP callbacks, Japanese identifiers and outer LET names. Bind a function body in its definition sheet and arguments in the caller. Check that a cut preserves those bindings or stops before a workbook function would be shadowed.
+- Edit the source after a cut. Check undo, redo, copy, rename and deletion followed by reuse of the old sheet name. A deleted function call must become one reference error. Arguments containing parentheses or other calls must not corrupt the surrounding formula.
+- Inspect the grid, the actual XLSX formulas and caches, and the reopened workbook. Save a second time to detect doubled parameter prefixes. Remove a LET parameter marker during the save audit and verify cancellation prevents a download and retry succeeds.
+- The independent Calc check compares LET variables and original names with formula caches removed. The native LAMBDA checks in this suite verify CWS and OOXML. Desktop Excel recalculation remains a separate acceptance step.
 
 ## Deleted references in computed names and range expressions
 
@@ -105,7 +114,7 @@ Run `node --test scripts/tests/excel-lambda-arrays.test.mjs` after building. Ope
 - [REDUCE](https://support.microsoft.com/en-us/excel/functions/reduce-function) can accumulate either a scalar or a rectangular block. Test [stacking split records](https://exceljet.net/formulas/split-comma-separated-values-to-multiple-columns) with VSTACK and TEXTSPLIT, including missing fields, leading zeros, a header row and DROP. Check both the direct result and an equivalent LET expression.
 - [SCAN](https://support.microsoft.com/en-us/excel/functions/scan-function) retains each step. With an omitted initial argument the first item seeds the operation. Cover zero and empty-string seeds separately. Check [single-result restrictions](https://support.microsoft.com/en-us/excel/functions/byrow-function) for row and column functions, MAP, MAKEARRAY and SCAN. A nested matrix must never reach a worksheet cell as a JavaScript object.
 - Confirm that a one-cell SCAN remains addressable through `#`. When REDUCE returns a scalar after a multi-cell result, discard the old followers and preserve the imported one-cell master on disk. Verify actual losses by removing a reference and corrupting the cache in the audit.
-- Preserve [Excel's LAMBDA parameter prefix](https://xlsxwriter.readthedocs.io/working_with_formulas.html#the-excel-365-lambda-function) on declarations and uses, including nested scopes. Leave quoted text, qualified names, table fields and shadowing LET bindings alone.
+- Preserve [Excel's LAMBDA parameter prefix](https://xlsxwriter.readthedocs.io/working_with_formulas.html#the-excel-365-lambda-function) on declarations and uses, including nested scopes. Apply the parameter marker once to LET declarations and bound uses. Keep initializers in their enclosing scope and leave quoted text, qualified names and table fields alone.
 - The independent Calc pass clears caches before recalculating 46 equivalent formulas. Builds that return `#NAME?` for native LAMBDA calls cannot verify those calls directly. Recalculate the native formulas separately in desktop Excel, particularly omitted SCAN seeds, unmatched MAP dimensions and recovery from an error in the accumulator.
 
 ## Splitting a range of records

@@ -282,6 +282,7 @@ function webSheetFormulaLambdaSpec(lambdaAst) {
 
 
 function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
+  if (lambdaAst?.error instanceof CellError) return lambdaAst.error;
   if(lambdaAst?.procedureName==="CWSNAMED")lambdaAst={...lambdaAst.args[1],self:lambdaAst.args[0].value};
   const spec = webSheetFormulaLambdaSpec(lambdaAst);
   if (!spec || values.length !== spec.names.length) return webSheetFormulaError(ErrorType.VALUE);

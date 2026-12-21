@@ -409,7 +409,10 @@ test("XLSX parameter names follow LAMBDA scope and do not escape across LET or r
       'LAMBDA(item,item+"item"&Sheet1!item&Table1[item])',
       '_xlfn.LAMBDA(_xlpm.item,_xlpm.item+"item"&Sheet1!item&Table1[item])',
     ],
-    ["LAMBDA(x,LET(x,x+1,x)+x)(3)+x", "_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(x,_xlpm.x+1,x)+_xlpm.x)(3)+x"],
+    [
+      "LAMBDA(x,LET(x,x+1,x)+x)(3)+x",
+      "_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(_xlpm.x,_xlpm.x+1,_xlpm.x)+_xlpm.x)(3)+x",
+    ],
     [
       "LAMBDA(x,MAP(A1:A2,LAMBDA(y,x+y)))",
       "_xlfn.LAMBDA(_xlpm.x,_xlfn.MAP(A1:A2,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y)))",
@@ -426,6 +429,55 @@ test("XLSX parameter names follow LAMBDA scope and do not escape across LET or r
     assert.equal(invalidFunctionSpelling(encoded.replace("_xlpm.", "")), "LAMBDA parameter");
   }
 });
+test("LET encodes only bound parameters, including nested scopes and callable values", () => {
+  for (const [display, encoded] of [
+    [
+      "LET(Price,Price+2,Fee,Price*3,Fee+Price)+Price",
+      "_xlfn.LET(_xlpm.Price,Price+2,_xlpm.Fee,_xlpm.Price*3,_xlpm.Fee+_xlpm.Price)+Price",
+    ],
+    [
+      'LET(Item,2,Item+Table1[Item]+Sales!Item+LEN("Item"))',
+      '_xlfn.LET(_xlpm.Item,2,_xlpm.Item+Table1[Item]+Sales!Item+LEN("Item"))',
+    ],
+    [
+      "LET(額,3,LET(額,額+1,額)+額)",
+      "_xlfn.LET(_xlpm.額,3,_xlfn.LET(_xlpm.額,_xlpm.額+1,_xlpm.額)+_xlpm.額)",
+    ],
+    ["LET(fn,LAMBDA(x,x+1),fn(9))", "_xlfn.LET(_xlpm.fn,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.fn(9))"],
+  ]) {
+    assert.equal(functionSpelling(display, "xlsx"), encoded);
+    assert.equal(functionSpelling(encoded, "display"), display);
+    assert.equal(functionSpelling(encoded, "xlsx"), encoded);
+    assert.equal(invalidFunctionSpelling(encoded), undefined);
+    assert.equal(invalidFunctionSpelling(encoded.replace("_xlpm.", "")), "LET parameter");
+    const doubled = encoded.replace("_xlpm.", "_xlpm._xlpm.");
+    assert.equal(invalidFunctionSpelling(doubled), "LET parameter");
+    assert.equal(functionSpelling(doubled, "xlsx"), encoded);
+  }
+});
+
+test("LET save audit rejects a missing parameter marker and recovers on retry", async (t) => {
+  const e = await openEditor(t, () => make({ B1: "LET(units,A1,units*2)" }, { A1: 5 }), "let-audit");
+  await e.display({ B1: 10 });
+  await e.p.evaluate(() => {
+    const original = DOMParser.prototype.parseFromString;
+    window.resetParser = () => {
+      DOMParser.prototype.parseFromString = original;
+    };
+    DOMParser.prototype.parseFromString = function (text, type) {
+      const doc = original.call(this, text, type);
+      const fn = doc.querySelector('c[r="B1"] f');
+      if (fn) fn.textContent = fn.textContent.replace("_xlpm.units*", "units*");
+      return doc;
+    };
+  });
+  await e.save("xlsx", false);
+  assert.equal(e.downloads.length, 0);
+  assert.match(e.prompts.shift(), /function prefix LET parameter/);
+  await e.p.evaluate(() => window.resetParser());
+  await e.cycle({ B1: 10 }, (cells) => assert.equal(cells.B1.f, "_xlfn.LET(_xlpm.units,A1,_xlpm.units*2)"));
+});
+
 test("failed nested result clears all old followers, then input edits restore the array", async (t) => {
   const forms = {
     B1: 'MAP(A1:A3,LAMBDA(item,TEXTSPLIT(item,",")))',

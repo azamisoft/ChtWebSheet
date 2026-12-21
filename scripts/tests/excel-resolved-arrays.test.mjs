@@ -227,7 +227,19 @@ for (const [key, forms] of Object.entries(cases)) {
   test("Resolved references / " + key, async (t) => {
     const data = group(forms, expected[key]);
     const e = await openEditor(t, () => fixture(data), "resolved-" + key);
-    await e.cycle(data.want, (cells) => verify(cells, data));
+    // Keep the unmarked input to cover older XLSX writers. Compare both
+    // the exact saved formula and its original spill extent after export.
+    const parameters = key === "let" ? {
+      D1: "LET(_xlpm.x,A1:A3,_xlpm.x)",
+      E1: "LET(_xlpm.x,Items,_xlpm.x)",
+      F1: "LET(_xlpm.x,A1:A3,_xlpm.x*2)",
+      G1: "LET(_xlpm.x,A1:A3,ABS(_xlpm.x))",
+      H1: "LET(_xlpm.x,{1;2;3},_xlpm.x)",
+    } : {};
+    await e.cycle(data.want, (cells) => {
+      for (const [addr, body] of Object.entries(parameters)) assert.equal(cells[addr].f, "_xlfn." + body);
+      verify(cells, { ...data, forms: { ...data.forms, ...parameters } });
+    });
   });
 }
 

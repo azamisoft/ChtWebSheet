@@ -49,6 +49,7 @@ export function indexNamedAddresses(aliases, compile) {
     const expand = (expression) => rewriteNames(expression, (token, qualifier, name, scope, call) => {
       if (scope || call) return token;
       const alias = lookup(aliases, index, qualifier, name);
+      if (aliases.functions?.has(alias?.toUpperCase())) return token;
       return alias ? (resolve(alias.toUpperCase()) ?? alias) : token;
     });
     const value = a1.test(raw) ? raw : compile ? compile(raw, index, expand) : expand(raw);
@@ -72,8 +73,47 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
   return rewriteNames(source, (token, qualifier, key, scope, call) => {
     if (scope || call) return token;
     const alias = lookup(aliases, sheetIndex, qualifier, key);
+    if (aliases.functions?.has(alias?.toUpperCase())) return token;
     return alias ? ((aliases.expressions ?? aliases.addresses).get(alias.toUpperCase()) ?? alias) : token;
   });
+}
+
+const lambda = /^=?\s*(?:_xlfn\.)?LAMBDA\s*\(/i;
+export const isNamedLambda = (value) => lambda.test(value);
+
+// A function body belongs to its definition, while its arguments belong
+// to the caller. Bind free names before inserting the body so a caller's
+// local variables cannot capture references from a different worksheet.
+export function expandNamedFunctions(source, aliases, index) {
+  if (!aliases?.functions?.size) return source;
+  const active = new Set();
+  function expand(formula, owner) {
+    let out = "", last = 0;
+    rewriteNames(formula, (token, qualifier, key, scope, call, start) => {
+      if (scope) return token;
+      const id = lookup(aliases, owner, qualifier, key)?.toUpperCase();
+      const definition = aliases.functions.get(id);
+      if (!definition) return token;
+      out += formula.slice(last, start);
+      last = start + token.length;
+      // Recursive invocations are bound to the current closure at runtime.
+      if (active.has(id)) {
+        out += id;
+        return token;
+      }
+      active.add(id);
+      const sheet = aliases.scopes.get(id);
+      const body = expand(compileDefinedNames("=" + definition, aliases, sheet).slice(1), sheet);
+      active.delete(id);
+      if (call) {
+        last = formula.indexOf("(", last) + 1;
+        out += 'CWSINVOKE("' + id + '",' + body + (/^\s*\)/.test(formula.slice(last)) ? "" : ",");
+      } else out += 'CWSNAMED("' + id + '",' + body + ")";
+      return token;
+    });
+    return last ? out + formula.slice(last) : formula;
+  }
+  return expand(source, index);
 }
 
 // Classify only actual uses at the source. A sheet-local binding can
@@ -81,14 +121,14 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
 // destination would require a file qualifier that cannot survive Save As.
 export function planMovedNames(definitions, from, to, cells) {
   if (from === to || !definitions?.length) return {};
-  const locals = new Set();
+  const locals = new Map();
   const target = new Set();
-  const workbook = new Set();
+  const workbook = new Map();
   for (const definition of definitions) {
     if (!definition?.name || definition.hidden) continue;
     const key = definition.name.toUpperCase();
-    if (definition.scope !== "sheet") workbook.add(key);
-    else if (definition.sheetIndex === from) locals.add(key);
+    if (definition.scope !== "sheet") workbook.set(key, isNamedLambda(definition.refersTo));
+    else if (definition.sheetIndex === from) locals.set(key, isNamedLambda(definition.refersTo));
     else if (definition.sheetIndex === to) target.add(key);
   }
   const conflicts = new Set([...target].filter(key => workbook.has(key) && !locals.has(key)));
@@ -97,7 +137,7 @@ export function planMovedNames(definitions, from, to, cells) {
       if (!cell?.formula) continue;
       let conflict;
       rewriteNames(cell.formula, (token, qualifier, key, scope, call) => {
-        if (!qualifier && !scope && !call && conflicts.has(key)) conflict ??= token;
+        if (!qualifier && !scope && conflicts.has(key) && (!call || workbook.get(key))) conflict ??= token;
         return token;
       });
       if (conflict) return { conflict };
@@ -108,30 +148,50 @@ export function planMovedNames(definitions, from, to, cells) {
 
 // A cut carries the referring sheet's local name, even when the target
 // has a definition with the same spelling. Do not qualify LET parameters,
-// function calls, strings, external qualifiers or structured fields.
+// built-in calls, strings, external qualifiers or structured fields.
 export function qualifyMovedNames(source, prefix, names) {
   if (!names?.size || !source) return source;
   return rewriteNames(source, (token, qualifier, key, scope, call) =>
-    !qualifier && !scope && !call && names.has(key) ? prefix + token : token);
+    !qualifier && !scope && names.has(key) && (!call || names.get(key)) ? prefix + token : token);
 }
 
-// HF reserves the OFFSET prefix. Escape only lexical bindings, after
-// function expansion, so workbook and sheet names still resolve by name.
+// Only escape identifiers in the calculation graph. The parser reserves
+// the OFFSET prefix and accepts ASCII names for LET and LAMBDA bindings.
 export function escapeLocalNames(source) {
-  if (!/OFFSET./i.test(source)) return source;
-  return rewriteNames(source, (token, qualifier, key, scope) =>
-    scope && /^OFFSET./.test(key) ? "CWSVAR_" + token : token);
+  if (!/(?:LET|LAMBDA)\s*\(/i.test(source)) return source;
+  return rewriteNames(source, (token, qualifier, key, scope) => {
+    if (!scope || !/^(?:OFFSET.|CWSVAR_)|[^\x00-\x7f]/i.test(key)) return token;
+    return "CWSVAR_" + Array.from(key, c => c.codePointAt(0).toString(16)).join("_");
+  });
 }
 
-// Excel stores LAMBDA declarations and references with _xlpm. Keep
-// literals, table fields, qualified names and shadowing LET bindings intact.
-export function lambdaParameters(source, output) {
-  if (!/\b(?:_xlfn\.)?LAMBDA\s*\(/i.test(source)) return source;
+// Use the same scope walk in both directions. An initializer can read
+// the outer name. A qualified name or quoted text is never a parameter.
+export function lexicalParameters(source, output, missing) {
+  if (!/\b(?:_xlfn\.)?(?:LAMBDA|LET)\s*\(/i.test(source)) return source;
   return rewriteNames(source, (token, qualifier, key, scope) => {
-    if (scope !== "LAMBDA") return token;
-    if (output) return /^_xlpm\./i.test(token) ? token : "_xlpm." + token;
-    return token.replace(/^_xlpm\./i, "");
+    if (!scope) return token;
+    const name = token.replace(/^(?:_xlpm\.)+/i, "");
+    if (!output) return name;
+    if (token !== "_xlpm." + name) missing?.(scope);
+    return "_xlpm." + name;
   });
+}
+
+// Removing a worksheet also invalidates calls to its local functions.
+// Consume the argument list as part of that operand, keeping IFERROR and
+// any surrounding operators. Ignore parentheses in strings and fields.
+export function namedCallEnd(source, start) {
+  const open = /^\s*\(/.exec(source.slice(start));
+  if (!open) return start;
+  const scan = new RegExp(tokens);
+  scan.lastIndex = start + open[0].length;
+  let depth = 1;
+  for (let match; (match = scan.exec(source)); ) {
+    if (match[0] === "(") depth++;
+    if (match[0] === ")" && --depth === 0) return scan.lastIndex;
+  }
+  return start;
 }
 
 function rewriteNames(source, replace) {
@@ -156,7 +216,7 @@ function rewriteNames(source, replace) {
     const match = operand.exec(token);
     if (!match) return token;
     const [, qualifier, name] = match;
-    const key = name.replace(/^_xlpm\./i, "").toUpperCase();
+    const key = name.replace(/^(?:_xlpm\.)+/i, "").toUpperCase();
     const rest = source.slice(offset + token.length);
     const call = /^\s*\(/.test(rest);
     if (call) nextCall = key.replace(/^_XLFN\./, "");
@@ -175,6 +235,6 @@ function rewriteNames(source, replace) {
       for (let i = stack.length - 1; i >= 0; i--)
         if (stack[i].bound?.has(key)) return replace(token, qualifier, key, stack[i].name, call);
     }
-    return replace(token, qualifier, name.toUpperCase(), null, call);
+    return replace(token, qualifier, name.toUpperCase(), null, call, offset);
   });
 }

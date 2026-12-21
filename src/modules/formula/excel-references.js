@@ -1,4 +1,4 @@
-import { escapeLocalNames } from "./named-references.js";
+import { escapeLocalNames, expandNamedFunctions, namedArea, namedCallEnd } from "./named-references.js";
 import { structuredReferenceTokenAt } from "../workbook/table-identity.js";
 import { boundService } from "./excel-data-functions.js";
 import { graphArrayCall, containsMatrixCall } from "./reference-compiler.js";
@@ -90,40 +90,20 @@ function immediateCalls(source) {
   return source;
 }
 
-export function compileFunctions(source, model, index) {
-  const names = new Map();
-  for (const def of model.definedNames || []) {
-    if (def.sheetIndex != null && def.sheetIndex !== index) continue;
-    if (!/^=?\s*(?:_xlfn\.)?LAMBDA\s*\(/i.test(def.refersTo)) continue;
-    const key = def.name.toUpperCase();
-    if (def.sheetIndex != null || !names.has(key)) names.set(key, def.refersTo.replace(/^=/, ""));
-  }
-  const expand = (formula, active) => {
-    return formula.replace(
-      /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\p{L}\p{N}_.])(?:_xlfn\.)?(?:_xlws\.)?(?:_xlpm\.)?([\p{L}_][\p{L}\p{N}_.]*)(\s*\()?/giu,
-      (token, name, paren, offset) => {
-        if (!name) return token;
-        const key = name.toUpperCase();
-        if (names.has(key) && !active.has(key) && formula[offset + token.length] !== "!") {
-          const body = expand(names.get(key), new Set([...active, key]));
-          if (!paren) return "CWSNAMED(" + text(key) + "," + body + ")";
-          return (
-            "CWSINVOKE(" +
-            text(key) +
-            "," +
-            body +
-            (/^\s*\)/.test(formula.slice(offset + token.length)) ? "" : ",")
-          );
-        }
-        const binding = paren && boundService(key, model);
-        if (binding) return binding;
-        if (paren && key === "ANCHORARRAY") return "CWSSPILL(";
-        if (paren && key === "SINGLE" && /^_xlfn\./i.test(token)) return "CWSSINGLE(";
-        return name + (paren || "");
-      },
-    );
-  };
-  const expanded = escapeLocalNames(expand(source, new Set()));
+export function compileFunctions(source, model, index, aliases) {
+  const calls = expandNamedFunctions(source, aliases, index);
+  const expanded = escapeLocalNames(calls.replace(
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?<![\p{L}\p{N}_.])(?:_xlfn\.)?(?:_xlws\.)?(?:_xlpm\.)?([\p{L}_][\p{L}\p{N}_.]*)(\s*\()?/giu,
+    (token, name, paren) => {
+      if (!name) return token;
+      const key = name.toUpperCase();
+      const binding = paren && boundService(key, model);
+      if (binding) return binding;
+      if (paren && key === "ANCHORARRAY") return "CWSSPILL(";
+      if (paren && key === "SINGLE" && /^_xlfn\./i.test(token)) return "CWSSINGLE(";
+      return name + (paren || "");
+    },
+  ));
   const result = /LAMBDA/i.test(expanded) ? immediateCalls(expanded) : expanded;
   // Dynamic dimensions are only known after the inner expression runs.
   if (
@@ -168,7 +148,11 @@ export function mapFormulaSheets(source, resolve, model) {
       out += quote(mapped.join(":")) + "!";
     } else {
       referenceAfterBang.lastIndex = tokens.lastIndex;
-      if (referenceAfterBang.test(source)) tokens.lastIndex = referenceAfterBang.lastIndex;
+      const operand = referenceAfterBang.exec(source)?.[0];
+      if (operand) {
+        tokens.lastIndex = referenceAfterBang.lastIndex;
+        if (!namedArea(operand) && !operand.includes(":")) tokens.lastIndex = namedCallEnd(source, tokens.lastIndex);
+      }
       const spec = structuredReferenceTokenAt(source, tokens.lastIndex);
       if (spec) tokens.lastIndex = spec.end;
       out += "#REF!";

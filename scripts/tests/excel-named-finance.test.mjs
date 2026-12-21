@@ -189,7 +189,7 @@ test("Named references / retargeting live dependencies, retaining names across s
     await e.cycle(values, (cells) => {
       for (const [a, v] of Object.entries(values)) {
         saved(cells, a, v);
-        assert.equal(cells[a].f, expressions[a].replace(/^LET\(/, "_xlfn.LET("));
+        assert.equal(cells[a].f, a === "C7" ? "_xlfn.LET(_xlpm.Anchor,4,_xlpm.Anchor+1)" : expressions[a]);
       }
     });
   };

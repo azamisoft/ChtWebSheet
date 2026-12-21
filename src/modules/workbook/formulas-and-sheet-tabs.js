@@ -1,5 +1,5 @@
 import { transformReferences } from "../formula/reference-transform.js";
-import { compileDefinedNames, indexNamedAddresses, namedArea } from "../formula/named-references.js";
+import { compileDefinedNames, indexNamedAddresses, isNamedLambda, namedArea } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
 import { workbookLiteral } from "./typed-values.js";
@@ -944,7 +944,7 @@ function isFormulaEngineArrayResizeError(error) {
 
 function applyDefinedNamesToFormulaEngine(hf, model, definedNameAliases = formulaEngineDefinedNameAliases(model)) {
   (model.definedNames || []).forEach((definition) => {
-    if (!definition?.name || definition.hidden || /^=?\s*(?:_xlfn\.)?LAMBDA\s*\(/i.test(definition.refersTo)) return;
+    if (!definition?.name || definition.hidden || isNamedLambda(definition.refersTo)) return;
     const engineName = definedNameAliases.byKey.get(definedNameEngineKey(definition)) || definition.name;
     // Reference names are compiled in the consuming worksheet. Registering
     // them again would evaluate dynamic reads on HF's virtual name sheet.
@@ -973,7 +973,7 @@ function definedNameExpressionForFormulaEngine(refersTo, definedNameAliases = nu
 
 
 function formulaEngineDefinedNameAliases(model) {
-  const aliases = { scopes: new Map(), references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
+  const aliases = { functions: new Map(), scopes: new Map(), references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
   const usedGeneratedAliases = new Set();
   (model?.definedNames || []).forEach((definition, index) => {
     if (!definition?.name || definition.hidden) return;
@@ -987,6 +987,7 @@ function formulaEngineDefinedNameAliases(model) {
     if (definition.refersTo) {
       const source = "=" + String(definition.refersTo).replace(/^=/, "");
       const reference = qualifySheetLocalDefinedNameExpression(source, model, definition.sheetIndex);
+      if (isNamedLambda(reference)) aliases.functions.set(engineName.toUpperCase(), excelFunctionNames(reference).slice(1));
       aliases.references.set(engineName.toUpperCase(), reference.replace(/^=/, ""));
     }
     if (definition.scope === "sheet") {
@@ -1005,10 +1006,10 @@ function formulaEngineDefinedNameAliases(model) {
   });
   aliases.addresses = indexNamedAddresses(aliases, (raw, index, expand) => {
     const source = formulaEngineStripOuterParentheses(raw);
-    if (/^(?:_xlfn\.)?LAMBDA\s*\(/i.test(source)) return null;
+    if (isNamedLambda(source)) return null;
     const refs = expandReferences(excelFunctionNames("=" + source), model);
     const structured = translateStructuredReferencesForFormulaEngine(refs, model, index);
-    const body = compileFunctions(expand(structured.slice(1)), model, index);
+    const body = compileFunctions(expand(structured.slice(1)), model, index, aliases);
     const result = resolveFormulaReferences("=" + body, model, index, aliases, {}).slice(1);
     const call = /^([a-z]+)\s*\(/i.exec(result);
     if (call && referenceProducer(call[1].toUpperCase()) &&
@@ -1655,9 +1656,9 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   if (typeof formula !== "string" || !formula.startsWith("=")) return formula;
   const model = options.model || state.model;
   const sheetIndex = options.sheetIndex ?? state.activeSheetIndex;
-  const normalized = compileFunctions(expandReferences(excelFunctionNames(formula),model),model,sheetIndex);
-  const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
+  const normalized = compileFunctions(expandReferences(excelFunctionNames(formula), model), model, sheetIndex, aliases);
+  const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
   const rewritten = resolveFormulaReferences(definedNames, model, sheetIndex, aliases, options);
   // A formula consisting only of a reference materializes a missing source
