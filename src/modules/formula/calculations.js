@@ -1,4 +1,4 @@
-import { lookupPattern } from "./lookup.js";
+import { lookupPattern, lookupVector } from "./lookup.js";
 import { annuityPayment, annuityValue, interestPayment, principalPayments, cumulativeInterest } from "./annuity.js";
 import { numericText, parseAmount } from "./numeric-text.js";
 import { integerBoundary } from "./excel-arithmetic.js";
@@ -4399,7 +4399,10 @@ function webSheetFormulaCompareForSort(left, right) {
 
 
 function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0, searchMode = 1) {
-  lookupValue = webSheetFormulaRawValue(lookupValue);
+  // Only a missing argument requests a blank. Preserve the existing
+  // scalar coercion for a supplied reference to an empty cell.
+  if (lookupValue !== null)
+    lookupValue = webSheetFormulaIsBlankCell(lookupValue) ? 0 : webSheetFormulaRawValue(lookupValue);
   if (lookupValue instanceof CellError) return { error: lookupValue, index: -1 };
   const normalizedMatchMode = Math.trunc(Number(matchMode ?? 0));
   const normalizedSearchMode = Math.trunc(Number(searchMode ?? 1));
@@ -4410,17 +4413,26 @@ function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0
       (binary && normalizedMatchMode === 2)) {
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   }
-  const matrix = webSheetFormulaMatrix(lookupArray);
-  if (matrix.length > 1 && matrix[0]?.length > 1)
+  const { width, height } = referenceDimensions(lookupArray);
+  if (height > 1 && width > 1)
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
-  const values = webSheetFormulaFlattenValues(lookupArray).map(webSheetFormulaRawValue);
+  const values = lookupVector(lookupArray, height === 1);
+  if (lookupValue === null) {
+    // A whole axis ends at the Excel limit, even when its unoccupied
+    // suffix is not materialized. Never allocate that suffix to search it.
+    const length = Math.max(width, height);
+    const tail = values.length < length;
+    const reverse = normalizedSearchMode === -1;
+    if (tail && reverse) return { index: length - 1 };
+    const index = webSheetFormulaExactMatchIndex(null, values, false, reverse);
+    return { index: index < 0 && tail ? values.length : index };
+  }
   if (binary) {
     return { index: webSheetFormulaBinaryMatchIndex(lookupValue, values, normalizedMatchMode, normalizedSearchMode < 0) };
   }
   const reverse = normalizedSearchMode === -1;
-  const exactIndex = webSheetFormulaExactMatchIndex(lookupValue, values, normalizedMatchMode === 2, reverse);
-  if (exactIndex >= 0) return { index: exactIndex };
-  if (normalizedMatchMode === 0 || normalizedMatchMode === 2) return { index: -1 };
+  if (normalizedMatchMode === 0 || normalizedMatchMode === 2)
+    return { index: webSheetFormulaExactMatchIndex(lookupValue, values, normalizedMatchMode === 2, reverse) };
   return { index: webSheetFormulaNearestMatchIndex(lookupValue, values, normalizedMatchMode, reverse) };
 }
 
@@ -4436,10 +4448,8 @@ function xlookupAxis(lookup, result) {
 }
 
 function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
-  const lookupData = webSheetFormulaMatrix(lookupArray);
-  const returnData = webSheetFormulaMatrix(returnArray);
-  const lookupDims = webSheetFormulaMatrixDimensions(lookupData);
-  const returnDims = webSheetFormulaMatrixDimensions(returnData);
+  const lookupDims = referenceDimensions(lookupArray);
+  const returnDims = referenceDimensions(returnArray);
   // The lookup axis must align even for a missing key or an early match.
   // The other axis is free to spill multiple columns (or rows).
   const axis = xlookupAxis(lookupDims, returnDims);
@@ -4451,8 +4461,13 @@ function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifN
     return [[ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL ? webSheetFormulaError(ErrorType.NA) : ifNotFound]];
   }
 
-  if (axis === "columns") return returnData.map((row) => [row[match.index] ?? ""]);
-  return [returnData[match.index]];
+  const horizontal = axis === "rows";
+  const line = lookupVector(returnArray, horizontal, match.index);
+  const result = Array.from({ length: horizontal ? returnDims.width : returnDims.height }, (_, i) => {
+    const value = webSheetFormulaRawValue(line.at(i));
+    return webSheetFormulaIsBlankCell(value) ? 0 : value;
+  });
+  return horizontal ? [result] : result.map((value) => [value]);
 }
 
 
@@ -4539,21 +4554,13 @@ function textPartFormulaValue(text, delimiter, instanceNum = 1, matchMode = 0, m
 
 
 function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, reverse = false) {
-  const source = reverse ? [...values].reverse() : values;
-  const offset = reverse ? values.length - 1 : 0;
   const step = reverse ? -1 : 1;
-  const matcher =
-    wildcard && typeof webSheetFormulaRawValue(lookupValue) === "string"
-      ? lookupPattern(webSheetFormulaRawValue(lookupValue))
-      : null;
-  for (let index = 0; index < source.length; index += 1) {
-    const value = source[index];
+  const matcher = wildcard && typeof lookupValue === "string" ? lookupPattern(lookupValue) : null;
+  for (let i = reverse ? values.length - 1 : 0; i >= 0 && i < values.length; i += step) {
+    const value = webSheetFormulaRawValue(values.at(i));
     if (value instanceof CellError) continue;
-    if (matcher) {
-      if (typeof value === "string" && matcher.test(value)) return offset + index * step;
-      continue;
-    }
-    if (compareLookup(value, lookupValue) === 0) return offset + index * step;
+    if (matcher ? typeof value === "string" && matcher.test(value) : compareLookup(value, lookupValue) === 0)
+      return i;
   }
   return -1;
 }
@@ -4562,20 +4569,17 @@ function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, r
 
 function webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, reverse = false) {
   let bestIndex = -1;
-  const source = reverse ? [...values].reverse() : values;
-  const offset = reverse ? values.length - 1 : 0;
+  let best;
   const step = reverse ? -1 : 1;
-  for (let index = 0; index < source.length; index += 1) {
-    const value = source[index];
-    const originalIndex = offset + index * step;
-    if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) continue;
+  for (let i = reverse ? values.length - 1 : 0; i >= 0 && i < values.length; i += step) {
+    const value = webSheetFormulaRawValue(values.at(i));
+    if (value instanceof CellError || webSheetFormulaIsBlankCell(value)) continue;
     const comparison = compareLookup(value, lookupValue);
-    if (!Number.isFinite(comparison)) continue;
-    if (comparison === 0) return originalIndex;
-    if (matchMode < 0 && comparison < 0) {
-      if (bestIndex < 0 || compareLookup(value, values[bestIndex]) > 0) bestIndex = originalIndex;
-    } else if (matchMode > 0 && comparison > 0) {
-      if (bestIndex < 0 || compareLookup(value, values[bestIndex]) < 0) bestIndex = originalIndex;
+    if (comparison === 0) return i;
+    if (value === "" || !(comparison * matchMode > 0)) continue;
+    if (bestIndex < 0 || compareLookup(value, best) * matchMode < 0) {
+      best = value;
+      bestIndex = i;
     }
   }
   return bestIndex;
@@ -4590,7 +4594,7 @@ function webSheetFormulaBinaryMatchIndex(lookupValue, values, matchMode = 0, des
   let nearest = -1;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const value = values[mid];
+    const value = webSheetFormulaRawValue(values.at(mid));
     if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) {
       return webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, descending);
     }

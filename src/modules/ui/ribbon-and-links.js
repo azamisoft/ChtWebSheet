@@ -1288,13 +1288,12 @@ function extendSheet(sheet, addRows, addCols, options = {}) {
   const colsToAdd = Math.max(0, addCols);
   if (!rowsToAdd && !colsToAdd) return;
 
-  const oldRowCount = sheet.rowCount;
-  const oldColCount = sheet.colCount;
   const columnWidth = sheet.defaultColumnWidth || columnWidthToPixels(8.43);
   const rowHeight = sheet.defaultRowHeight || rowHeightToPixels(15);
 
-  const formulaSheetExtended = tryExtendFormulaSheet(sheet, oldRowCount, oldColCount, rowsToAdd, colsToAdd);
-
+  // Viewport padding only changes the grid. Inserting rows/columns into
+  // the graph here rewrites references beyond the visible area. Writes
+  // grow the sparse graph on demand, and structural edits rebuild it.
   for (let i = 0; i < colsToAdd; i += 1) {
     sheet.columns.push({ width: columnWidth, hidden: false });
   }
@@ -1306,10 +1305,6 @@ function extendSheet(sheet, addRows, addCols, options = {}) {
   sheet.colCount += colsToAdd;
   if (!options.shiftingCells) applyImportedDataValidationDetails(sheet, sheet.deferredDataValidations);
   sheet.hfData = [];
-
-  if (!formulaSheetExtended) {
-    state.hf = buildFormulaEngine(state.model);
-  }
 }
 
 
@@ -1469,27 +1464,6 @@ function isPersistentCell(cell) {
 function parseCellKey(key) {
   const [row, col] = String(key).split(":").map((value) => Number(value) || 0);
   return [row, col];
-}
-
-
-
-function tryExtendFormulaSheet(sheet, oldRowCount, oldColCount, addRows, addCols) {
-  const sheetId = getSheetId(sheet.name);
-  if (!state.hf || sheetId == null) return true;
-  try {
-    if (addRows) {
-      if (!state.hf.isItPossibleToAddRows?.(sheetId, [oldRowCount, addRows])) return false;
-      state.hf.addRows(sheetId, [oldRowCount, addRows]);
-    }
-    if (addCols) {
-      if (!state.hf.isItPossibleToAddColumns?.(sheetId, [oldColCount, addCols])) return false;
-      state.hf.addColumns(sheetId, [oldColCount, addCols]);
-    }
-    return true;
-  } catch (error) {
-    console.warn("Formula sheet extension fallback:", error);
-    return false;
-  }
 }
 
 
@@ -4021,7 +3995,6 @@ export {
   toggleRibbonCollapsed,
   toggleRibbonDisplayMenu,
   trimSheetToViewportExtent,
-  tryExtendFormulaSheet,
   unquoteFormulaSheetName,
   updateWorkbookModifierState,
   upsertDefinedName,

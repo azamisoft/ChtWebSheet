@@ -364,3 +364,228 @@ test("Lookup / multiple keys spill vertically and horizontally without overwriti
     });
   }
 });
+
+// An omitted modern key seeks a missing cell. An explicit zero,
+// a formula evaluating to empty text and a logical are distinct keys.
+// Each tuple specifies the first and last positions, then the legacy
+// position when it differs. null denotes a miss.
+function keyCases(rows, probes) {
+  const keys = "A1:A" + rows;
+  const results = "B1:B" + rows;
+  const id = (i) => (i == null ? -8 : 100 + i);
+  return probes.flatMap(([key, first, last = first, classic = first]) => {
+    const control = ["", "0", '""', "-1", "1", "A3"].includes(key);
+    return [
+      ["XMATCH(" + key + "," + keys + ",0,1)", first ?? na, control],
+      ["XMATCH(" + key + "," + keys + ",0,-1)", last ?? na, control],
+      ["XLOOKUP(" + key + "," + keys + "," + results + ",-8,0,1)", id(first), control],
+      ["XLOOKUP(" + key + "," + keys + "," + results + ",-8,0,-1)", id(last), control],
+      ["MATCH(" + key + "," + keys + ",0)", classic ?? na, control],
+      ["VLOOKUP(" + key + ",A1:B" + rows + ",2,FALSE)", classic == null ? na : id(classic), control],
+    ];
+  });
+}
+
+const emptyText = { formula: '""' };
+const notAvailable = { formula: "NA()" };
+const zeroKeys = ["", "0", '""', "FALSE", '"0"', '"FALSE"', "C1", "A1", "A3", "A4", "-1", "1"];
+for (const [name, values, positions] of [
+  [
+    "blanks",
+    [0, null, emptyText, false, "0", "FALSE", 1, notAvailable, null, 0],
+    [[2, 9, 1], [1, 10], 3, 4, 5, 6, [1, 10], [1, 10], 3, 4, null, 7],
+  ],
+  [
+    "sparse",
+    [null, 10, emptyText, 0, 2, "0", null],
+    [[1, 7, 4], 4, 3, null, 6, null, 4, 4, 3, 4, null, null],
+  ],
+  [
+    "no blanks",
+    [0, 1, emptyText, emptyText, false, "0", 0],
+    [[null, null, 1], [1, 7], [3, 4], 5, 6, null, [1, 7], [1, 7], [3, 4], [3, 4], null, 2],
+  ],
+]) {
+  test("Lookup / omitted keys, zeros and empty text in " + name, async (t) => {
+    const probes = zeroKeys.map((key, i) => [key].concat(positions[i]));
+    const { e, cycle, verify } = await scenario(t, name, table(values), keyCases(values.length, probes));
+    if (name === "blanks") {
+      await e.edit("A2", "5");
+      await cycle({ D1: 9, D3: 109 });
+    }
+    await verify();
+  });
+}
+
+test("Lookup / whole columns, finite tails and empty result cells keep their declared shape", async (t) => {
+  const cases = [];
+  for (const [range, output, first, last, zero] of [
+    ["A:A", "B:B", 7, 1048576, true],
+    ["A1:A100", "B1:B100", 7, 100, true],
+    ["A12:A100", "B12:B100", 1, 89, false],
+    ["A50:A53", "B50:B53", 1, 4, false],
+    ["A1:A6", "B1:B6", na, na, true],
+  ]) {
+    const pair = range + "," + output;
+    cases.push(
+      ["XMATCH(," + range + ")", first],
+      ["XLOOKUP(," + pair + ",-9)", first === na ? -9 : 0],
+      ["XMATCH(," + range + ",0,-1)", last],
+      ["XLOOKUP(," + pair + ",-9,0,-1)", last === na ? -9 : 0],
+      ["XMATCH(0," + range + ")", zero ? 1 : na],
+      ["XLOOKUP(0," + pair + ",-8)", zero ? 101 : -8],
+      ['XMATCH("",' + range + ")", na],
+      ['XLOOKUP("",' + pair + ",-8)", -8],
+    );
+  }
+  cases.push(
+    ["XLOOKUP(0,A:A,B1:B4,-1)", bad],
+    ["XLOOKUP(1,A1:A6,B:B,-1)", bad],
+    ["XLOOKUP(0,A:A,B1:B15,-1)", bad],
+    ["XLOOKUP(1,A1:A15,B:B,-1)", bad],
+    ["XMATCH(3,A:A)", 4],
+    ["XMATCH(0,A:A,0,-1)", 1],
+  );
+  const { verify } = await scenario(t, "axis", table([0, 1, 2, 3, 4, 5]), cases.map(([f, v]) => [f, v, true]));
+  await verify();
+});
+
+test("Lookup / errors in keys, returned rows and fallbacks are not interchangeable", async (t) => {
+  const div = "#DIV/0!";
+  const cells = table([1, 2, { formula: "1/0" }, 4, notAvailable, 6, 7, 8]);
+  const cases = [];
+  for (const [key, pos, result, withError, withIfna, caught] of [
+    ["#N/A", na, na, na, -1, -4],
+    ["1/0", div, div, div, div, -4],
+    ["NA()", na, na, na, -1, -4],
+    ["99", na, 999, div, 99, -4],
+    ["1", 1, 101, 101, 101, 1],
+    ["8", 8, 108, 108, 108, 8],
+  ]) {
+    const xm = "XMATCH(" + key + ",A1:A8,0)";
+    const xl = "XLOOKUP(" + key + ",A1:A8,B1:B8,";
+    const portable = Number.isFinite(Number(key));
+    cases.push(
+      [xm, pos, portable],
+      [xl + "999)", result, portable],
+      [xl + "1/0)", withError, portable],
+      ["IFNA(" + xl + "99),-1)", withIfna, portable],
+      ["MATCH(" + key + ",A1:A8,0)", pos, portable],
+      ["VLOOKUP(" + key + ",A1:B8,2,FALSE)", typeof pos === "number" ? result : pos, portable],
+      ["IFERROR(" + xm + ",-4)", caught, true],
+    );
+  }
+  cases.push(
+    ["XLOOKUP(1,A1:A8,A3:A10,42)", div, true],
+    ["XLOOKUP(1,A1:A8,A5:A12,42)", na, true],
+    ["XLOOKUP(1,A1:A8,A6:A13,1/0)", 6, true],
+    ["XLOOKUP(99,A1:A8,A3:A10,NA())", na, true],
+    ["IFNA(XLOOKUP(1,A1:A8,A3:A10,42),-1)", div, true],
+    ["IFERROR(XLOOKUP(1,A1:A8,A3:A10,42),-1)", -1, true],
+    ["IFNA(XLOOKUP(1,A1:A8,A5:A12,42),-1)", -1, true],
+    ['XLOOKUP(1,INDIRECT("missing!A1:A8"),B1:B8,-99)', ref],
+    ['XLOOKUP(1,A1:A8,INDIRECT("missing!A1:A8"),-99)', ref],
+    ['XMATCH(1,INDIRECT("missing!A1:A8"))', ref, true],
+    ["XLOOKUP(1,FILTER(A1:A8,B1:B8>110),B1:B8,22)", "#CALC!"],
+    ["XMATCH(1,FILTER(A1:A8,B1:B8>110))", "#CALC!"],
+  );
+  const { verify } = await scenario(t, "errors", cells, cases);
+  await verify();
+});
+
+test("Lookup / exact and nearest modes keep typed keys across gaps", async (t) => {
+  const cells = table([null, 0, 2, emptyText, "0", "1", false, true]);
+  const cases = [];
+  for (const [key, exact, lower, upper] of [
+    ["-1", -99, -99, 102], ["0", 102, 102, 102], ["3", -99, 103, 105],
+    ['"0"', 105, 105, 105], ['"3"', -99, 106, 107], ['"A"', -99, 106, 107],
+    ["TRUE", 108, 108, 108], ["FALSE", 107, 107, 107],
+  ]) {
+    for (const [mode, want] of [[0, exact], [-1, lower], [1, upper]]) {
+      for (const direction of [1, 2, -1]) {
+        const formula = "XLOOKUP(" + key + ",A1:A8,B1:B8,-99," + mode + "," + direction + ")";
+        cases.push([formula, want, key === "3" && mode === 0]);
+      }
+    }
+  }
+  const { verify } = await scenario(t, "gaps", cells, cases);
+  await verify();
+});
+
+test("Lookup / legacy and modern text keys keep case, spaces, width and wildcard rules", async (t) => {
+  const cells = table(["A", "a", "A ", "B", "B b", "B  b", "Ｃ", "c", "d", "１２", "12", "abc"]);
+  const cases = keyCases(12, [
+    ['"a"', 1, 2], ['"Ａ"', 1, 2, null], ['"A "', 3], ['"B b"', 5], ['"B  b"', 6],
+    ['"C"', 7, 8, 8], ['"12"', 10, 11, 11], ['"１２"', 10, 11, 10],
+    ['"1*"', null, null, 11], ['"ABC"', 12], ['"* "', null, null, 3], ['"?"', null, null, 1],
+  ]);
+  const { verify } = await scenario(t, "text-keys", cells, cases.map(([f, v], i) => [f, v, i < 6 || i >= 48]));
+  await verify();
+});
+
+test("Lookup / viewport growth never inserts rows or columns into formula references", async (t) => {
+  const book = new Excel.Workbook();
+  const sheet = book.addWorksheet("Sales");
+  for (let i = 1; i <= 7; i++) sheet.getColumn(i).width = 14;
+  sheet.addRows([[0, 1, 2], [21, 22, 23], ["Ａ", "a", "A"], [51, 52, 53]]);
+  book.addWorksheet("Index").getCell("A1").value = 12;
+  const probes = [
+    ["ROWS(A1:A100)", 100],
+    ["COLUMNS(A1:AZ1)", 52],
+    ["ROWS(A40:A100)", 61],
+    ["COLUMNS(H1:AZ1)", 45],
+    ["ROWS(Index!A1:A100)", 100],
+    ["COLUMNS(Index!A1:AZ1)", 52],
+    ["XMATCH(,1:1,0,-1)", 16384],
+    ["XMATCH(,1:1)", 4],
+    ["XLOOKUP(,1:1,2:2,-4)", 0],
+    ["XLOOKUP(,1:1,2:2,-4,0,-1)", 0],
+    ["XMATCH(0,1:1,0,-1)", 1],
+    ["XLOOKUP(0,1:1,2:2,-4,0,-1)", 21],
+    ["XMATCH(,A1:AZ1,0,-1)", 52, 51],
+    ["XMATCH(,K1:AZ1,0,-1)", 42, 41],
+    ["XLOOKUP(,A1:AZ1,A2:AZ2,-4,0,-1)", 0],
+    ["XMATCH(0,K1:AZ1)", na],
+    ["XLOOKUP(0,K1:AZ1,K2:AZ2,-4)", -4],
+    ["XMATCH(,A1:AZ1)", 4],
+    ["SUM(A1:AZ1)", 3, 26],
+    ["SUM(A1:A100)", 72, 82],
+    ["SUM(A101:A200)", 0, 77],
+    ["SUM(BA1:ZZ1)", 0, 33],
+    ['HLOOKUP("A",A3:C4,2,0)', 52],
+    ['HLOOKUP("A",{"Ａ","a","A";51,52,53},2,0)', 52],
+    ['VLOOKUP("A",TRANSPOSE(A3:C4),2,0)', 52],
+    ['MATCH("A",A3:C3,0)', 2],
+    ['XMATCH("A",A3:C3)', 1],
+    ['XLOOKUP("A",A3:C3,A4:C4)', 51],
+  ];
+  const slots = probes.map(([formula, before, after = before], i) => {
+    const key = String.fromCharCode(68 + Math.floor(i / 10)) + (5 + (i % 10));
+    sheet.getCell(key).value = { formula };
+    return { key, formula, before, after };
+  });
+  const e = await openEditor(t, () => book.xlsx.writeBuffer(), "bounds");
+  const controls = [];
+  for (const phase of ["before", "after"]) {
+    if (phase === "after") {
+      // Extend past both limits first. Editing inside the range must
+      // affect the original range only, without moving either neighbor.
+      await e.edit("A101", "77");
+      await e.edit("BA1", "33");
+      await e.edit("A100", "10");
+      await e.edit("AZ1", "23");
+      await e.jump("A1");
+    }
+    const expected = Object.fromEntries(slots.map((s) => [s.key, s[phase]]));
+    await e.cycle(expected, (cells, { zip }) => {
+      for (const { key, formula } of slots) {
+        saved(cells, key, expected[key]);
+        assert.equal(cells[key].f.replace(/_xlfn\./g, ""), formula, key);
+      }
+      // Calc's modern width comparison differs from Excel's.
+      const { F11, F12, ...values } = expected;
+      controls.push({ zip, values });
+    });
+  }
+  await recalculate(controls);
+});

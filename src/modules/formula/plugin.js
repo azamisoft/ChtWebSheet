@@ -2091,7 +2091,9 @@ function createWebSheetFormulaPluginClass() {
       fallback = () => (evaluated ??= this.evaluateAst(optional, state));
     }
     return this.runFunction(args, state, this.metadata("XLOOKUP"), (keys, lookup, results, _, matchMode, searchMode) => {
-      const one = (key) => webSheetFormulaXlookupResult(key, lookup, results, fallback, matchMode, searchMode);
+      const one = (key) => webSheetFormulaXlookupResult(
+        args[0].type === "EMPTY" ? null : key, lookup, results, fallback, matchMode, searchMode,
+      );
       if (!(keys instanceof SimpleRangeValue)) return one(keys);
       if (keys.width() === 1 && keys.height() === 1) return one(keys.data[0][0]);
       // Excel lifts a vector of keys over the lookup, without implicit
@@ -2116,7 +2118,8 @@ function createWebSheetFormulaPluginClass() {
 
   xmatch(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("XMATCH"), (lookupValue, lookupArray, matchMode, searchMode) => {
-      const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
+      const key = ast.args[0].type === "EMPTY" ? null : lookupValue;
+      const match = webSheetFormulaLookupMatchIndex(key, lookupArray, matchMode, searchMode);
       if (match.error) return match.error;
       return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
     });

@@ -8,7 +8,7 @@ const lookupKey = (value) => (value === EmptyValue ? 0 : raw(value));
 
 // Read just the requested row or column. A computed table (including a
 // literal array) has data but no graph coordinates.
-function vector(table, horizontal, offset = 0) {
+export function lookupVector(table, horizontal, offset = 0) {
   if (!(table instanceof SimpleRangeValue)) return { length: 1, at: () => table };
   const start = table.range?.start;
   const graph = table.dependencyGraph;
@@ -53,18 +53,18 @@ function orderedIndex(key, source, descending = false) {
 
 export function sortedMatch(key, range, descending) {
   if (range.height() > 1 && range.width() > 1) return missing();
-  const index = orderedIndex(lookupKey(key), vector(range, range.height() === 1), descending);
+  const index = orderedIndex(lookupKey(key), lookupVector(range, range.height() === 1), descending);
   return index < 0 ? missing() : index + 1;
 }
 
 export function classicLookup(key, table, result) {
   const horizontal = table.width() > table.height();
-  const index = orderedIndex(lookupKey(key), vector(table, horizontal));
+  const index = orderedIndex(lookupKey(key), lookupVector(table, horizontal));
   if (index < 0) return missing();
   const output =
     result == null
-      ? vector(table, horizontal, (horizontal ? table.height() : table.width()) - 1)
-      : vector(result, result instanceof SimpleRangeValue && result.height() === 1);
+      ? lookupVector(table, horizontal, (horizontal ? table.height() : table.width()) - 1)
+      : lookupVector(result, result instanceof SimpleRangeValue && result.height() === 1);
   // Clipping keys to the result range would silently select an earlier row.
   return index < output.length ? output.at(index) : missing();
 }
@@ -77,15 +77,13 @@ export function lookupPattern(key, escapeOrdinary = false) {
   return new RegExp("^" + wildcardPattern(key, escapeOrdinary) + "$", "isu");
 }
 
-function firstIndex(key, source) {
+function firstPatternIndex(key, source) {
   // Keep the legacy V/HLOOKUP escape rule: a tilde quotes the next
   // character even in "A~B*". Other wildcard consumers keep their rules.
-  const pattern = hasLookupPattern(key) ? lookupPattern(key, true) : null;
+  const pattern = lookupPattern(key, true);
   for (let i = 0; i < source.length; i++) {
     const value = raw(source.at(i));
-    if (value instanceof CellError) continue;
-    if (pattern ? typeof value === "string" && pattern.test(value) : compareLookup(value, key) === 0)
-      return i;
+    if (typeof value === "string" && pattern.test(value)) return i;
   }
   return -1;
 }
@@ -97,15 +95,16 @@ export function tableLookup(plugin, ast, state, horizontal) {
     if (offset < 0) return new CellError(ErrorType.VALUE);
     if (offset >= (horizontal ? table.height() : table.width())) return new CellError(ErrorType.REF);
     const key = lookupKey(value);
-    // Keep the engine's indexed path for literal exact keys on sheet ranges.
-    if (!sorted && table.range && !hasLookupPattern(key)) {
+    // Use the same legacy text comparison for indexed sheets, literal
+    // arrays and computed tables. Unlike XLOOKUP it distinguishes width.
+    if (!sorted && !hasLookupPattern(key)) {
       const options = { ordering: "none", ifNoMatch: "returnNotFound" };
       return horizontal
         ? plugin.doHlookup(key, table, offset, options)
         : plugin.doVlookup(key, table, offset, options);
     }
-    const keys = vector(table, horizontal);
-    const found = sorted ? orderedIndex(key, keys) : firstIndex(key, keys);
-    return found < 0 ? missing() : vector(table, horizontal, offset).at(found);
+    const keys = lookupVector(table, horizontal);
+    const found = sorted ? orderedIndex(key, keys) : firstPatternIndex(key, keys);
+    return found < 0 ? missing() : lookupVector(table, horizontal, offset).at(found);
   });
 }

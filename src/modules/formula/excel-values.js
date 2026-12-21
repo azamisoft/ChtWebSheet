@@ -93,8 +93,9 @@ export function statisticArgument(arg, value) {
 // Excel sorts numbers before text before logicals in a sorted lookup vector.
 export function compareLookup(a, b) {
   const rank = (v) => (typeof v === "number" ? 0 : typeof v === "string" ? 1 : 2);
-  if (a === EmptyValue || a == null) a = 0;
-  if (b === EmptyValue || b == null) b = 0;
+  const emptyA = a === EmptyValue || a == null;
+  const emptyB = b === EmptyValue || b == null;
+  if (emptyA || emptyB) return Number(emptyA) - Number(emptyB);
   if (typeof a !== typeof b) return rank(a) - rank(b);
   if (typeof a === "string") return a.localeCompare(b, undefined, { sensitivity: "accent", numeric: false });
   return a === b ? 0 : a > b ? 1 : -1;
