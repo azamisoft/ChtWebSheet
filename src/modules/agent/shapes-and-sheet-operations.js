@@ -43,6 +43,7 @@ import {
 } from "../data/forecast-and-statistics.js";
 import {
   rangeHasUserData,
+  reapplyAutoFilter,
 } from "../data/sort-and-autofilter.js";
 import {
   consolidateHeaders,
@@ -229,7 +230,9 @@ import {
 } from "../workbook/startup-and-loading.js";
 import {
   applyTableRangeEditBehaviors,
+  expandTableToRangeForEdit,
   rangeIntersectsWorksheetTable,
+  syncTableAutoFilterRanges,
   tableRangeEditMayChangeMetadata,
 } from "../workbook/tables-and-validation.js";
 import {
@@ -242,6 +245,104 @@ import {
 import {
   applySheetZoomWithoutHistory,
 } from "../workbook/views-and-macros.js";
+
+
+// The existing table that a createTable over existing tables enlarges, or the
+// reason it does not. The message is what the Agent's model reads as the
+// workbook's refusal, so it says what would be accepted.
+function cwsAgentTableToExtend(sheet, range, name) {
+  const label = (table) => `「${table.displayName || table.name || "Table"}」（${rangeToLabel(table.range)}）`;
+  const overlapping = (sheet.tables || []).filter((table) => table?.range && rangesIntersect(table.range, range));
+  const wanted = String(name || "").toLowerCase();
+  const table = overlapping.length === 1 ? overlapping[0] : null;
+  const named = table && wanted !== "" && [table.name, table.displayName].some((value) => String(value || "").toLowerCase() === wanted);
+  const old = table?.range;
+  if (!named || old.top !== range.top || old.left !== range.left || range.bottom < old.bottom || range.right < old.right) {
+    throw new Error(`指定範囲は既存のテーブル${overlapping.map(label).join("、")}と重なっています。既存のテーブルを広げるには、そのテーブル名と、左上のセルを変えずに既存の範囲を含む範囲を指定してください。`);
+  }
+  if (range.bottom === old.bottom && range.right === old.right) {
+    throw new Error(`指定範囲は既にテーブル${label(table)}です。`);
+  }
+  if (table.showTotalsRow === true) {
+    throw new Error(`集計行のあるテーブル${label(table)}の範囲は広げられません。`);
+  }
+  return table;
+}
+
+
+
+function applyCwsAgentExtendTableOp(op, sheet, range) {
+  const table = cwsAgentTableToExtend(sheet, range, op.name);
+  if (!ensureEditableRangeForProtection(sheet, range, "テーブルを拡張")) {
+    throw new Error("保護されたセルを含む範囲にはテーブルを広げられません。");
+  }
+  const oldRange = { ...table.range };
+  const nextRange = { ...oldRange, bottom: range.bottom, right: range.right };
+  const sheetBefore = captureSheetForHistory(sheet);
+  // Growing a table gives its new cells the look of their neighbours. A number
+  // format already set on a new cell was chosen for that cell and stays.
+  const numberFormats = new Map();
+  for (let row = nextRange.top; row <= nextRange.bottom; row += 1) {
+    for (let col = nextRange.left; col <= nextRange.right; col += 1) {
+      const numFmt = (row > oldRange.bottom || col > oldRange.right) ? sheet.cells?.[cellKey(row, col)]?.numFmt : "";
+      if (numFmt) numberFormats.set(cellKey(row, col), { row, col, numFmt });
+    }
+  }
+  if (!expandTableToRangeForEdit(sheet, table, nextRange, nextRange, oldRange)) {
+    throw new Error("テーブルの範囲を広げられませんでした。");
+  }
+  numberFormats.forEach(({ row, col, numFmt }, key) => {
+    const cell = ensureCellModel(sheet, row, col);
+    cell.numFmt = numFmt;
+    storeCellModelForSheet(sheet, key, cell);
+  });
+  syncTableAutoFilterRanges(sheet, table, oldRange);
+  reapplyAutoFilter({ sheet, sheetIndex: op.sheetIndex, silent: true });
+  const tableName = table.displayName || table.name || "Table";
+  registerDeclaredTable(op.sheetIndex, tableName);
+  state.hf = buildFormulaEngine(state.model);
+  const tableRange = normalizeRange(
+    { sheetIndex: op.sheetIndex, row: nextRange.top, col: nextRange.left },
+    { sheetIndex: op.sheetIndex, row: nextRange.bottom, col: nextRange.right },
+  );
+  state.selected = { sheetIndex: op.sheetIndex, row: tableRange.top, col: tableRange.left };
+  state.selectionRange = tableRange;
+  state.selectionRanges = [tableRange];
+  state.selectionStart = state.selected;
+  state.selectionAnchor = state.selected;
+  state.selectionDrag = null;
+  state.selectedImage = null;
+  state.selectedImages = [];
+  pushHistory({
+    sheetIndex: op.sheetIndex,
+    sheetBefore,
+    sheetAfter: captureSheetForHistory(sheet),
+    selectionBefore: tableRange,
+    selectionAfter: tableRange,
+    selectionBeforeRanges: [tableRange],
+    selectionAfterRanges: [tableRange],
+    label: `${rangeToLabel(tableRange)} CWS Agent テーブル範囲の拡張`,
+  });
+  renderSheet();
+  updateSelectionUi();
+  updateFormulaBarForSelection();
+  setStatus(`CWS Agent: テーブル ${tableName} を ${sheet.name}!${rangeToLabel(tableRange)} に広げました。`);
+
+  return {
+    type: "createTable",
+    extended: true,
+    sheetIndex: op.sheetIndex,
+    sheetName: sheet.name,
+    top: tableRange.top,
+    left: tableRange.left,
+    bottom: tableRange.bottom,
+    right: tableRange.right,
+    tableName,
+    previousAddress: `${sheet.name}!${rangeToLabel(oldRange)}`,
+    address: `${sheet.name}!${rangeToLabel(tableRange)}`,
+  };
+}
+
 
 
 function applyCwsAgentCreateTableOp(op) {
@@ -258,7 +359,9 @@ function applyCwsAgentCreateTableOp(op) {
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
   if (rangeIntersectsWorksheetTable(sheet, range)) {
-    throw new Error("指定範囲は既存のテーブルと重なっています。");
+    // A table is never created over another one. Naming an existing table
+    // with a range that contains it is the declared way to enlarge it.
+    return applyCwsAgentExtendTableOp(op, sheet, range);
   }
   if (!ensureEditableRangeForProtection(sheet, range, "テーブルを作成")) {
     throw new Error("保護されたセルを含む範囲ではテーブルを作成できません。");

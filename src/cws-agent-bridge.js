@@ -1,6 +1,6 @@
 const CWS_AGENT_HOST_VERSION = 1;
 const CWS_AGENT_DEFAULT_REMOTE_BASE_URL = "https://chtec.co.jp/cws/cws-agent/";
-const CWS_AGENT_ASSET_VERSION = "20261211-rag-semantics";
+const CWS_AGENT_ASSET_VERSION = "20261221-agent-tool-loop";
 
 let cwsAgentLoadStarted = false;
 
