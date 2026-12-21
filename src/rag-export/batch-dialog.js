@@ -1,5 +1,5 @@
 import { RAG_LANGUAGES, ragLanguage, ragMessage } from "./messages.js";
-import { closeRagExportDialog, initRagExportMenu, preferredLanguage } from "./dialog.js";
+import { closeRagExportDialog, preferredLanguage, rememberLanguage } from "./dialog.js";
 import { exportRagInWorker } from "./client.js";
 import { RAG_FILE_ACCEPT, sourcesFromFiles, sourcesFromDirectory, directoryDestination, nextRagZipName, runRagBatch } from "./batch.js";
 import "./batch-dialog.css";
@@ -65,7 +65,6 @@ export function openRagBatchDialog({ readModel, saveBlob, beforeOpen }) {
     overlay.setAttribute("aria-busy", String(busy || scanning));
     progress.setAttribute("aria-label", t("batchMenu"));
     results.forEach((result, index) => updateRow(index, result));
-    initRagExportMenu(language);
   }
   function setSources(next) {
     sources = next; outcome = null;
@@ -137,7 +136,7 @@ export function openRagBatchDialog({ readModel, saveBlob, beforeOpen }) {
   find("[data-batch-recursive]").addEventListener("change", () => void scan());
   find("[data-batch-language]").addEventListener("change", (event) => {
     language = ragLanguage(event.target.value);
-    try { localStorage.setItem("cws.ragExport.language", language); } catch { /* Optional preference. */ }
+    rememberLanguage(language);
     refresh(); status.textContent = summaryText();
   });
   function onKey(event) {

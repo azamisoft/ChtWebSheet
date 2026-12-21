@@ -1,18 +1,29 @@
 import { exportRagInWorker } from "./client.js";
 import { ragBaseName } from "./export.js";
-import { RAG_LANGUAGES, ragLanguage, ragMessage } from "./messages.js";
+import { RAG_LANGUAGES, ragLanguage, ragLanguagePreference, ragMessage, ragPreferredLanguage } from "./messages.js";
 import "./dialog.css";
 
 const LANGUAGE_KEY = "cws.ragExport.language";
 let closeCurrent;
-export function preferredLanguage() {
-  try { return ragLanguage(localStorage.getItem(LANGUAGE_KEY) || navigator.language); }
-  catch { return ragLanguage(navigator.language); }
+// The interface language, which the CWS language menu sets on <html lang> (ja, en or zh-CN).
+function interfaceLocale() {
+  return document.documentElement.lang || "ja";
 }
-export function initRagExportMenu(language = preferredLanguage()) {
-  document.querySelectorAll("[data-rag-export-menu-label]").forEach((label) => { label.textContent = ragMessage(language, "menu"); });
+export function preferredLanguage() {
+  let stored = null;
+  try { stored = localStorage.getItem(LANGUAGE_KEY); } catch { /* Preferences are optional. */ }
+  return ragPreferredLanguage(stored, interfaceLocale());
+}
+export function rememberLanguage(language) {
+  try { localStorage.setItem(LANGUAGE_KEY, ragLanguagePreference(language, interfaceLocale())); } catch { /* Preferences are optional. */ }
+}
+// The File and Tools menu commands are interface copy, not part of a dialog: they are written in
+// Japanese, the interface's source language, and the CWS localizer shows them in the interface
+// language. A dialog's own language never changes them.
+export function initRagExportMenu() {
+  document.querySelectorAll("[data-rag-export-menu-label]").forEach((label) => { label.textContent = ragMessage("ja", "menu"); });
   document.querySelectorAll("[data-rag-batch-menu-label]").forEach((label) => {
-    label.textContent = ragMessage(language, "batchMenu");
+    label.textContent = ragMessage("ja", "batchMenu");
     const button = label.closest("button");
     if (button) { button.title = label.textContent; button.setAttribute("aria-label", label.textContent); }
   });
@@ -64,7 +75,6 @@ export function openRagExportDialog({ getModel, baseName, saveBlob, beforeOpen }
     find("#ragExportLocation").value = fileHandle?.name || t("browserDestination");
     overlay.querySelectorAll("[data-rag-place]").forEach((button) => button.classList.toggle("is-active", button.dataset.ragPlace === location));
     find("[data-rag-files]").innerHTML = ["jsonl", "md"].map((extension) => `<div><span>${escape(ragBaseName(filename.value))}.units.${extension}</span><small>${t(extension === "jsonl" ? "jsonl" : "markdown")}</small></div>`).join("");
-    initRagExportMenu(language);
   }
   function setBusy(value) {
     busy = value;
@@ -131,7 +141,7 @@ export function openRagExportDialog({ getModel, baseName, saveBlob, beforeOpen }
   filename.addEventListener("input", () => { fileHandle = null; location = "downloads"; status.textContent = ""; completed = false; refresh(); });
   find("[data-rag-language]").addEventListener("change", (event) => {
     language = ragLanguage(event.target.value);
-    try { localStorage.setItem(LANGUAGE_KEY, language); } catch { /* Preferences are optional. */ }
+    rememberLanguage(language);
     status.textContent = "";
     refresh();
   });

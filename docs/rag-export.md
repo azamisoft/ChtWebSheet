@@ -2,7 +2,10 @@
 
 The File menu's **Export RAG Data** command exports the current in-memory workbook,
 including unsaved edits, as `<name>.rag.zip`. It does not save or rename the workbook.
-The dialog supports Japanese, Chinese and English and remembers its display language.
+The dialog supports Japanese, Chinese and English. It opens in the CWS interface
+language (the language menu at the top right). A language picked in the dialog, which also
+sets the language of the notes written into the output, is remembered until the interface
+language changes. The File and Tools menu commands always follow the interface language.
 The archive contains the existing tool's two default outputs:
 
 - `<name>.units.jsonl`: one retrieval unit per line, with body, search text, source
@@ -15,7 +18,7 @@ the ZIP normally. Cancel terminates the export worker before writing starts.
 
 ## Reuse and batch export
 
-The **Tools** tab, immediately before Help, contains **Batch Export RAG Data**.
+The **ツール** (Tools) tab, immediately before Help, contains **Batch Export RAG Data**.
 Select multiple files or a folder, choose an output folder, then click **Export**.
 Folder selection includes subfolders by default; the checkbox limits it to the
 selected folder when cleared. Supported inputs are CWS `.html` / `.htm` and Excel

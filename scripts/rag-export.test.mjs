@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { modelFromHtml, exportUnits, coverageOf, unitsToMarkdown, formatValue, headingClass, diagramsOf, objectsOf } from "../src/rag-export/units.js";
 import { createRagExport, createRagArchive, ragBaseName } from "../src/rag-export/export.js";
-import { ragMessage } from "../src/rag-export/messages.js";
+import { ragMessage, ragPreferredLanguage, ragLanguagePreference } from "../src/rag-export/messages.js";
 import JSZip from "jszip";
 
 const SIDE = { style: "solid", width: 1 };
@@ -378,4 +378,20 @@ test("one and batch exports use the same ZIP format without mutating workbooks",
   assert.deepEqual(model, snapshot);
   assert.equal(ragBaseName("/some/path/report.rag.zip"), "report");
   await assert.rejects(createRagArchive([{ model }], { signal: AbortSignal.abort() }), { name: "AbortError" });
+});
+
+test("RAG dialogs open in the interface language unless a choice was made under it", () => {
+  assert.equal(ragPreferredLanguage(null, "ja"), "ja");
+  assert.equal(ragPreferredLanguage(null, "en"), "en");
+  assert.equal(ragPreferredLanguage(null, "zh-CN"), "zh");
+  assert.equal(ragPreferredLanguage(null, ""), "ja");
+  // A bare language saved before this rule (or taken from the browser) no longer wins.
+  assert.equal(ragPreferredLanguage("zh", "ja"), "ja");
+  assert.equal(ragPreferredLanguage("{broken", "en"), "en");
+  // A choice made in a dialog holds while the interface language stays the same...
+  assert.equal(ragPreferredLanguage(ragLanguagePreference("en", "ja"), "ja"), "en");
+  assert.equal(ragPreferredLanguage(ragLanguagePreference("zh", "zh-CN"), "zh-CN"), "zh");
+  // ...and gives way when the interface language changes.
+  assert.equal(ragPreferredLanguage(ragLanguagePreference("en", "ja"), "zh-CN"), "zh");
+  assert.equal(ragPreferredLanguage(JSON.stringify({ language: "fr", ui: "ja" }), "ja"), "ja");
 });

@@ -69,6 +69,25 @@ export function ragLanguage(value) {
   return Object.hasOwn(RAG_LANGUAGES, lang) ? lang : "ja";
 }
 
+/**
+ * The language a RAG dialog opens in. It is the CWS interface language (`uiLocale`: ja, en or
+ * zh-CN), unless the user picked another one in a dialog while that interface language was in
+ * use: `stored` is that choice as saved by ragLanguagePreference. A choice no longer applies once
+ * the interface language changes. Values saved before this rule (a bare language) are ignored.
+ */
+export function ragPreferredLanguage(stored, uiLocale) {
+  const ui = ragLanguage(uiLocale);
+  try {
+    const saved = JSON.parse(stored);
+    if (saved && saved.ui === ui && Object.hasOwn(RAG_LANGUAGES, saved.language)) return saved.language;
+  } catch { /* nothing saved, or a value from before */ }
+  return ui;
+}
+
+export function ragLanguagePreference(language, uiLocale) {
+  return JSON.stringify({ language: ragLanguage(language), ui: ragLanguage(uiLocale) });
+}
+
 export function ragMessage(language, key, values = {}) {
   const template = messages[key]?.[{ ja: 0, zh: 1, en: 2 }[ragLanguage(language)]] || key;
   return template.replace(/\{(\w+)\}/g, (all, name) => String(values[name] ?? all));

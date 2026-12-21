@@ -9,6 +9,7 @@ export function localeMessages() {
 数式|Formulas|公式
 データ|Data|数据
 表示|View|视图
+ツール|Tools|工具
 ヘルプ|Help|帮助
 言語|Language|语言
 保存|Save|保存
