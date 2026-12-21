@@ -4257,23 +4257,6 @@ function webSheetFormulaMatrixIdentity(sizeValue) {
 
 
 
-function webSheetFormulaNormalizeKey(value) {
-  const raw = webSheetFormulaRawValue(value);
-  if (raw instanceof CellError) return `error:${raw.type}`;
-  if (webSheetFormulaIsEmptyValue(raw)) return "empty:";
-  if (typeof raw === "number") return `number:${Object.is(raw, -0) ? 0 : raw}`;
-  if (typeof raw === "boolean") return `boolean:${raw}`;
-  return `string:${String(raw).toLocaleLowerCase()}`;
-}
-
-
-
-function webSheetFormulaRowKey(row) {
-  return row.map(webSheetFormulaNormalizeKey).join("\u0001");
-}
-
-
-
 function webSheetFormulaArraySizeFromFirstArg(ast, state, plugin) {
   if (!ast.args.length) return ArraySize.error();
   const size = plugin.arraySizeForAst(ast.args[0], state);
@@ -4347,18 +4330,6 @@ function webSheetFormulaRegressionFeatureCountFromSizes(ySize, xSize) {
   if (xSize.height === yLength) return Math.max(1, xSize.width);
   if (xSize.width === yLength) return Math.max(1, xSize.height);
   return 1;
-}
-
-
-
-function webSheetFormulaCompareForSort(left, right) {
-  const leftEmpty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(left));
-  const rightEmpty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(right));
-  if (leftEmpty && rightEmpty) return 0;
-  if (leftEmpty) return 1;
-  if (rightEmpty) return -1;
-  const comparison = webSheetFormulaCompareValues(left, right);
-  return Number.isFinite(comparison) ? comparison : 0;
 }
 
 
@@ -4711,7 +4682,6 @@ export {
   webSheetFormulaCombination,
   webSheetFormulaCombinationA,
   webSheetFormulaCombinationResult,
-  webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
   webSheetFormulaExactMatch,
   webSheetFormulaComplex,
@@ -4834,7 +4804,6 @@ export {
   webSheetFormulaNormalCdf,
   webSheetFormulaNormalInv,
   webSheetFormulaNormalPdf,
-  webSheetFormulaNormalizeKey,
   webSheetFormulaNper,
   webSheetFormulaNpv,
   webSheetFormulaNumber,
@@ -4882,7 +4851,6 @@ export {
   webSheetFormulaRoman,
   webSheetFormulaRoundAwayToParity,
   webSheetFormulaRoundToDecimals,
-  webSheetFormulaRowKey,
   webSheetFormulaRri,
   webSheetFormulaScalar,
   webSheetFormulaSecurityBasis,

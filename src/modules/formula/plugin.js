@@ -1,3 +1,4 @@
+import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "./array-records.js";
 import { reshapeArray, reshapeDimensions } from "./array-reshape.js";
 import { lambdaGrid } from "./lexical.js";
 import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
@@ -81,7 +82,6 @@ import {
   webSheetFormulaChiSqTest,
   webSheetFormulaCombinationA,
   webSheetFormulaCombinationResult,
-  webSheetFormulaCompareForSort,
   webSheetFormulaExactMatch,
   webSheetFormulaComplex,
   webSheetFormulaComplexDivideValues,
@@ -207,7 +207,6 @@ import {
   webSheetFormulaRoman,
   webSheetFormulaRoundAwayToParity,
   webSheetFormulaRoundToDecimals,
-  webSheetFormulaRowKey,
   webSheetFormulaRri,
   webSheetFormulaScalar,
   webSheetFormulaSecurityDuration,
@@ -264,11 +263,9 @@ import {
   chooseRowsFormulaMatrix,
   formatFormulaNumber,
   excelDatedif,
-  filterFormulaMatrix,
   getSheetId,
   hstackFormulaMatrices,
   sequenceFormulaMatrix,
-  sortByFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   vstackFormulaMatrices,
@@ -2204,43 +2201,38 @@ function createWebSheetFormulaPluginClass() {
   }
 
   sort(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SORT"), (array, sortIndex, sortOrder, byCol) => {
-      const data = webSheetFormulaMatrix(array);
-      if (Math.abs(sortOrder) !== 1 || sortIndex < 1 || sortIndex > (byCol ? data.length : data[0].length))
-        return webSheetFormulaError(ErrorType.VALUE);
-      const order = sortOrder;
-      const index = sortIndex - 1;
-      if (!byCol) {
-        const sortedRows = [...data].sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-        return SimpleRangeValue.onlyValues(sortedRows);
-      }
-      const { width } = webSheetFormulaMatrixDimensions(data);
-      const columns = Array.from({ length: width }, (_, colIndex) => data.map((row) => row[colIndex]));
-      columns.sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-      const result = data.map((_, rowIndex) => columns.map((column) => column[rowIndex]));
-      return SimpleRangeValue.onlyValues(result);
-    });
+    if (!ast.args.length || ast.args.length > 4) return webSheetFormulaError(ErrorType.VALUE);
+    // Keep every sort key and distinguish an omitted slot from a zero.
+    const matrix = (arg) =>
+      arg && arg.type !== "EMPTY" ? webSheetFormulaMatrix(this.evaluateAst(arg, state)) : undefined;
+    const [source, indexes, orders, byCol] = ast.args;
+    const data = matrix(source);
+    if (!data) return webSheetFormulaError(ErrorType.VALUE);
+    const flag = byCol && byCol.type !== "EMPTY" ? [byCol] : [];
+    const sort = this.metadata("SORT");
+    const metadata = { ...sort, parameters: sort.parameters.slice(3) };
+    return this.runFunction(flag, state, metadata, (horizontal) =>
+      SimpleRangeValue.onlyValues(sortFormulaMatrix(data, matrix(indexes), matrix(orders), horizontal)));
   }
 
   sortby(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SORTBY"), (array, ...sortArgs) => {
-      const descriptors = [];
-      const source = webSheetFormulaMatrix(array);
-      let columns;
-      const transpose = rows => rows[0].map((_, c) => rows.map(row => row[c]));
-      for (let index = 0; index < sortArgs.length; index += 2) {
-        const values = webSheetFormulaMatrix(sortArgs[index]);
-        const order = Number(sortArgs[index + 1] ?? 1);
-        const horizontal = values[0].length > 1;
-        if (Math.abs(order) !== 1 || (columns != null && columns !== horizontal) ||
-            (horizontal ? values.length !== 1 || values[0].length !== source[0].length : values.length !== source.length))
-          return webSheetFormulaError(ErrorType.VALUE);
-        columns = horizontal;
-        descriptors.push({ data: horizontal ? transpose(values) : values, order });
-      }
-      const sorted = sortByFormulaMatrix(columns ? transpose(source) : source, descriptors);
-      return SimpleRangeValue.onlyValues(columns ? transpose(sorted) : sorted);
-    });
+    if (ast.args.length < 2 || ast.args[0].type === "EMPTY") return webSheetFormulaError(ErrorType.VALUE);
+    const source = this.evaluateAst(ast.args[0], state);
+    if (source instanceof CellError) return source;
+    const descriptors = [];
+    for (let i = 1; i < ast.args.length; i += 2) {
+      const key = ast.args[i], order = ast.args[i + 1];
+      if (key.type === "EMPTY") return webSheetFormulaError(ErrorType.VALUE);
+      const values = this.evaluateAst(key, state);
+      // A failed key expression is not a one-element sort vector. Errors
+      // inside an otherwise valid vector remain attached to their records.
+      if (values instanceof CellError) return values;
+      const direction = order && order.type !== "EMPTY"
+        ? webSheetFormulaRawValue(webSheetFormulaScalar(this.evaluateAst(order, state)))
+        : undefined;
+      descriptors.push({ data: webSheetFormulaMatrix(values), order: direction });
+    }
+    return SimpleRangeValue.onlyValues(sortByFormulaMatrix(webSheetFormulaMatrix(source), descriptors));
   }
 
   sortArraySize(ast, state) {
@@ -2248,38 +2240,8 @@ function createWebSheetFormulaPluginClass() {
   }
 
   unique(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("UNIQUE"), (array, byCol, exactlyOnce) => {
-      const data = webSheetFormulaMatrix(array);
-      if (!byCol) {
-        const counts = new Map();
-        data.forEach((row) => counts.set(webSheetFormulaRowKey(row), (counts.get(webSheetFormulaRowKey(row)) || 0) + 1));
-        const seen = new Set();
-        const result = [];
-        for (const row of data) {
-          const key = webSheetFormulaRowKey(row);
-          if (exactlyOnce && counts.get(key) !== 1) continue;
-          if (!exactlyOnce && seen.has(key)) continue;
-          seen.add(key);
-          result.push(row);
-        }
-        return SimpleRangeValue.onlyValues(result.length ? result : [[calculationError()]]);
-      }
-      const { width } = webSheetFormulaMatrixDimensions(data);
-      const columns = Array.from({ length: width }, (_, colIndex) => data.map((row) => row[colIndex]));
-      const counts = new Map();
-      columns.forEach((column) => counts.set(webSheetFormulaRowKey(column), (counts.get(webSheetFormulaRowKey(column)) || 0) + 1));
-      const seen = new Set();
-      const uniqueColumns = [];
-      for (const column of columns) {
-        const key = webSheetFormulaRowKey(column);
-        if (exactlyOnce && counts.get(key) !== 1) continue;
-        if (!exactlyOnce && seen.has(key)) continue;
-        seen.add(key);
-        uniqueColumns.push(column);
-      }
-      const result = data.map((_, rowIndex) => uniqueColumns.map((column) => column[rowIndex]));
-      return SimpleRangeValue.onlyValues(result.length && result[0]?.length ? result : [[calculationError()]]);
-    });
+    return this.runFunction(ast.args, state, this.metadata("UNIQUE"), (array, byCol, exactlyOnce) =>
+      SimpleRangeValue.onlyValues(uniqueFormulaMatrix(webSheetFormulaMatrix(array), byCol, exactlyOnce)));
   }
 
   uniqueArraySize(ast, state) {

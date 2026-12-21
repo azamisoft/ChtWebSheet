@@ -1,3 +1,4 @@
+import { includeFlag } from "../formula/array-records.js";
 import { textPartFormulaValue } from "../formula/text-delimiters.js";
 import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
@@ -89,11 +90,9 @@ import {
   stableObjectKey,
 } from "../editing/structure-and-history.js";
 import {
-  webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
   webSheetFormulaIsEmptyValue,
   webSheetFormulaRawValue,
-  webSheetFormulaRowKey,
 } from "../formula/calculations.js";
 import {
   cachedCoordinateToPixels,
@@ -440,8 +439,9 @@ function formulaFilterIncludeMatrix(expression, sheet, sheetIndex) {
     );
   }
   const range = decodeFormulaRangeForSheet(text, sheet, sheetIndex);
-  if (range) return formulaRangeValueMatrix(range).map((row) => row.map(formulaTruthyValue));
-  return [[formulaTruthyValue(formulaArgumentScalarValue(text, sheet, sheetIndex))]];
+  if (range) return formulaRangeValueMatrix(range);
+  if (text.startsWith("{")) return formulaArgumentMatrix(text, sheet, sheetIndex);
+  return [[formulaArgumentScalarValue(text, sheet, sheetIndex)]];
 }
 
 
@@ -497,7 +497,9 @@ function combineFormulaFilterIncludeMatrices(matrices, mode = "and") {
   const width = Math.max(1, ...normalized.flatMap((matrix) => matrix.map((row) => row.length)));
   return Array.from({ length: height }, (_row, rowIndex) =>
     Array.from({ length: width }, (_col, colIndex) => {
-      const values = normalized.map((matrix) => formulaTruthyValue(formulaMatrixValueAt(matrix, rowIndex, colIndex)));
+      const values = normalized.map((matrix) => includeFlag(formulaMatrixValueAt(matrix, rowIndex, colIndex)));
+      const error = values.find((value) => value instanceof CellError);
+      if (error) return error;
       return mode === "or" ? values.some(Boolean) : values.every(Boolean);
     }),
   );
@@ -574,37 +576,6 @@ function formulaTruthyValue(value) {
   const number = Number(String(raw).trim());
   if (Number.isFinite(number)) return number !== 0;
   return String(raw).trim().toLocaleLowerCase() === "true";
-}
-
-
-
-function filterFormulaMatrix(data, include, ifEmptyValue = undefined) {
-  const height = data.length;
-  const width = Math.max(0, ...data.map((row) => row.length));
-  const includeHeight = include.length;
-  const includeWidth = Math.max(0, ...include.map((row) => row.length));
-  for (const row of include) {
-    const error = row.find(v => v instanceof CellError);
-    if (error) return [[error]];
-  }
-  let result = [];
-  if (includeHeight === height && includeWidth === 1) {
-    result = data.filter((_row, rowIndex) => formulaTruthyValue(include[rowIndex]?.[0]));
-  } else if (includeHeight === 1 && includeWidth === width) {
-    const keptColumns = [];
-    for (let colIndex = 0; colIndex < width; colIndex += 1) {
-      if (formulaTruthyValue(include[0]?.[colIndex])) keptColumns.push(colIndex);
-    }
-    result = data.map((row) => keptColumns.map((colIndex) => row[colIndex]));
-  } else if (includeHeight === height && includeWidth === width && width === 1) {
-    result = data.filter((_row, rowIndex) => formulaTruthyValue(include[rowIndex]?.[0]));
-  } else if (includeHeight === height && includeWidth === width && height === 1) {
-    result = [data[0].filter((_value, colIndex) => formulaTruthyValue(include[0]?.[colIndex]))];
-  } else {
-    result = [[new CellError(ErrorType.VALUE)]];
-  }
-  if (result.length && Math.max(0, ...result.map((row) => row.length)) > 0) return result;
-  return [[ifEmptyValue === undefined ? calculationError() : ifEmptyValue]];
 }
 
 
@@ -691,78 +662,6 @@ function tocolFormulaMatrix(data, ignore = 0, scanByColumn = false) {
 function torowFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
   return values.length ? [values] : [[calculationError()]];
-}
-
-
-
-function uniqueFormulaMatrix(data, byCol = false, exactlyOnce = false) {
-  if (!byCol) {
-    const counts = new Map();
-    data.forEach((rowData) => counts.set(webSheetFormulaRowKey(rowData), (counts.get(webSheetFormulaRowKey(rowData)) || 0) + 1));
-    const seen = new Set();
-    const rows = [];
-    for (const rowData of data) {
-      const key = webSheetFormulaRowKey(rowData);
-      if (exactlyOnce && counts.get(key) !== 1) continue;
-      if (!exactlyOnce && seen.has(key)) continue;
-      seen.add(key);
-      rows.push(rowData);
-    }
-    return rows.length ? rows : [["#N/A"]];
-  }
-  const width = Math.max(0, ...data.map((rowData) => rowData.length));
-  const columns = Array.from({ length: width }, (_item, colIndex) => data.map((rowData) => rowData[colIndex]));
-  const counts = new Map();
-  columns.forEach((column) => counts.set(webSheetFormulaRowKey(column), (counts.get(webSheetFormulaRowKey(column)) || 0) + 1));
-  const seen = new Set();
-  const uniqueColumns = [];
-  for (const column of columns) {
-    const key = webSheetFormulaRowKey(column);
-    if (exactlyOnce && counts.get(key) !== 1) continue;
-    if (!exactlyOnce && seen.has(key)) continue;
-    seen.add(key);
-    uniqueColumns.push(column);
-  }
-  return uniqueColumns.length ? data.map((_row, rowIndex) => uniqueColumns.map((column) => column[rowIndex])) : [["#N/A"]];
-}
-
-
-
-function sortFormulaMatrix(data, sortIndex = 1, sortOrder = 1, byCol = false) {
-  const order = Number(sortOrder) < 0 ? -1 : 1;
-  const index = Math.max(0, Math.trunc(Number(sortIndex) || 1) - 1);
-  if (!byCol) {
-    return [...data].sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-  }
-  const width = Math.max(0, ...data.map((rowData) => rowData.length));
-  const columns = Array.from({ length: width }, (_item, colIndex) => data.map((rowData) => rowData[colIndex]));
-  columns.sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-  return data.map((_row, rowIndex) => columns.map((column) => column[rowIndex]));
-}
-
-
-
-function sortByFormulaMatrix(data, descriptors = []) {
-  const normalized = normalizeFormulaMatrix(data);
-  const activeDescriptors = descriptors.length
-    ? descriptors.map((descriptor) => ({
-        data: normalizeFormulaMatrix(descriptor.data),
-        order: Number(descriptor.order) < 0 ? -1 : 1,
-      }))
-    : [{ data: normalized.map((row) => [row[0]]), order: 1 }];
-  return normalized
-    .map((row, index) => ({ row, index }))
-    .sort((left, right) => {
-      for (const descriptor of activeDescriptors) {
-        const comparison = webSheetFormulaCompareForSort(
-          formulaMatrixValueAt(descriptor.data, left.index, 0),
-          formulaMatrixValueAt(descriptor.data, right.index, 0),
-        );
-        if (comparison !== 0) return comparison * descriptor.order;
-      }
-      return left.index - right.index;
-    })
-    .map((entry) => entry.row);
 }
 
 
@@ -3484,7 +3383,6 @@ export {
   exportStandaloneHtml,
   exportWorkbookMetadataToExcel,
   fileNameWithExtension,
-  filterFormulaMatrix,
   forceSyncHorizontalScrollbarFromHost,
   formatDateForFormat,
   formatElapsedTimeForFormat,
@@ -3575,8 +3473,6 @@ export {
   shouldPickStandaloneQuickSaveTarget,
   shouldRequireStandaloneDirectSave,
   shouldUseSourceSaveTypeForCurrentDocument,
-  sortByFormulaMatrix,
-  sortFormulaMatrix,
   splitFormulaComparisonExpression,
   standaloneCellIsStyleOnly,
   standaloneImageAssetCanUseGzip,
@@ -3605,7 +3501,6 @@ export {
   torowFormulaMatrix,
   transposeFormulaMatrix,
   trimNumber,
-  uniqueFormulaMatrix,
   updateHorizontalScrollbar,
   updateSaveAsLocationUi,
   visibleColumnRange,

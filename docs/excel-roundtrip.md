@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Sorting, filtering and deduplicating arrays
+
+Run `node --test scripts/tests/excel-array-records.test.mjs` after building. The fixtures compare the live grid with typed OOXML caches, native formulas, spill bounds and reopened values.
+
+- [SORT](https://support.microsoft.com/en-us/excel/functions/sort-function) and [SORTBY](https://support.microsoft.com/en-us/excel/functions/sortby-function) preserve omitted arguments. Validate every field, order and key orientation before applying a single permutation to the full records. Test [multiple sort fields](https://www.myonlinetraininghub.com/excel-functions/excel-sort-function) with conflicting directions and ties. The [Excel sort order](https://support.microsoft.com/en-gb/excel/sort-data-in-a-range-or-table-in-excel) keeps numbers, text, logical values and errors distinct and puts blank keys last in either direction.
+- [FILTER](https://support.microsoft.com/en-us/excel/functions/filter-function) propagates errors in the include vector. Check that an invalid mask cannot publish a partial list or activate the empty-result branch. The tests cover logical and numeric masks, text, actual empty cells and array-valued fallbacks.
+- [UNIQUE](https://support.microsoft.com/en-us/excel/functions/unique-function) uses typed row or column identities. Include separators inside text, repeated composite keys, literal error-like strings and distinct error codes.
+- Save and reopen each step while changing source data, filter flags and sort directions. Verify direct references, spill consumers, undo, recovery, blocked spills and export rejection with damaged formula or follower data. Recalculate the 15 scalar controls in a separate Calc process with caches removed. Check mixed types, text mask coercion and dynamic references separately in desktop Excel.
+
 ## Reshaping dynamic arrays
 
 Run `node --test scripts/tests/excel-reshape.test.mjs` after building. Compare rendered values, types, stored array bounds and dependent formulas on both sides of each save.

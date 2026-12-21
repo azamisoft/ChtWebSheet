@@ -1,3 +1,4 @@
+import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "../formula/array-records.js";
 import { reshapeArray } from "../formula/array-reshape.js";
 import { matrixFormula } from "../formula/array-context.js";
 import { textSplitFormulaMatrix } from "../formula/text-delimiters.js";
@@ -244,7 +245,6 @@ import {
   displayValue,
   displayWorkbookNumber,
   excelCompatibleFormulaValue,
-  filterFormulaMatrix,
   forceSyncHorizontalScrollbarFromHost,
   formulaFilterIncludeMatrix,
   formulaLambdaEvaluate,
@@ -259,12 +259,9 @@ import {
   scanLambdaFormulaMatrix,
   sequenceFormulaMatrix,
   shouldHideZeroValueForSheet,
-  sortByFormulaMatrix,
-  sortFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   transposeFormulaMatrix,
-  uniqueFormulaMatrix,
   updateHorizontalScrollbar,
   visibleGridRange,
   vstackFormulaMatrices,
@@ -3427,7 +3424,7 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
     for (let index = 1; index < args.length; index += 2) {
       descriptors.push({
         data: formulaArgumentMatrix(args[index], sheet, sheetIndex),
-        order: formulaArgumentNumberValue(args[index + 1], sheet, sheetIndex, 1),
+        order: formulaArgumentScalarValue(args[index + 1], sheet, sheetIndex),
       });
     }
     return { supported: true, data: sortByFormulaMatrix(sourceData, descriptors) };
@@ -3467,8 +3464,8 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
     supported: true,
     data: sortFormulaMatrix(
       sourceData,
-      formulaArgumentNumber(args[1], 1),
-      formulaArgumentNumber(args[2], 1),
+      args[1]?.trim() ? formulaArgumentMatrix(args[1], sheet, sheetIndex) : undefined,
+      args[2]?.trim() ? formulaArgumentMatrix(args[2], sheet, sheetIndex) : undefined,
       formulaArgumentBoolean(args[3], false),
     ),
   };
