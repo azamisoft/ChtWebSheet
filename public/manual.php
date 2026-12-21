@@ -5,7 +5,7 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cht WebSheet マニュアル | 株式会社CHT</title>
-    <meta name="description" content="Cht WebSheet の概要とCWS ランタイムを案内します。" />
+    <meta name="description" content="Cht WebSheet の概要、CWS Agent の使い方、RAG データのエクスポート、CWS ランタイムを案内します。" />
     <style>
       :root {
         --hd-left-bt-color: #00c41a;
@@ -533,6 +533,194 @@
         }
       }
 
+      .cws-agent-sec {
+        background: #fff;
+      }
+
+      .cws-agent-intro {
+        max-width: 980px;
+        margin: 0 auto;
+      }
+
+      .cws-agent-lead {
+        margin-bottom: 0;
+        font-size: 16px;
+        line-height: 1.9;
+      }
+
+      .cws-agent-grid {
+        display: grid;
+        gap: 18px;
+        margin-top: 26px;
+      }
+
+      .cws-agent-card {
+        padding: 20px 20px 18px;
+        border: 1px solid #d7ddee;
+        background: #f7f8fc;
+      }
+
+      .cws-agent-card h3 {
+        margin: 0 0 12px;
+        color: var(--blue1);
+        font-size: 18px;
+        font-weight: 700;
+        line-height: 1.5;
+      }
+
+      .cws-agent-card p,
+      .cws-agent-card li {
+        color: #3a4458;
+        font-size: 14px;
+        line-height: 1.85;
+      }
+
+      .cws-agent-card p {
+        margin: 0;
+      }
+
+      .cws-agent-card p + p {
+        margin-top: 10px;
+      }
+
+      .cws-agent-card .cws-install-steps {
+        margin-bottom: 0;
+      }
+
+      .cws-agent-card b {
+        color: #19233d;
+      }
+
+      .cws-agent-buttons {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        vertical-align: middle;
+      }
+
+      .cws-agent-ui {
+        display: inline-block;
+        padding: 0 8px;
+        border: 1px solid #c3cbe3;
+        border-radius: 6px;
+        background: #fff;
+        color: #19233d;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.7;
+        white-space: nowrap;
+      }
+
+      .cws-agent-note {
+        margin-top: 22px;
+        padding: 14px 18px;
+        border: 1px solid #f0c48a;
+        background: #fff8ec;
+        color: #5b3a0a;
+        font-size: 14px;
+        line-height: 1.85;
+      }
+
+      .cws-agent-note strong {
+        display: block;
+        margin-bottom: 4px;
+      }
+
+      .cws-agent-cta {
+        margin-top: 22px;
+      }
+
+      @media (min-width: 768px) {
+        .cws-agent-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      .cws-rag-lead {
+        margin-bottom: 0;
+        color: #fff;
+        font-size: 16px;
+        line-height: 1.9;
+      }
+
+      .cws-rag-sec .cws-agent-card {
+        border-color: #fff;
+        background: #fff;
+      }
+
+      .cws-rag-path {
+        display: inline-block;
+        margin-bottom: 10px;
+        padding: 2px 10px;
+        border-radius: 6px;
+        background: #eef1f9;
+        color: #19233d;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.8;
+      }
+
+      .cws-rag-files {
+        display: grid;
+        gap: 10px;
+        margin: 0;
+      }
+
+      .cws-rag-files dt {
+        color: #19233d;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      .cws-rag-files dt code {
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: #eef1f9;
+        color: var(--blue1);
+        font-size: 13px;
+      }
+
+      .cws-rag-files dd {
+        margin: 2px 0 0;
+        color: #3a4458;
+        font-size: 14px;
+        line-height: 1.85;
+      }
+
+      .cws-rag-units {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 10px 0 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .cws-rag-units li {
+        padding: 2px 10px;
+        border: 1px solid #c3cbe3;
+        border-radius: 999px;
+        background: #f7f8fc;
+        color: #19233d;
+        font-size: 13px;
+        line-height: 1.7;
+      }
+
+      .cws-rag-note {
+        margin-top: 22px;
+        padding: 14px 18px;
+        border: 1px solid rgba(255, 255, 255, 0.7);
+        background: rgba(255, 255, 255, 0.14);
+        color: #fff;
+        font-size: 14px;
+        line-height: 1.85;
+      }
+
+      .cws-rag-note strong {
+        display: block;
+        margin-bottom: 4px;
+      }
+
       .cws-manual-anchor {
         display: block;
         height: 0;
@@ -587,9 +775,11 @@
       <fieldset id="radio-js" class="linkRadio cws-download-nav">
         <input type="radio" id="radio-cws1" name="cws-download-radio" value="#about" checked /><label for="radio-cws1">ChtWebSheetとは</label>
         <input type="radio" id="radio-cws2" name="cws-download-radio" value="#concept" /><label for="radio-cws2">コンセプト</label>
+        <input type="radio" id="radio-cws6" name="cws-download-radio" value="#agent" /><label for="radio-cws6">CWS Agent</label>
+        <input type="radio" id="radio-cws7" name="cws-download-radio" value="#rag" /><label for="radio-cws7">RAG 出力</label>
         <input type="radio" id="radio-cws3" name="cws-download-radio" value="#download" /><label for="radio-cws3">ダウンロード</label>
         <input type="radio" id="radio-cws4" name="cws-download-radio" value="#source" /><label for="radio-cws4">ソースコード</label>
-        <input type="radio" id="radio-cws5" name="cws-download-radio" value="https://chtec.co.jp/product/list/" /><label for="radio-cws5">他の製品</label>
+        <input type="radio" id="radio-cws5" name="cws-download-radio" value="https://chtec.co.jp/product/" /><label for="radio-cws5">他の製品</label>
       </fieldset>
     </div>
 
@@ -675,6 +865,122 @@
 編集してよい範囲は script#websheet-model 内の JSON だけです。
 詳細ガイドは meta[name="cws:guide"] または script#cws-ai-instructions.guideUrl の URL を参照してください。</pre>
                       <p class="cws-ai-guide-link"><a href="/cws/ai/cws-html-guide-v1.json" data-cws-guide-url>AI guide JSON を開く</a></p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div id="agent" class="cws-manual-anchor"></div>
+            <section class="srv_sec prd_sec cws-agent-sec page-section">
+              <div class="contains-frm">
+                <div class="contains-wrap">
+                  <div class="cws-agent-intro load-in-up">
+                    <h2 class="h2org">CWS Agent（AI アシスタント）</h2>
+                    <p class="cws-agent-lead">CWS Agent は、Cht WebSheet の画面から使える AI アシスタントです。開いているブックの内容を読み取り、チャットで伝えた依頼に沿って、セルや表、図をブック上で直接修正します。どのセルを直すかを指定する必要はなく、変更内容はプレビューで確かめられます。CHT のオフィスツール群 ChtWebBook 向けの CWB Agent のうち、Cht WebSheet に対応したものです。</p>
+
+                    <div class="cws-agent-grid">
+                      <article class="cws-agent-card">
+                        <h3>できること</h3>
+                        <p><b>ブックの内容についての質問</b>　シートを読み取って質問に答えます。回答に出てくる数値は、ブックから読み取った値や集計・計算した結果に限られます。</p>
+                        <p><b>セルや表の修正</b>　「注文のキャンセル期限を 15 分に短縮して。ほかのルールはそのままで」のように頼むと、見出しを手がかりに該当するセルを見つけて修正します。</p>
+                        <p><b>設計書や図の作成</b>　仕様書などのファイルを添付すると、その内容をもとに表形式の文書を作成します。フロー図などの図は、四角形や矢印、コネクタといった、あとから編集できる図形で描きます（添付は 1 ファイル 10MB、合計 25MB まで）。</p>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>使い方</h3>
+                        <ol class="cws-install-steps">
+                          <li><a href="https://chtec.co.jp/cws/">Cht WebSheet</a> でブックを開きます（Excel ファイルや CWS HTML を開くか、新しいブックを作成します）。</li>
+                          <li>画面右下の吹き出しのアイコン（<span class="cws-agent-ui">AI</span> ボタン）を押して、CWS Agent のパネルを開きます。</li>
+                          <li>初めての場合は「登録」を選び、メールアドレスとパスワードを入力します。メールで届く確認コードを入力すると登録が完了します。2 回目からは「ログイン」を使います。</li>
+                          <li>チャット欄に依頼を入力して送信します。必要に応じてファイルを添付します。</li>
+                          <li>変更内容をブック上のプレビューで確認します（次の項目を参照）。</li>
+                        </ol>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>変更の確認と適用</h3>
+                        <p>AI による変更は、まずブック上にプレビューとして表示されます。<span class="cws-agent-ui">押して変更前を確認</span> を押している間は変更前のブックが表示され、離すとプレビューに戻ります。</p>
+                        <p>検証を通って完了した作業は、そのままブックに反映されます。確定前の変更が残っているときは <span class="cws-agent-ui">この変更を適用</span> で反映します。</p>
+                        <p>作業が途中で止まったときは、未完了の項目と途中結果が表示されます。<span class="cws-agent-buttons"><span class="cws-agent-ui">適用</span><span class="cws-agent-ui">キャンセル</span></span> のどちらかを選ぶと、途中結果を残すか、依頼前の状態に戻すかを決められます。要件が変わったら、同じブックの上で続けて依頼できます。</p>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>会話と設定</h3>
+                        <p><b>セッション</b>　パネル左上のアイコンから、会話（セッション）の新規作成・切り替え・名前の変更・削除ができます。会話は標準でブックごとに分かれます（設定の「ブック別セッション」）。</p>
+                        <p><b>接続先</b>　設定（歯車のアイコン）では、AI の接続先を「CHT AI API」（標準）、「OpenAI API」、「OpenAI 互換 API」から選べます。OpenAI API と OpenAI 互換 API では、ご自身の API Key とモデル ID を入力します。料金はその API Key に請求され、CHT の利用枠は消費しません。</p>
+                        <p><b>利用枠</b>　パネルの右下に、CHT AI API の残りの Token 利用枠が表示されます。</p>
+                      </article>
+                    </div>
+
+                    <div class="cws-agent-note">
+                      <strong>ご注意</strong>
+                      Cht WebSheet の通常の編集では、ブックをネットワーク上に保存しません。CWS Agent を使うと、依頼内容、処理に必要なブックの情報、添付ファイルが、CHT のサーバーを経由して選択した AI サービスへ送られます。AI による変更は、プレビューで確認してから適用してください。
+                    </div>
+
+                    <div class="cws-agent-cta">
+                      <a class="cws-start-trial-button" href="https://chtec.co.jp/cws/"><i class="fa-solid fa-arrow-up-right-from-square"></i>Cht WebSheet を開いて CWS Agent を使う</a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div id="rag" class="cws-manual-anchor"></div>
+            <section class="srv_sec prd_sec cws-rag-sec bgblue page-section">
+              <div class="contains-frm">
+                <div class="contains-wrap">
+                  <div class="cws-agent-intro load-in-up">
+                    <h2 class="h2org">RAG データのエクスポート</h2>
+                    <p class="cws-rag-lead">Cht WebSheet は、ブックの内容を RAG（検索拡張生成）に取り込むためのデータとして書き出せます。書き出すときに、シートの見出し、表、図の構造を読み取り、意味のまとまりごとに切り分けます。切り分けた単位（ユニット）がそのまま RAG のチャンクになるため、取り込む側で文字数によって切り直す必要はありません。処理はすべてブラウザーの中で行い、ファイルをサーバーへ送信しません。</p>
+
+                    <div class="cws-agent-grid">
+                      <article class="cws-agent-card">
+                        <h3>開いているブックを書き出す</h3>
+                        <span class="cws-rag-path">ファイル ＞ RAG データをエクスポート</span>
+                        <p>編集中のブックを、未保存の変更も含めて <b>&lt;ファイル名&gt;.rag.zip</b> として書き出します。ブックの保存先やファイル名は変わりません。</p>
+                        <p>ファイル名と出力先を選んで「エクスポート」を押します。出力先を「参照…」で選ばない場合は、ブラウザーのダウンロード先に保存されます。画面の表示言語は日本語・中文・English から選べます。</p>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>複数のファイルをまとめて書き出す</h3>
+                        <span class="cws-rag-path">Tools ＞ RAG データを一括エクスポート</span>
+                        <p>ファイルまたはフォルダー（標準でサブフォルダーを含む）と出力フォルダーを選び、「エクスポート」を押します。対象は CWS HTML（.html / .htm）と Excel（.xls / .xlsx / .xlsm）で、ファイルごとに ZIP を 1 つ出力します。</p>
+                        <p>同じ名前のファイルは連番を付けて区別し、既存のファイルは上書きしません。失敗したファイルがあっても、残りのファイルの処理は続きます。保存済みの内容と、保存されている数式の計算結果を使います。</p>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>ZIP の中身</h3>
+                        <dl class="cws-rag-files">
+                          <div>
+                            <dt><code>&lt;名前&gt;.units.jsonl</code>　検索用データ</dt>
+                            <dd>1 行が 1 ユニット（チャンク）です。本文、検索用のテキスト、元のシート・セル範囲・図形の位置、抽出時の情報を持ちます。ベクトルデータベースにはこのファイルを取り込みます。</dd>
+                          </div>
+                          <div>
+                            <dt><code>&lt;名前&gt;.units.md</code>　閲覧用ドキュメント</dt>
+                            <dd>書き出した内容を人が確かめるための Markdown です。フロー図とシーケンス図は Mermaid 形式で記述します。</dd>
+                          </div>
+                        </dl>
+                      </article>
+
+                      <article class="cws-agent-card">
+                        <h3>切り分けのルール</h3>
+                        <p>ユニットは、次の種類に分かれます。表は表のまま、図は Mermaid の図として、それぞれ 1 つのユニットになります。</p>
+                        <ul class="cws-rag-units">
+                          <li>ブックの構成</li>
+                          <li>見出しごとのセクション</li>
+                          <li>表</li>
+                          <li>図（フロー図・シーケンス図）</li>
+                          <li>図形内のテキスト</li>
+                          <li>画像</li>
+                        </ul>
+                        <p style="margin-top: 12px;">取り消し線が付いた内容と、非表示のシート・行・列・図形は除外します。</p>
+                      </article>
+                    </div>
+
+                    <div class="cws-rag-note">
+                      <strong>要確認の表示について</strong>
+                      構造を判断できない部分は、推測で変換せずに原文のまま残し、完了時のメッセージと出力ファイルに「要確認」として示します（構造が未確定の領域、接続を確認できない線、内容を読み取れない画像など）。画像内の文字は読み取りません。
                     </div>
                   </div>
                 </div>
