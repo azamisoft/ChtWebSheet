@@ -102,7 +102,7 @@ function rangeOperand(text, spillOnly = false) {
           // A colon with a calculated endpoint has already become a
           // reference-producing call by the final graph compilation pass.
           const name = token.slice(0, -1).trim().toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "");
-          if (["CWSRANGE", "CWSOFFSET", "CWSINDEX", "INDIRECT"].includes(name) ||
+          if (axis || ["CWSRANGE", "CWSOFFSET", "CWSINDEX", "INDIRECT"].includes(name) ||
               mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
         }
       }
@@ -112,6 +112,10 @@ function rangeOperand(text, spillOnly = false) {
     } else if (!spillOnly && (token === "{" || token.includes(":"))) return true;
   }
   return false;
+}
+
+export function axisFormula(text) {
+  return /^=\s*(?:ROW|COLUMN)\s*\(/i.test(text);
 }
 
 export function spillOperand(text) {
@@ -271,6 +275,12 @@ export function compileReferenceCall(name, args, context, tools) {
   if (name === "IF") {
     if (args.length < 2 || args.length > 3 || !args.includes("")) return null;
     return "IF(" + args.map((s) => s || "0").join(",") + ")";
+  }
+  if (name === "ROW" || name === "COLUMN") {
+    // A static address only depends on sheet structure. A computed one
+    // still needs the graph edges to its selectors and spill anchor.
+    if (args.length !== 1 || !args[0] || !resolve(args[0])) return null;
+    return "CWS" + name + "(" + args[0] + ")";
   }
   if (name === "INDIRECT") {
     // Never evaluate text as a formula. Only reference syntax is eligible.

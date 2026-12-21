@@ -107,11 +107,17 @@ export function hasArrayResults(sheet) {
 export function clearSheetArrays(sheet) {
   matrices.delete(sheet);
 }
+// A pending replacement must not inherit its predecessor's evaluation mode.
+export function arrayMaster(sheet, address) {
+  const key = address.row + 1 + ":" + (address.col + 1);
+  const edit = pending.get(sheet);
+  const cell = sheet?.cells?.[key];
+  return edit?.key === key && edit.source !== cell?.formula ? { formula: edit.source } : cell;
+}
 export function arrayTarget(sheet, address, name) {
   if (!sheet) return null;
   const key = address.row + 1 + ":" + (address.col + 1);
-  const edit = pending.get(sheet);
-  const source = edit?.key === key ? edit.source : sheet.cells?.[key]?.formula;
+  const source = arrayMaster(sheet, address)?.formula;
   if (!source) return null;
   if (name !== "CWSMATRIX") {
     if (!new RegExp("^=\\s*(?:_xlfn\\.)?" + name + "\\s*\\(", "i").test(source)) return null;

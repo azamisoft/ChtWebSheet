@@ -1,3 +1,4 @@
+import { axisFormula, spillOperand } from "../formula/reference-compiler.js";
 import { decodeCellText } from "./excel-cell-text.js";
 import { shiftConditionReferences } from "./excel-conditions.js";
 import { activeTable } from "./table-state.js";
@@ -745,6 +746,10 @@ function worksheetToModel(
             bounds.bottom <= EXCEL_MAX_ROWS && bounds.right <= EXCEL_MAX_COLS) {
           arrayMasters.push({ cell: cellModel, bounds, ref: cell.value.ref });
         }
+      } else if (cellModel.formula && axisFormula(cellModel.formula) && !spillOperand(cellModel.formula)) {
+        // Pre-dynamic Excel intersected a top-level ROW/COLUMN implicitly.
+        // Keep the original formula text and its scalar evaluation mode.
+        cellModel.excelImplicitAxis = true;
       }
       const reading = phoneticsByCell[cellKey(rowNumber, colNumber)];
       if (reading) {

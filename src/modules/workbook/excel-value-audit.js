@@ -267,7 +267,8 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           const value = api.expectedCache?.(sheet, cell);
           const singleMaster = singleCellMaster(sheet, cell, value);
           if (cell.excelArray?.formula === cell.formula && !singleMaster) loss(key, "array " + cell.excelArray.ref);
-          const ref = singleMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
+          const ref = singleMaster || (api.arrayFormula?.(cell.formula, index) ?? scalarArrayFormula(cell.formula))
+            ? key + ":" + key : undefined;
           if (ref) arrays = true;
           if (ref || value !== undefined || formula !== undefined)
             expected.set(key, { formula, value, ref, blocked: blockedMaster(sheet, cell), kind: "formula cache" });

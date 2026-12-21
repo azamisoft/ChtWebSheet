@@ -1,4 +1,4 @@
-import { containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
+import { axisFormula, containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { restoreFontSizes } from "./excel-font-sizes.js";
 import {rememberBinary} from "./excel-binary.js";
@@ -3342,7 +3342,7 @@ function restoreArrayFollowers(model, masters) {
         if (!/^=CWSMATRIX\(/i.test(compiled)) continue;
       }
       if (bounds.bottom > row || bounds.right > col) ranges.push(bounds);
-      else if (!referenceCall(formula) && !spillOperand(formula)) continue;
+      else if (!axisFormula(formula) && !referenceCall(formula) && !spillOperand(formula)) continue;
       cell.excelArray = { formula, ref };
     }
     if (!ranges.length) return;

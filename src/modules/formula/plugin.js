@@ -1979,32 +1979,36 @@ function createWebSheetFormulaPluginClass() {
   }
 
   row(ast, state) {
-    const args = ast.args || [];
-    if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
-    if (!args.length) return Number(state.formulaAddress?.row || 0) + 1;
-    const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
-    if (ref) return ref.top;
-    const position = referencePosition(this,args[0],state);
-    if (position?.spill && position.height > 1)
-      return SimpleRangeValue.onlyValues(Array.from({ length: position.height }, (_, i) => [position.row + i + 1]));
-    if (position) return position instanceof CellError ? position : position.row + 1;
-    return this.runFunction(args, state, this.metadata("ROW"), (value) => {
-      if (value instanceof SimpleRangeValue) return 1;
-      return webSheetFormulaError(ErrorType.VALUE);
-    });
+    return this.referenceAxis(ast, state, "ROW");
   }
 
   column(ast, state) {
+    return this.referenceAxis(ast, state, "COLUMN");
+  }
+
+  referenceAxis(ast, state, name, mode = "values") {
     const args = ast.args || [];
     if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
-    if (!args.length) return Number(state.formulaAddress?.col || 0) + 1;
-    const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
-    if (ref) return ref.left;
-    const position = referencePosition(this,args[0],state);
-    if (position?.spill && position.width > 1)
-      return SimpleRangeValue.onlyValues([Array.from({ length: position.width }, (_, i) => position.col + i + 1)]);
-    if (position) return position instanceof CellError ? position : position.col + 1;
-    return this.runFunction(args, state, this.metadata("COLUMN"), (value) => {
+    const vertical = name === "ROW";
+    const axis = vertical ? "row" : "col";
+    if (!args.length) return (state.formulaAddress?.[axis] ?? 0) + 1;
+
+    // Project the resolved rectangle onto one axis. The values inside it
+    // (including errors) do not participate in coordinate arithmetic.
+    const position = referencePosition(this, args[0], state);
+    if (position instanceof CellError) return position;
+    if (position) {
+      const first = position[axis] + 1;
+      const length = vertical ? position.height : position.width;
+      if (mode === "first" || !(length > 1)) return first;
+      const materialize = () => vertical
+        ? Array.from({ length }, (_, i) => [first + i])
+        : [Array.from({ length }, (_, i) => first + i)];
+      // Test the destination before allocating e.g. every row of A:A.
+      if (mode === "spill") return { height: vertical ? length : 1, width: vertical ? 1 : length, materialize };
+      return SimpleRangeValue.onlyValues(materialize());
+    }
+    return this.runFunction(args, state, this.metadata(name), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
       return webSheetFormulaError(ErrorType.VALUE);
     });

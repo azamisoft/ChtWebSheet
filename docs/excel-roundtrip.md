@@ -10,6 +10,17 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## ROW and COLUMN across reference types
+
+After building, run `node --test scripts/tests/excel-axis-arrays.test.mjs`.
+
+- A rectangle spanning B2:C4 yields the row numbers **2, 3, 4** down the sheet and the column numbers **2, 3** across it. The same values spilled into E2:F4 have column numbers **5, 6**. The suite checks 68 expressions over 12 equivalent data sources, including table selectors, names, INDIRECT, spill references and quoted worksheet names.
+- A fixed address depends on sheet structure. A runtime address also depends on its selectors. The coordinate functions can read the location of an error cell or their own address without evaluating the contents. A missing reference still propagates its error.
+- Bare ROW and COLUMN formulas imported as ordinary scalar records retain implicit intersection. Explicit SINGLE, array records and newly entered formulas exercise distinct evaluation paths. Only a live array owns followers. Resize, block, cancel export, reopen, clear, undo and redo all check the displayed result against the saved worksheet. Off-grid destinations are rejected before building the vector.
+- LibreOffice recalculates a subset of 49 compatible formula cells after removing cached answers. These include 18 calculations where a table field feeds a numeric expression inside a reduction. A single current-row field remains scalar. Name checks distinguish workbook and worksheet bindings, including a local variable that shadows an array name. The browser and XML assertions cover Excel-specific spill syntax. Desktop Excel remains a separate check.
+
+See Microsoft's [ROW](https://support.microsoft.com/en-us/excel/functions/row-function), [COLUMN](https://support.microsoft.com/en-us/excel/functions/column-function) and [implicit intersection](https://support.microsoft.com/en-us/excel/excel-functions-that-return-ranges-or-arrays) documentation.
+
 ## INDIRECT with table fields and repeated sheet qualifiers
 
 After building, run `node --test scripts/tests/excel-indirect-tables.test.mjs`.

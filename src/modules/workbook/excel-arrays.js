@@ -4,12 +4,12 @@ import { relationships, relation, relsPath, contentType, serialize } from "./exc
 
 // Excel distinguishes dynamic array masters from legacy CSE arrays through
 // the cell metadata index. All of our dynamic masters share a single record.
-export async function markDynamicArrays(zip, model, types) {
+export async function markDynamicArrays(zip, model, types, arrayFormula) {
   let any = false;
   for (let i = 0; i < model.sheets.length; i++) {
     const sheet = model.sheets[i];
     if (!hasArrayResults(sheet) && !Object.values(sheet.cells || {}).some(
-      cell => cell?.formula && (scalarArrayFormula(cell.formula) || matrixFormula(cell.formula))
+      cell => cell?.formula && ((arrayFormula?.(cell.formula, i) ?? scalarArrayFormula(cell.formula)) || matrixFormula(cell.formula))
     )) continue;
     const path = "xl/worksheets/sheet" + (i + 1) + ".xml";
     const source = await zip.file(path).async("text");

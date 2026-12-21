@@ -8,7 +8,7 @@ import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning} from ".
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
-import { buildFormulaEngine } from "./formulas-and-sheet-tabs.js";
+import { buildFormulaEngine, excelArrayFormulaCheck } from "./formulas-and-sheet-tabs.js";
 import { excelReport, refreshManualResults, liveFormulaResult } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2988,7 +2988,8 @@ async function buildExcelWorkbookFromModel(model, report, pivots = []) {
   await loadExcelJsModule();
   const workbook = new ExcelJS.Workbook();
   exportWorkbookMetadataToExcel(model, workbook);
-  const exportOptions = { date1904: workbookUses1904DateSystem(model), report, pivots, model };
+  const exportOptions = { date1904: workbookUses1904DateSystem(model), report, pivots, model,
+    arrayFormula: excelArrayFormulaCheck(model) };
   const tableNames = new Set();
   for (const [index, sheet] of (model?.sheets || []).entries()) {
     const view = excelWorksheetView(sheet, index);
@@ -3004,7 +3005,7 @@ async function buildExcelWorkbookFromModel(model, report, pivots = []) {
     exportSheetOutlineToExcel(sheet, worksheet);
     exportSheetDimensionsToExcel(sheet, worksheet);
     exportSheetTablesToExcel(sheet, worksheet, tableNames, exportOptions);
-    exportSheetCellsToExcel(sheet, worksheet, exportOptions);
+    exportSheetCellsToExcel(sheet, worksheet, exportOptions, index);
     exportSheetMergesToExcel(sheet, worksheet);
     await exportSheetImagesToExcel(sheet, workbook, worksheet,report);
     exportSheetProtectionToExcel(sheet, worksheet);

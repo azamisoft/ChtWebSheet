@@ -2771,7 +2771,10 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   if (options.operation && typeof options.operationValue === "number" && options.operationValue !== content) {
     cell.excelSerial = { raw: content, value: options.operationValue, mac: workbookUses1904DateSystem(), format: cell.numFmt };
   }
-  if (nextFormula !== cell.formula) delete cell.excelArray;
+  if (nextFormula !== cell.formula) {
+    delete cell.excelArray;
+    delete cell.excelImplicitAxis;
+  }
   if (options.inferredFormat) {
     cell.numFmt = options.inferredFormat;
     cell.inferredFormat = options.inferredFormat;

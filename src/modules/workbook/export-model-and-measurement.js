@@ -2092,7 +2092,7 @@ function uniqueExcelTableName(value, usedNames = new Set()) {
 
 
 
-function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
+function exportSheetCellsToExcel(sheet, worksheet, options = {}, sheetIndex) {
   const sheetId = getSheetId(sheet.name);
   // HTML stores formatted blanks as ranges. Only visit their covered cells,
   // and leave any values already created by Excel tables alone.
@@ -2122,7 +2122,7 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
     // ExcelJS's formula value getter drops falsy results when copying.
     // The result getter preserves 0, false, and the empty string.
     const result = anchor.result;
-    if (!data && !scalarArrayFormula(cell.formula) && !singleCellMaster(sheet, cell, result)) continue;
+    if (!data && !(options.arrayFormula?.(cell.formula, sheetIndex) ?? scalarArrayFormula(cell.formula)) && !singleCellMaster(sheet, cell, result)) continue;
     anchor.value = {formula: anchor.formula, result, shareType:"array", ref:anchor.address+":"+end};
     // An unverified master cannot certify any of its derived caches.
     if (result === undefined || !data) continue;

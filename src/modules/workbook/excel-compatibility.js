@@ -21,6 +21,7 @@ import { writePivotLayouts, readPivotLayouts, adoptLocalPivots } from "./excel-p
 import { readTableSlicers,writeTableSlicers } from "./excel-slicer-writer.js";
 import { writeNewPivots } from "./excel-pivot-writer.js";
 import { capturePivots, restorePivots } from "./excel-pivots.js";
+import { excelArrayFormulaCheck } from "./formulas-and-sheet-tabs.js";
 import { markDynamicArrays } from "./excel-arrays.js";
 import { columnName, decodeCell, isDateFormat, isCalendarFormat, workbookUses1904DateSystem, excelSerial1900To1904 } from "../ui/help-and-utilities.js";
 import {readPermissions, writePermissions} from "./excel-permissions.js";
@@ -351,7 +352,8 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   }
   await writeNewPivots(zip, model, newPivots, types);
   await writeTableSlicers(zip,model,types,report);
-  await markDynamicArrays(zip,model,types);
+  const arrayFormula = excelArrayFormulaCheck(model);
+  await markDynamicArrays(zip, model, types, arrayFormula);
   await writeExternalBooks(zip,model,types);
   await writeModelManifest(model, zip, report);
   await writeQueries(zip,model,types,report);
@@ -366,6 +368,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
     await verifyNativeProperties(zip, originals, report);
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {
+      arrayFormula,
       retiredNames,
       columnName, mac, spillFor, errorCode, validationBlock: excelWorksheetDataValidationsXml,
       ...(state.hf && !state.formulaEngineFallback && model.calcProperties?.calcMode !== "manual" && {

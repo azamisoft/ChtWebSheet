@@ -97,3 +97,150 @@ export function explicitTableData(text, model) {
     if (owner && (!qualifier || tableKey(qualifier) === tableKey(owner))) return name + "[#Data]";
   });
 }
+
+// Keep escaped names and current-row selectors identical across calculation,
+// structural edits and the Excel array-context scanner.
+export function parseStructuredReferenceSpec(token) {
+  const inner = String(token || "").slice(1, -1).trim();
+  if (!inner) return null;
+  // In [Rate, Local] the comma belongs to the field. Lists of fields
+  // and row selectors use nested brackets, as in [[#Data],[Qty]].
+  const parts = inner.startsWith("[") ? splitStructuredReferenceParts(inner) : [inner];
+  if (parts.some(part => !part.trim())) return null;
+  const spec = { rowKind: "", rowKinds: [], currentRow: false, colStart: "", colEnd: "" };
+  for (const part of parts) {
+    const raw = part.trim();
+    if (spec.colStart) return null;
+    const currentRowRange = structuredReferenceCurrentRowColumnRangePart(raw);
+    const range = currentRowRange || structuredReferenceColumnRangePart(raw);
+    if (range) {
+      if (currentRowRange) {
+        spec.currentRow = true;
+        spec.rowKind = "thisRow";
+      }
+      spec.colStart = cleanStructuredReferencePart(range.start);
+      spec.colEnd = cleanStructuredReferencePart(range.end);
+      // Missing endpoints are not the unqualified "all columns" selector.
+      if (!spec.colStart || !spec.colEnd) return null;
+      continue;
+    }
+    const wrappedCurrentRowColumn = structuredReferenceWrappedCurrentRowColumnPart(raw);
+    if (wrappedCurrentRowColumn != null) {
+      spec.currentRow = true;
+      spec.rowKind = "thisRow";
+      spec.colStart = cleanStructuredReferencePart(wrappedCurrentRowColumn);
+      if (!spec.colStart) return null;
+      spec.colEnd = spec.colStart;
+      continue;
+    }
+    const escaped = structuredReferencePartHasEscapedSpecial(raw);
+    let item = cleanStructuredReferencePart(raw);
+    if (!item) return null;
+    if (/^@\[(.*)\]$/.test(item)) item = item.replace(/^@\[(.*)\]$/, "@$1");
+    if (!escaped && item.startsWith("@")) {
+      spec.currentRow = true;
+      spec.rowKind = "thisRow";
+      spec.colStart = cleanStructuredReferencePart(item.slice(1));
+      if (!spec.colStart && raw !== "@") return null;
+      spec.colEnd = spec.colStart;
+      continue;
+    }
+    const normalized = item.replace(/^'/, "").toLocaleLowerCase("ja-JP");
+    if (!escaped && normalized === "#all") {
+      spec.rowKind = "all";
+      spec.rowKinds = ["all"];
+    } else if (!escaped && normalized === "#data") {
+      spec.rowKind = "data";
+      spec.rowKinds.push("data");
+    } else if (!escaped && normalized === "#headers") {
+      spec.rowKind = "headers";
+      spec.rowKinds.push("headers");
+    } else if (!escaped && normalized === "#totals") {
+      spec.rowKind = "totals";
+      spec.rowKinds.push("totals");
+    }
+    else if (!escaped && normalized === "#this row") {
+      spec.rowKind = "thisRow";
+      spec.rowKinds = ["thisRow"];
+      spec.currentRow = true;
+    } else if (!spec.colStart) {
+      spec.colStart = item;
+      spec.colEnd = item;
+    }
+  }
+  return spec;
+}
+
+export function splitStructuredReferenceParts(inner) {
+  const normalized = String(inner || "").trim();
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized[index];
+    if (char === "'" && index + 1 < normalized.length) {
+      index += 1;
+      continue;
+    }
+    if (char === "[") depth += 1;
+    else if (char === "]") depth -= 1;
+    else if (char === "," && depth === 0) {
+      parts.push(normalized.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(normalized.slice(start));
+  return parts;
+}
+
+export function cleanStructuredReferencePart(part) {
+  let text = String(part || "").trim();
+  if (text.startsWith("[") && text.endsWith("]") && structuredReferenceTokenAt(text, 0)?.end === text.length) {
+    text = text.slice(1, -1).trim();
+  }
+  return unescapeStructuredReferencePart(text);
+}
+
+export function unescapeStructuredReferencePart(part) {
+  return String(part || "").replace(/'([\[\]#'@])/g, "$1");
+}
+
+export function structuredReferencePartHasEscapedSpecial(part) {
+  let text = String(part || "").trim();
+  if (text.startsWith("[") && text.endsWith("]") && structuredReferenceTokenAt(text, 0)?.end === text.length) {
+    text = text.slice(1, -1).trim();
+  }
+  return /'[\[\]#'@]/.test(text);
+}
+
+export function structuredReferenceColumnRangePart(part) {
+  const text = String(part || "").trim();
+  const first = structuredReferenceTokenAt(text, 0);
+  if (!first) return null;
+  const middle = text.slice(first.end).trimStart();
+  if (!middle.startsWith(":")) return null;
+  const afterColonOffset = first.end + text.slice(first.end).length - middle.length + 1;
+  const afterColon = text.slice(afterColonOffset).trimStart();
+  const secondOffset = afterColonOffset + text.slice(afterColonOffset).length - afterColon.length;
+  const second = structuredReferenceTokenAt(text, secondOffset);
+  if (!second || text.slice(second.end).trim()) return null;
+  return {
+    start: first.text.slice(1, -1),
+    end: second.text.slice(1, -1),
+  };
+}
+
+export function structuredReferenceCurrentRowColumnRangePart(part) {
+  const text = String(part || "").trim();
+  if (!text.startsWith("@")) return null;
+  return structuredReferenceColumnRangePart(text.slice(1).trimStart());
+}
+
+export function structuredReferenceWrappedCurrentRowColumnPart(part) {
+  const text = String(part || "").trim();
+  if (!text.startsWith("@")) return null;
+  const columnText = text.slice(1).trimStart();
+  const token = structuredReferenceTokenAt(columnText, 0);
+  if (!token || token.end !== columnText.length) return null;
+  return token.text.slice(1, -1);
+}

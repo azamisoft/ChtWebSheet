@@ -1,4 +1,5 @@
-import { matrixFunction } from "./reference-compiler.js";
+import { parseStructuredReferenceSpec, transformTableReferences } from "../workbook/table-identity.js";
+import { matrixFunction, singleReference } from "./reference-compiler.js";
 
 // Excel's unary @ consumes a reference or primary expression, including
 // ranges and spill suffixes. Keep table fields, sheet names and strings opaque.
@@ -55,7 +56,7 @@ const scalar =
 // Reference producers consume complete ranges themselves. A negative offset
 // or a lookup fallback belongs to the call and cannot make its parent a
 // vector operation. Only operators applied to its returned range count.
-const rangeCalls = /^(?:ANCHORARRAY|OFFSET|INDIRECT|INDEX|[XHV]?LOOKUP|RANDARRAY)$/;
+const rangeCalls = /^(?:ANCHORARRAY|CWSSPILL|CWSRANGE|(?:CWS)?OFFSET|INDIRECT|(?:CWS)?INDEX|[XHV]?LOOKUP|RANDARRAY)$/;
 // A list of criteria or lookup positions drives multiple calculations.
 // The range searched by the same function does not. Match argument slots
 // before reducing the call to its result so SUM keeps Excel array evaluation.
@@ -78,12 +79,29 @@ function finishArgument(frame) {
   frame.array = false;
 }
 
-export function scalarArrayFormula(text) {
+// Only the shape is needed by the token scanner below. Treat a whole
+// field like a colon range, while a single current/header/total cell
+// contributes a scalar. Never rewrite the stored or evaluated expression.
+function reductionTokens(text) {
+  const expression = explicitIntersection(text);
+  if (!expression.includes("[")) return expression.match(pieces);
+  return transformTableReferences(expression, (_, token) => {
+    if (!token) return;
+    const spec = parseStructuredReferenceSpec(token);
+    if (!spec) return;
+    const singleRow = spec.currentRow ||
+      (spec.rowKinds.length === 1 && ["headers", "totals"].includes(spec.rowKind));
+    return singleRow && spec.colStart && spec.colStart === spec.colEnd ? "0" : ":";
+  }).match(pieces);
+}
+
+export function scalarArrayFormula(text, resolve) {
   if (typeof text !== "string" || !reductionCall.test(text)) return false;
+  if (resolve) text = resolve(text);
   const stack = [];
   let literal = false, frame = newFrame(""),
     prev = "";
-  for (const token of explicitIntersection(text).match(pieces)) {
+  for (const token of reductionTokens(text)) {
     if (/^\s/.test(token)) continue;
     if (literal) {
       if (token === "}") literal = false;
@@ -99,11 +117,14 @@ export function scalarArrayFormula(text) {
       frame = stack.pop();
       if (reductions.test(name)) {
         if (vector && operation) return true;
-      } else if (selected) {
+      } else if (selected || ((name === "ROW" || name === "COLUMN") &&
+          /^[\p{L}_\\]/u.test(prev) && !singleReference(prev))) {
+        // A defined name can denote an entire axis without
+        // a visible colon. Excel must evaluate it before the reduction.
         frame.array = frame.vector = frame.operation = true;
       } else if (rangeCalls.test(name) || matrixFunction(name)) {
         frame.vector = true;
-        frame.array ||= name === "ANCHORARRAY" || matrixFunction(name);
+        frame.array ||= name === "ANCHORARRAY" || name === "CWSSPILL" || matrixFunction(name);
       } else if (!scalar.test(name)) {
         frame.array ||= vector;
         frame.vector ||= vector;

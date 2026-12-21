@@ -17,7 +17,7 @@ import { pivotValue } from "./pivot-value.js";
 import { activeSpill } from "./excel-arrays.js";
 import { aggregate } from "./grouping.js";
 import { evaluateGroup } from "./group-arguments.js";
-import { arrayTarget, spillBlocker, trimMatrix } from "./excel-arrays.js";
+import { arrayMaster, arrayTarget, spillBlocker, trimMatrix } from "./excel-arrays.js";
 import { byteOperation, convertJapaneseWidth, phoneticReading } from "./excel-text.js";
 import { regexValue, wildcardSearch } from "./excel-regex.js";
 
@@ -128,12 +128,22 @@ export function registerExcelFunctions(Plugin, api) {
       referenceError(),
     );
   };
+  const axisName = node => /^(?:CWS)?(ROW|COLUMN)$/.exec(node?.procedureName)?.[1];
+  for (const name of ["ROW", "COLUMN"]) {
+    definitions["CWS" + name] = {
+      method: name.toLowerCase(), parameters: [A], vectorizationForbidden: true,
+      doesNotNeedArgumentsToBeComputed: true, isDependentOnSheetStructureChange: true,
+    };
+  }
   definitions.CWSSINGLE = {
     method: "singleValue", parameters: [A], vectorizationForbidden: true,
     enableArrayArithmeticForArguments: true, isDependentOnSheetStructureChange: true,
   };
   Plugin.prototype.singleValue = function (ast, context) {
     if (ast.args.length !== 1 || ast.args[0].type === "EMPTY") return valueError();
+    const root = unwrapArgument(ast.args[0]);
+    const axis = axisName(root);
+    if (axis) return this.referenceAxis(root, context, axis, "first");
     return intersectValue(this, ast.args[0], context);
   };
   // A follower can change while the anchor value stays constant.
@@ -186,31 +196,40 @@ export function registerExcelFunctions(Plugin, api) {
         );
       const remember = ownsSpill && arrayTarget(sheet, address, name);
       if (remember?.reuse) return remember.reuse[0][0];
+      const publish = (height, width, materialize) => {
+        if (!remember) return range(materialize());
+        const blocker = spillBlocker(sheet, address.row + 1, address.col + 1, height, width);
+        if (blocker) {
+          remember([], blocker);
+          return api.spillError();
+        }
+        const value = materialize();
+        remember(value);
+        return value[0][0];
+      };
       const finish = (value) => {
         if (!Array.isArray(value)) return value;
         // Empty sources materialize as zero only after array operations
         // such as TOCOL(ignore blanks) have inspected the original types.
-        value = value.map((line) => line.map((v) =>
-          v === EmptyValue || v == null ? 0 : typeof v.val === "number" ? v.val : v));
-        if (!remember) return range(value);
-        const top = address.row + 1,
-          left = address.col + 1;
-        const blocker = spillBlocker(sheet, top, left, value.length, value[0].length);
-        if (blocker) {
-          remember(value, blocker);
-          return api.spillError();
-        }
-        remember(value);
-        return value[0][0];
+        return publish(value.length, value[0].length, () => value.map((line) => line.map((v) =>
+          v === EmptyValue || v == null ? 0 : typeof v.val === "number" ? v.val : v)));
       };
       if (name === "CWSMATRIX") {
-        const result = this.evaluateAst(ast.args[0], context);
+        const master = arrayMaster(sheet, address);
+        const root = unwrapArgument(ast.args[0]);
+        const axis = axisName(root);
+        if (axis && master?.excelImplicitAxis) return this.referenceAxis(root, context, axis, "first");
+        const result = axis
+          ? this.referenceAxis(root, context, axis, "spill")
+          : this.evaluateAst(ast.args[0], context);
+        if (axis && result?.materialize) return publish(result.height, result.width, result.materialize);
         if (result?.data) return finish(result.data);
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity
         // after a resize, without turning scalar references into arrays.
-        const master = sheet?.cells?.[address.row + 1 + ":" + (address.col + 1)];
-        const namedRange = namedOperand(master?.formula) && referenceProducer(unwrapArgument(ast.args[0])?.procedureName);
-        if (namedRange || mappedArray(ast.args[0])) {
+        const namedRange = namedOperand(master?.formula) && referenceProducer(root?.procedureName);
+        const imported = master?.excelArray && master.excelArray.formula === master.formula;
+        const dynamicAxis = axis && (imported || referenceProducer(unwrapArgument(root.args[0])?.procedureName));
+        if (dynamicAxis || namedRange || mappedArray(ast.args[0])) {
           if (!(result instanceof CellError)) return finish([[result]]);
           // Keep an error master for export, but no live range for A1#.
           remember?.(null);
@@ -219,7 +238,6 @@ export function registerExcelFunctions(Plugin, api) {
         // An imported reference array may temporarily collapse to one
         // cell (including an error). Keep its master, never its old tail.
         // Ordinary scalar formulas and blocked spills keep their own rules.
-        const imported = master?.excelArray && master.excelArray.formula === master.formula;
         if (spillOperand(master?.formula) && (imported || !(result instanceof CellError))) return finish([[result]]);
         if (imported && referenceCall(master.formula)) return finish([[result]]);
         // A variable-size expression may finish with a scalar. Preserve

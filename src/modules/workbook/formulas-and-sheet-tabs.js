@@ -1,7 +1,8 @@
 import { transformReferences } from "../formula/reference-transform.js";
 import { compileDefinedNames, indexNamedAddresses, isNamedLambda, namedArea } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
-import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
+import { scalarArrayFormula } from "../formula/array-context.js";
+import { explicitTableData, parseStructuredReferenceSpec, tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
@@ -972,6 +973,19 @@ function definedNameExpressionForFormulaEngine(refersTo, definedNameAliases = nu
 
 
 
+// Bind names in the same scope as evaluation, but only for classifying
+// scalar reductions during export. A binding may be a constant, a range
+// or a computed spill. Keep the original spelling in the workbook.
+export function excelArrayFormulaCheck(model) {
+  let aliases;
+  return (formula, sheetIndex) => scalarArrayFormula(formula, text => {
+    const source = explicitTableData(text, model);
+    if (!model?.definedNames?.length) return source;
+    aliases ??= formulaEngineDefinedNameAliases(model);
+    return compileDefinedNames(source, aliases, sheetIndex);
+  });
+}
+
 function formulaEngineDefinedNameAliases(model) {
   const aliases = { functions: new Map(), scopes: new Map(), references: new Map(), byKey: new Map(), byName: new Map(), bySheetName: new Map(), bySheetDisplayName: new Map() };
   const usedGeneratedAliases = new Set();
@@ -1231,167 +1245,6 @@ function structuredReferenceToA1(token, tableRef, context = {}) {
   return range ? structuredReferenceA1(tableRef.sheet, range) : "";
 }
 
-function parseStructuredReferenceSpec(token) {
-  const inner = String(token || "").slice(1, -1).trim();
-  if (!inner) return null;
-  // In [Rate, Local] the comma belongs to the field. Lists of fields
-  // and row selectors use nested brackets, as in [[#Data],[Qty]].
-  const parts = inner.startsWith("[") ? splitStructuredReferenceParts(inner) : [inner];
-  if (parts.some(part => !part.trim())) return null;
-  const spec = { rowKind: "", rowKinds: [], currentRow: false, colStart: "", colEnd: "" };
-  for (const part of parts) {
-    const raw = part.trim();
-    if (spec.colStart) return null;
-    const currentRowRange = structuredReferenceCurrentRowColumnRangePart(raw);
-    const range = currentRowRange || structuredReferenceColumnRangePart(raw);
-    if (range) {
-      if (currentRowRange) {
-        spec.currentRow = true;
-        spec.rowKind = "thisRow";
-      }
-      spec.colStart = cleanStructuredReferencePart(range.start);
-      spec.colEnd = cleanStructuredReferencePart(range.end);
-      // Missing endpoints are not the unqualified "all columns" selector.
-      if (!spec.colStart || !spec.colEnd) return null;
-      continue;
-    }
-    const wrappedCurrentRowColumn = structuredReferenceWrappedCurrentRowColumnPart(raw);
-    if (wrappedCurrentRowColumn != null) {
-      spec.currentRow = true;
-      spec.rowKind = "thisRow";
-      spec.colStart = cleanStructuredReferencePart(wrappedCurrentRowColumn);
-      if (!spec.colStart) return null;
-      spec.colEnd = spec.colStart;
-      continue;
-    }
-    const escaped = structuredReferencePartHasEscapedSpecial(raw);
-    let item = cleanStructuredReferencePart(raw);
-    if (!item) return null;
-    if (/^@\[(.*)\]$/.test(item)) item = item.replace(/^@\[(.*)\]$/, "@$1");
-    if (!escaped && item.startsWith("@")) {
-      spec.currentRow = true;
-      spec.rowKind = "thisRow";
-      spec.colStart = cleanStructuredReferencePart(item.slice(1));
-      if (!spec.colStart && raw !== "@") return null;
-      spec.colEnd = spec.colStart;
-      continue;
-    }
-    const normalized = item.replace(/^'/, "").toLocaleLowerCase("ja-JP");
-    if (!escaped && normalized === "#all") {
-      spec.rowKind = "all";
-      spec.rowKinds = ["all"];
-    } else if (!escaped && normalized === "#data") {
-      spec.rowKind = "data";
-      spec.rowKinds.push("data");
-    } else if (!escaped && normalized === "#headers") {
-      spec.rowKind = "headers";
-      spec.rowKinds.push("headers");
-    } else if (!escaped && normalized === "#totals") {
-      spec.rowKind = "totals";
-      spec.rowKinds.push("totals");
-    }
-    else if (!escaped && normalized === "#this row") {
-      spec.rowKind = "thisRow";
-      spec.rowKinds = ["thisRow"];
-      spec.currentRow = true;
-    } else if (!spec.colStart) {
-      spec.colStart = item;
-      spec.colEnd = item;
-    }
-  }
-  return spec;
-}
-
-
-
-function splitStructuredReferenceParts(inner) {
-  const normalized = String(inner || "").trim();
-  const parts = [];
-  let start = 0;
-  let depth = 0;
-  for (let index = 0; index < normalized.length; index += 1) {
-    const char = normalized[index];
-    if (char === "'" && index + 1 < normalized.length) {
-      index += 1;
-      continue;
-    }
-    if (char === "[") depth += 1;
-    else if (char === "]") depth -= 1;
-    else if (char === "," && depth === 0) {
-      parts.push(normalized.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(normalized.slice(start));
-  return parts;
-}
-
-
-
-function cleanStructuredReferencePart(part) {
-  let text = String(part || "").trim();
-  if (text.startsWith("[") && text.endsWith("]") && structuredReferenceTokenAt(text, 0)?.end === text.length) {
-    text = text.slice(1, -1).trim();
-  }
-  return unescapeStructuredReferencePart(text);
-}
-
-
-
-function unescapeStructuredReferencePart(part) {
-  return String(part || "").replace(/'([\[\]#'@])/g, "$1");
-}
-
-
-
-function structuredReferencePartHasEscapedSpecial(part) {
-  let text = String(part || "").trim();
-  if (text.startsWith("[") && text.endsWith("]") && structuredReferenceTokenAt(text, 0)?.end === text.length) {
-    text = text.slice(1, -1).trim();
-  }
-  return /'[\[\]#'@]/.test(text);
-}
-
-
-
-function structuredReferenceColumnRangePart(part) {
-  const text = String(part || "").trim();
-  const first = structuredReferenceTokenAt(text, 0);
-  if (!first) return null;
-  const middle = text.slice(first.end).trimStart();
-  if (!middle.startsWith(":")) return null;
-  const afterColonOffset = first.end + text.slice(first.end).length - middle.length + 1;
-  const afterColon = text.slice(afterColonOffset).trimStart();
-  const secondOffset = afterColonOffset + text.slice(afterColonOffset).length - afterColon.length;
-  const second = structuredReferenceTokenAt(text, secondOffset);
-  if (!second || text.slice(second.end).trim()) return null;
-  return {
-    start: first.text.slice(1, -1),
-    end: second.text.slice(1, -1),
-  };
-}
-
-
-
-function structuredReferenceCurrentRowColumnRangePart(part) {
-  const text = String(part || "").trim();
-  if (!text.startsWith("@")) return null;
-  return structuredReferenceColumnRangePart(text.slice(1).trimStart());
-}
-
-
-
-function structuredReferenceWrappedCurrentRowColumnPart(part) {
-  const text = String(part || "").trim();
-  if (!text.startsWith("@")) return null;
-  const columnText = text.slice(1).trimStart();
-  const token = structuredReferenceTokenAt(columnText, 0);
-  if (!token || token.end !== columnText.length) return null;
-  return token.text.slice(1, -1);
-}
-
-
-
 function structuredReferenceResolvedRange(tableRef, spec, context = {}) {
   const table = tableRef.table;
   const tableRange = table.range;
@@ -1494,7 +1347,7 @@ function structuredReferenceA1(sheet, range) {
 
 
 function rewriteStaticFormulaReferences(formula, context = {}) {
-  if (!/(?:CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|IF)\s*\(/i.test(formula)) return formula;
+  if (!/(?:CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|ROW|COLUMN|IF)\s*\(/i.test(formula)) return formula;
   let output = "";
   let index = 0;
   while (index < formula.length) {
@@ -1511,7 +1364,7 @@ function rewriteStaticFormulaReferences(formula, context = {}) {
       index = end;
       continue;
     }
-    const match = formula.slice(index).match(/^(?:_xlfn\.)?(CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|IF)\s*\(/i);
+    const match = formula.slice(index).match(/^(?:_xlfn\.)?(CELL|SUMIF|AVERAGEIF|AREAS|INDEX|OFFSET|INDIRECT|ROW|COLUMN|IF)\s*\(/i);
     if (match && !isDefinedNameTokenChar(formula[index - 1])) {
       const openIndex = index + match[0].lastIndexOf("(");
       const closeIndex = formulaEngineFindClosingParen(formula, openIndex);
@@ -3329,7 +3182,6 @@ export {
   cachedFormulaEngineValueForCell,
   cancelSheetTabDragAutoScroll,
   cancelSheetTabInlineRename,
-  cleanStructuredReferencePart,
   colorToCss,
   columnHasStructuralDimension,
   commitSheetTabInlineRename,
@@ -3412,7 +3264,6 @@ export {
   openSheetInsertDialog,
   openSheetMoveCopyDialog,
   openUnhideSheetDialog,
-  parseStructuredReferenceSpec,
   parseThemeColor,
   parseThemeColors,
   qualifySheetLocalDefinedNameExpression,
@@ -3439,25 +3290,20 @@ export {
   shouldContinueSheetTabFocus,
   shouldIgnoreTailColumnInstance,
   shouldUseCachedWebSheetSpillFormulaForEngine,
-  splitStructuredReferenceParts,
   stabilizeSheetTabKeyboardActivation,
   startSheetTabDrag,
   stopSheetTabRenameInputPropagation,
   structuredReferenceA1,
   structuredReferenceColumnOffset,
-  structuredReferenceColumnRangePart,
   structuredReferenceColumns,
   structuredReferenceCompositeRows,
   structuredReferenceContextTable,
-  structuredReferenceCurrentRowColumnRangePart,
   structuredReferenceNameMatches,
-  structuredReferencePartHasEscapedSpecial,
   structuredReferenceResolvedRange,
   structuredReferenceRows,
   indirectTableRange,
   structuredReferenceToA1,
   structuredReferenceTokenAt,
-  structuredReferenceWrappedCurrentRowColumnPart,
   styleToCss,
   switchActiveSheetForFormulaReference,
   tableColumnNamesForStructuredRef,
@@ -3466,7 +3312,6 @@ export {
   translateFormulaForCurrentFormulaEngine,
   translateFormulaForFormulaEngine,
   translateStructuredReferencesForFormulaEngine,
-  unescapeStructuredReferencePart,
   unhideSheetAt,
   unhideSheetFromMenu,
   uniqueFontFamilies,
@@ -3483,3 +3328,14 @@ export {
   worksheetExplicitDimensionExtents,
   worksheetUsedDimensionExtents,
 };
+
+export {
+  parseStructuredReferenceSpec,
+  splitStructuredReferenceParts,
+  cleanStructuredReferencePart,
+  unescapeStructuredReferencePart,
+  structuredReferencePartHasEscapedSpecial,
+  structuredReferenceColumnRangePart,
+  structuredReferenceCurrentRowColumnRangePart,
+  structuredReferenceWrappedCurrentRowColumnPart,
+} from "./table-identity.js";

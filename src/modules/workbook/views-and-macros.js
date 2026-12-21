@@ -1259,6 +1259,9 @@ function restoreWorksheetFocusAfterViewCommand() {
 function restoreWorksheetFocusAfterCommandPopup() {
   const restore = () => {
     if (!state.model) return;
+    // A menu command can open a modal before either scheduled frame.
+    // Keep keyboard input (including Enter and Escape) with that dialog.
+    if (document.activeElement?.closest?.('[aria-modal="true"]')) return;
     if (state.sheetTabRename) return;
     if (document.querySelector("#dataDialog, #messageBox, #zoomDialog, #findDialog, #goToDialog, #specialDialog, #homeCommandMenu, #viewCommandMenu, #dataCommandMenu, #dataValidationMenu, #whatIfMenu, #ribbonColorPalette, #ribbonBorderMenu, #ribbonUnderlineMenu, #ribbonInkEraserMenu, #ribbonShapeMenu, #shapeFormatMenu, #sheetTabContextMenu, #sheetTabNavigatorMenu, #cellContextMenu, #statusBarContextMenu, #queryPaneContextMenu, #quickAnalysisPopup, #fileSideMenu:not(.hidden), #ribbonDisplayMenu:not(.hidden), #nameBoxMenu, #cellAnnotationEditor, #cellCommentThreadPopup, #cellNotePopup, #translationPane, #shapeTextEditor")) return;
     const editor = activeCellEditElementForFormatting();
