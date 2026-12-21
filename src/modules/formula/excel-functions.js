@@ -22,6 +22,19 @@ import { regexValue, wildcardSearch } from "./excel-regex.js";
 
 import { functionSpelling } from "./function-spelling.js";
 
+// The engine can unwrap a single result before the spill wrapper runs.
+// Only mapped arguments determine shape. Lists used for searching and
+// optional fallback values do not turn a scalar hit into an array.
+function mappedArray(node, input = false) {
+  const arg = unwrapArgument(node);
+  const name = arg?.procedureName;
+  if (/^TEXT(?:BEFORE|AFTER)$/.test(name))
+    return arg.args.some((child, i) => i !== 1 && i < 5 && mappedArray(child, true));
+  if (matrixFunction(name)) return true;
+  return input && (name === "CWSSPILL" ||
+    ["ARRAY", "CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(arg?.type));
+}
+
 export function excelFunctionNames(text, output = false) {
   if (typeof text !== "string") return text;
   const source = explicitIntersection(text);
@@ -190,8 +203,12 @@ export function registerExcelFunctions(Plugin, api) {
         if (result?.data) return finish(result.data);
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity
         // after a resize, without turning scalar references into arrays.
-        if (matrixFunction(ast.args[0].procedureName) && !(result instanceof CellError))
-          return finish([[result]]);
+        if (mappedArray(ast.args[0])) {
+          if (!(result instanceof CellError)) return finish([[result]]);
+          // Keep an error master for export, but no live range for A1#.
+          remember?.(null);
+          return result;
+        }
         // An imported reference array may temporarily collapse to one
         // cell (including an error). Keep its master, never its old tail.
         // Ordinary scalar formulas and blocked spills keep their own rules.

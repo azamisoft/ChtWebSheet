@@ -57,9 +57,79 @@ export function textPartFormulaValue(
   fallback = missing(),
   after = false,
 ) {
-  const source = scalarText(scalar(text));
+  return extract(text, delimiters(delimiter, false), instanceNum, matchMode, matchEnd, fallback, after);
+}
+
+// The delimiter argument consumes the whole list. Only the input and
+// search options broadcast, independently along the two worksheet axes.
+export function textPartResult(args, after, coerce, fallback) {
+  const items = delimiters(args[1], false);
+  let height = 1,
+    width = 1;
+  for (const i of [0, 2, 3, 4]) {
+    const arg = args[i];
+    if (arg instanceof SimpleRangeValue) {
+      height = Math.max(height, arg.height());
+      width = Math.max(width, arg.width());
+    }
+  }
+  if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
+  const at = (v, row, col) =>
+    v instanceof SimpleRangeValue
+      ? (v.data[v.height() === 1 ? 0 : row]?.[v.width() === 1 ? 0 : col] ?? missing())
+      : v;
+  const find = matcher(items);
+  const notFound = Symbol();
+  let alternative;
+  function element(row, col) {
+    const value = at(args[0], row, col);
+    if (value instanceof CellError) return value;
+    if (items instanceof CellError) return items;
+    const options = [];
+    for (let i = 2; i < args.length; i++) {
+      const item = at(args[i], row, col);
+      if (item instanceof CellError) return item;
+      const option = coerce(item, i);
+      if (option === undefined) return invalid();
+      if (option instanceof CellError) return option;
+      options.push(option);
+    }
+    const result = extract(value, items, options[0], options[1], options[2], notFound, after, find);
+    if (result !== notFound) return result;
+    if (!fallback) return missing();
+    // Evaluate once on demand. A fallback error must not contaminate hits.
+    alternative ??= fallback();
+    return height === 1 && width === 1 ? alternative : at(alternative, row, col);
+  }
+  if (height === 1 && width === 1) return element(0, 0);
+  return SimpleRangeValue.onlyValues(
+    Array.from({ length: height }, (_, r) => Array.from({ length: width }, (_, c) => element(r, c))),
+  );
+}
+
+// One compiled expression per direction and case mode, local to this call.
+function matcher(items) {
+  const compiled = [];
+  return (insensitive, backwards) => {
+    const key = Number(insensitive) + (backwards ? 2 : 0);
+    const regex = (compiled[key] ??= pattern(items, insensitive, backwards));
+    regex.lastIndex = 0;
+    return regex;
+  };
+}
+
+function extract(
+  text,
+  items,
+  instanceNum = 1,
+  matchMode = 0,
+  matchEnd = false,
+  fallback,
+  after,
+  find = matcher(items),
+) {
+  const source = scalarText(text);
   if (source instanceof CellError) return source;
-  const items = delimiters(delimiter, false);
   if (items instanceof CellError) return items;
   if (instanceNum instanceof CellError) return instanceNum;
   const instance = Math.trunc(Number(instanceNum));
@@ -69,11 +139,11 @@ export function textPartFormulaValue(
   if (boundary instanceof CellError) return boundary;
   if (!source.length) return "";
   if (!instance || instance > source.length) return invalid();
-  if (items.includes("")) return after === instance > 0 ? source : "";
+  if (items.includes("")) return after === (instance > 0) ? source : "";
   if (!items.length) return fallback;
   const backwards = instance < 0;
   const input = backwards ? reverse(source) : source;
-  const regex = pattern(items, insensitive, backwards);
+  const regex = find(insensitive, backwards);
   let remaining = Math.abs(instance);
   for (let hit; (hit = regex.exec(input)); ) {
     if (--remaining) continue;

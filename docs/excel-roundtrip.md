@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Text extraction from arrays
+
+Run `node --test scripts/tests/excel-text-vectors.test.mjs` after building. The fixtures check 84 list results, 49 mixed range and dependency results and 72 scalar type checks before and after saving. Compare the grid, master coordinates, typed XML values and reopened grid.
+
+- Map the source, occurrence, case mode and boundary option across both axes. Expand singleton dimensions and return `#N/A` for missing positions along a shorter nonsingleton axis. Consume delimiter lists as a single search set. Evaluate a fallback only on a miss and select the matching row and column.
+- Resize through 4, 2, 1, 5, 0 and 4 rows. Check undo, redo, occupied destinations and errors in individual input rows. A one-cell result supports `B1#`. A failed array retains its master on disk without giving dependents a live range. Damage the saved reference and error value to confirm that cancelling the save prevents a download.
+- Remove formula caches and derived cells before the independent Calc pass. Some builds repeat the first text match across the range. Check both anchors and all 24 row controls using LEFT, MID and FIND. Keep direct array evaluation in Microsoft 365 desktop Excel on the separate interoperability checklist.
+
 ## Delimiter searches and split recovery
 
 Run `node --test scripts/tests/excel-text-delimiters.test.mjs` after building. Two browser fixtures check the display, formula spelling, XML type, cached value and reopened result for 180 formulas. The Calc pass clears every formula cache and asserts a common subset of 98 results. Keep the complete browser expectations for directional boundary matches, overlapping delimiters, empty inputs, typed fallback values and errors used as padding. These behaviors can differ between engines.

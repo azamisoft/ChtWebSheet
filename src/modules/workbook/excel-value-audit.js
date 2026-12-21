@@ -1,5 +1,6 @@
+import { failedArrayMaster } from "../formula/excel-arrays.js";
 import { decodeCellText } from "./excel-cell-text.js";
-import { matrixFormula, scalarArrayFormula } from "../formula/array-context.js";
+import { scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
@@ -264,7 +265,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
         if (!matrix) {
           const value = api.expectedCache?.(sheet, cell);
-          const failedMaster = value?.error && matrixFormula(cell.formula);
+          const failedMaster = failedArrayMaster(sheet, cell, value);
           if (cell.excelArray?.formula === cell.formula && !failedMaster) loss(key, "array " + cell.excelArray.ref);
           const ref = failedMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
           if (ref) arrays = true;

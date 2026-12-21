@@ -1,3 +1,4 @@
+import { matrixFormula } from "./array-context.js";
 import { engineLiteral } from "../workbook/cell-content.js";
 import { errorCode } from "./excel-values.js";
 import { setSpillDependencies, settleReferences } from "./calculation-state.js";
@@ -95,8 +96,21 @@ export function arrayTarget(sheet, address, name) {
   if (name === "RANDARRAY" && synchronizing.has(sheet) && previous && !previous.blocked)
     return { reuse: previous.data };
   cache.delete(key);
-  return (data, blocked = false) =>
-    cache.set(key, { source, data, blocked, top: address.row + 1, left: address.col + 1 });
+  return (data, blocked = false) => {
+    const failed = data === null;
+    cache.set(key, {
+      source, data: data ?? [], blocked: blocked || failed, failed,
+      top: address.row + 1, left: address.col + 1,
+    });
+  };
+}
+
+// A known array expression can fail before producing any cells. Only
+// accept a matching evaluation, never a stale range or a blocked spill.
+export function failedArrayMaster(sheet, cell, result) {
+  if (!result?.error) return false;
+  const entry = matrices.get(sheet)?.get(cell.row + ":" + cell.col);
+  return (entry?.failed && entry.source === cell.formula) || matrixFormula(cell.formula);
 }
 
 // Project only the derived cells into HyperFormula, never the workbook model.

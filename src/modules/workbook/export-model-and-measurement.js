@@ -1,5 +1,5 @@
 import { encodeCellText } from "./excel-cell-text.js";
-import { matrixFormula, scalarArrayFormula } from "../formula/array-context.js";
+import { scalarArrayFormula } from "../formula/array-context.js";
 import { activeTable, totalColumn } from "./table-state.js";
 import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
 import { errorCode } from "../formula/excel-values.js";
@@ -10,7 +10,7 @@ import { rebuildNative } from "./excel-pivot-layout.js";
 import { nativePivotPlan } from "./excel-pivot-writer.js";
 import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
 import { unchangedSerial } from "./excel-value-audit.js";
-import { arrayCell, spillFor } from "../formula/excel-arrays.js";
+import { arrayCell, failedArrayMaster, spillFor } from "../formula/excel-arrays.js";
 import { tableIdentifier, uniqueTableIdentifier, explicitTableData } from "./table-identity.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
 import { exportableCache, liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
@@ -2122,7 +2122,7 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
     // ExcelJS's formula value getter drops falsy results when copying.
     // The result getter preserves 0, false, and the empty string.
     const result = anchor.result;
-    if (!data && !scalarArrayFormula(cell.formula) && !(result?.error && matrixFormula(cell.formula))) continue;
+    if (!data && !scalarArrayFormula(cell.formula) && !failedArrayMaster(sheet, cell, result)) continue;
     anchor.value = {formula: anchor.formula, result, shareType:"array", ref:anchor.address+":"+end};
     // An unverified master cannot certify any of its derived caches.
     if (result === undefined || !data) continue;

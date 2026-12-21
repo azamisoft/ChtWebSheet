@@ -1,4 +1,4 @@
-import { textPartFormulaValue, textSplitFormulaMatrix } from "./text-delimiters.js";
+import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
@@ -475,20 +475,17 @@ function createWebSheetFormulaPluginClass() {
   }
 
   textPart(ast, state, after) {
-    if (ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
-    const metadata = this.metadata(after ? "TEXTAFTER" : "TEXTBEFORE");
-    const args = ast.args.slice(0, 5);
-    // An explicit comma keeps the default instance. A referenced zero is invalid.
-    if (args[2]?.type === "EMPTY") args[2] = { type: "NUMBER", value: 1 };
-    return this.runFunction(args, state, metadata, (text, delimiter, instance, mode, end) => {
-      // if_not_found may itself reference an error. Evaluate it only
-      // when no match exists, like FILTER's if_empty argument.
-      const missing = Symbol();
-      const part = textPartFormulaValue(text, delimiter, instance, mode, end, missing, after);
-      if (part !== missing) return part;
-      const fallback = ast.args[5];
-      return fallback && fallback.type !== "EMPTY" ? this.evaluateAst(fallback, state) : webSheetFormulaError(ErrorType.NA);
-    });
+    if (ast.args.length < 2 || ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
+    const { parameters } = this.metadata(after ? "TEXTAFTER" : "TEXTBEFORE");
+    const args = ast.args.slice(0, 5).map((node, i) =>
+      node.type === "EMPTY" ? parameters[i].defaultValue ?? "" : this.evaluateAst(node, state));
+    const fallback = ast.args[5];
+    return textPartResult(
+      args,
+      after,
+      (value, i) => this.coerceToType(value, parameters[i], state),
+      fallback && fallback.type !== "EMPTY" ? () => this.evaluateAst(fallback, state) : undefined,
+    );
   }
 
   textbefore(ast, state) {
