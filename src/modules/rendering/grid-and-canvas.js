@@ -3,7 +3,7 @@ import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
 import { sparklineForDisplay } from "../workbook/excel-cell-objects.js";
 import { renderPivotPanel } from "../ui/pivot-panel.js";
-import { arrayCell } from "../formula/excel-arrays.js";
+import { arrayCell, hasArrayResults } from "../formula/excel-arrays.js";
 import { conditionalPainter } from "../workbook/excel-conditions.js";
 import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
@@ -1369,6 +1369,8 @@ function unmergeSelection() {
   removeIntersectingMerges(sheet, range);
   const removed = before - sheet.merges.length;
   if (removed) {
+    // An empty merged range can be the sole obstruction to a spill.
+    if (hasArrayResults(sheet)) state.hf = buildFormulaEngine(state.model);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       before: beforeCells,

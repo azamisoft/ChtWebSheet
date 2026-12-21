@@ -1,4 +1,4 @@
-import { singleCellMaster } from "../formula/excel-arrays.js";
+import { blockedMaster, singleCellMaster } from "../formula/excel-arrays.js";
 import { decodeCellText } from "./excel-cell-text.js";
 import { scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
@@ -270,7 +270,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           const ref = singleMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
           if (ref) arrays = true;
           if (ref || value !== undefined || formula !== undefined)
-            expected.set(key, { formula, value, ref, kind: "formula cache" });
+            expected.set(key, { formula, value, ref, blocked: blockedMaster(sheet, cell), kind: "formula cache" });
           continue;
         }
         arrays = true;
@@ -364,6 +364,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         )
           loss(key, "array " + entry.ref);
         if (entry.kind) {
+          if (entry.blocked && (child(node, "v") || child(node, "is"))) loss(key, "blocked array cache");
           if (entry.value === undefined) return;
           if (
             (entry.kind === "formula cache" ? !f?.textContent : !!f) ||

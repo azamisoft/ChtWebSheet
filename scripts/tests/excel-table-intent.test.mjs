@@ -387,7 +387,7 @@ for (const k of series("scope"))
     if (k === "otherTable") Object.assign(values, { D5: 8, E5: 10 });
     if (k === "adjacent") values.D5 = 114;
     if (k === "below") values.B6 = 600;
-    await e.cycle(values, async (cells, { xml }) => {
+    const verifyScope = async (cells, { xml }) => {
       saved(cells, "F8", sum);
       saved(cells, "F9", rows);
       const end = rows + (k === "headless" ? 0 : 1) + (k.startsWith("totals") ? 1 : 0);
@@ -396,7 +396,26 @@ for (const k of series("scope"))
         assert.equal(cells.A4?.v, undefined);
         saved(cells, "A5", 3, false);
       }
-    });
+    };
+    if (k === "array") {
+      // The formula starts inside Orders. Keep the refusal to move records
+      // and also require the exact cache-omission warning for its anchor.
+      values.C2 = "#SPILL!";
+      await e.display(values);
+      const bytes = await e.save();
+      assert.equal(e.prompts.length, 1);
+      const warnings = e.prompts.shift().split("\n").filter((line) => line.startsWith("•"));
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /未計算の数式.*Sales!C2$/);
+      const data = await inspect(bytes);
+      await verifyScope(data.cells, data);
+      assert.equal(data.cells.C2.f, "_xlfn.SEQUENCE(4)");
+      assert.equal(data.cells.C2.ref, "C2:C2");
+      for (const a of ["C2", "C3", "C4", "C5"]) assert.equal(data.cells[a]?.v, undefined, a);
+      await e.open("blocked-table.xlsx", bytes);
+      await e.tick();
+      await e.display(values);
+    } else await e.cycle(values, verifyScope);
     if (["reapply", "later", "totalsA1", "totalsShift"].includes(k)) {
       if (k === "reapply") {
         await e.edit("A2", "7");

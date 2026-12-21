@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Spill obstructions and recovery
+
+After building, run `node --test scripts/tests/excel-{spill-boundaries,spill-references,table-intent}.test.mjs`.
+
+- Check the [Excel spill rules](https://support.microsoft.com/en-us/office/how-to-correct-a-spill-error-ffe0f555-b479-4a17-a6e2-ef9cc9ad4023) at worksheet limits, merged ranges and Excel tables. Test the entire proposed rectangle, including overlaps where the merged cell starts outside it. A formatted blank is available. Stored text of length zero, zero, false and formulas occupy their cells.
+- Enlarge a saved one-row array into a merge. Verify the anchor shows `#SPILL!`, the spill reference returns `#REF!` and no previous followers enter totals. Cancel the save, undo and redo the resize, then accept the recalculation warning. Inspect the original formula, a one-cell array reference, dynamic metadata and the absence of a cached value. Inject a stale cache and a false extent to exercise the audit.
+- Reopen, unmerge and check immediate recovery, undo, redo and another XLSX cycle. Shrink a competing array using its input cell. Check that record operations protect the blocked anchor and users can still clear obstructions.
+- Remove caches and followers from a successful spill beside a merge and recalculate independently in LibreOffice. Desktop Excel confirmation remains separate, especially for spills entering blank table fields and the recovery of an uncached master.
+
 ## Elementwise formulas and spill visibility
 
 After building, run `node --test scripts/tests/excel-{p1,mapped-arrays,array-context,conditional-arrays,index-arrays}.test.mjs`. Verify the displayed cells, native formula text, array bounds, typed caches and reopened results independently. A correct total can hide missing followers.

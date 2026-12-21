@@ -31,6 +31,45 @@ export function* intersectingSpills(sheet, range) {
   }
 }
 
+// Moving records or applying an automatic column write must also protect
+// a blocked array formula itself. Its attempted followers remain editable.
+export function intersectsRecordArray(sheet, range) {
+  if (!range) return false;
+  for (const { data } of intersectingSpills(sheet, range)) {
+    if (data.length > 1 || data[0].length > 1) return true;
+  }
+  for (const [key, { blocker, source, top, left }] of matrices.get(sheet) || []) {
+    if (blocker && source === sheet.cells[key]?.formula &&
+        top >= range.top && top <= range.bottom && left >= range.left && left <= range.right) return true;
+  }
+  return false;
+}
+
+// Evaluate the whole destination before exposing any part of the result.
+// Structural blockers disappear on a rebuild. Remember the address of a
+// cell blocker so a change to another array's footprint can wake this one.
+export function spillBlocker(sheet, top, left, height, width) {
+  const bottom = top + height - 1, right = left + width - 1;
+  if (bottom > 1048576 || right > 16384) return "grid";
+  if (height === 1 && width === 1) return null;
+  const overlaps = (r) => r && r.top <= bottom && r.bottom >= top && r.left <= right && r.right >= left;
+  if (sheet.merges?.some(overlaps) || sheet.tables?.some((t) => overlaps(t.range))) return "structure";
+
+  // arrayTarget has removed the previous extent of this anchor.
+  for (const other of intersectingSpills(sheet, { top, left, bottom, right })) {
+    return { row: Math.max(top, other.top), col: Math.max(left, other.left) };
+  }
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) {
+      if (row === top && col === left) continue;
+      const cell = sheet.cells[row + ":" + col];
+      // A stored empty string has a value in XLSX. A style-only cell does not.
+      if (cell?.formula || cell?.dataTableFormula || cell?.raw != null) return { row, col };
+    }
+  }
+  return null;
+}
+
 export function splitsSpill(sheet, range) {
   for (const {top, left} of intersectingSpills(sheet, range)) {
     if (top < range.top || left < range.left) return true;
@@ -96,24 +135,51 @@ export function arrayTarget(sheet, address, name) {
   if (name === "RANDARRAY" && synchronizing.has(sheet) && previous && !previous.blocked)
     return { reuse: previous.data };
   cache.delete(key);
-  return (data, blocked = false) => {
+  return (data, blocker = null) => {
     const failed = data === null;
     const scalar = data === undefined;
     cache.set(key, {
-      source, data: data ?? [], blocked: blocked || failed || scalar, failed, scalar,
+      source, data: blocker ? [] : (data ?? []),
+      blocked: !!blocker || failed || scalar, blocker, failed, scalar,
       top: address.row + 1, left: address.col + 1,
     });
   };
 }
 
-// Retain the master when a live calculation has collapsed to a scalar
-// or failed. A blocked spill and an absent cache cannot certify a resize.
+// An observed obstruction still identifies a dynamic formula. Only the
+// anchor survives for Excel to recalculate, never its previous extent.
+export function blockedMaster(sheet, cell) {
+  const entry = matrices.get(sheet)?.get(cell.row + ":" + cell.col);
+  return !!entry?.blocker && entry.source === cell.formula;
+}
+
+// Retain a one-cell master only for a known outcome. An absent cache
+// alone cannot certify that an imported array has been resized.
 export function singleCellMaster(sheet, cell, result) {
+  if (blockedMaster(sheet, cell)) return true;
   if (result == null) return false;
   const entry = matrices.get(sheet)?.get(cell.row + ":" + cell.col);
   if (entry?.source === cell.formula && entry?.scalar && cell.excelArray?.formula === cell.formula)
     return !result?.error;
   return !!result?.error && ((entry?.failed && entry.source === cell.formula) || matrixFormula(cell.formula));
+}
+
+// The dependency graph cannot observe an obstruction through a normal
+// formula reference. Retry all affected anchors, even if they share a
+// blocker. Evaluation replaces cache entries, so walk a stable snapshot.
+function retrySpills(hf, sheet, released) {
+  const cache = matrices.get(sheet);
+  if (!cache?.size) return;
+  const id = hf.getSheetId(sheet.name);
+  if (id == null) return;
+  for (const [key, entry] of [...cache]) {
+    const { blocker, top, left } = entry;
+    if (!blocker?.row || !released(id, blocker.row - 1, blocker.col - 1) ||
+        sheet.cells[key]?.formula !== entry.source || cache.get(key) !== entry) continue;
+    const a = { sheet: id, row: top - 1, col: left - 1 };
+    const formula = hf.getCellFormula(a);
+    if (formula) hf.setCellContents(a, [[formula]]);
+  }
 }
 
 // Project only the derived cells into HyperFormula, never the workbook model.
@@ -124,23 +190,7 @@ export function syncArrayDependents(hf, model, edited) {
   settleReferences(hf);
   if (edited) {
     const { sheet, row, col } = edited;
-    for (const [key, entry] of matrices.get(sheet) || []) {
-      const i = row - entry.top,
-        j = col - entry.left;
-      if (
-        i < 0 ||
-        j < 0 ||
-        (!i && !j) ||
-        i >= entry.data.length ||
-        j >= entry.data[0].length ||
-        sheet.cells[key]?.formula !== entry.source
-      )
-        continue;
-      const a = { sheet: hf.getSheetId(sheet.name), row: entry.top - 1, col: entry.left - 1 };
-      const formula = hf.getCellFormula(a);
-      if (formula) hf.setCellContents(a, [[formula]]);
-      break;
-    }
+    retrySpills(hf, sheet, (_, r, c) => r === row - 1 && c === col - 1);
   }
   if (!model.sheets.some((s) => matrices.has(s)) && !injected.has(hf)) return;
   for (let round = 0; ; round++) {
@@ -173,10 +223,14 @@ export function syncArrayDependents(hf, model, edited) {
         );
       }
     }
+    const released = new Set();
     for (const [ref, { at, sheet }] of prev) {
       if (next.has(ref)) continue;
       const actual = sheet.cells[at.row + 1 + ":" + (at.col + 1)];
-      if (!actual?.formula && (actual?.raw == null || actual.raw === "")) changes.push([at, null]);
+      if (!actual?.formula && !actual?.dataTableFormula && actual?.raw == null) {
+        changes.push([at, null]);
+        released.add(ref);
+      }
     }
     if (!changes.length) {
       setSpillDependencies(hf, rectangles);
@@ -188,6 +242,11 @@ export function syncArrayDependents(hf, model, edited) {
       hf.batch(() => {
         for (const [at, raw] of changes) hf.setCellContents(at, [[raw]]);
       });
+      if (released.size) {
+        for (const sheet of sheets) {
+          retrySpills(hf, sheet, (id, r, c) => released.has(id + ":" + r + ":" + c));
+        }
+      }
       settleReferences(hf);
       injected.set(hf, next);
     } finally {

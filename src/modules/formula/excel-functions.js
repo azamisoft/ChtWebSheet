@@ -16,7 +16,7 @@ import { pivotValue } from "./pivot-value.js";
 import { activeSpill } from "./excel-arrays.js";
 import { aggregate } from "./grouping.js";
 import { evaluateGroup } from "./group-arguments.js";
-import { arrayCell, arrayTarget, trimMatrix } from "./excel-arrays.js";
+import { arrayTarget, spillBlocker, trimMatrix } from "./excel-arrays.js";
 import { byteOperation, convertJapaneseWidth, phoneticReading } from "./excel-text.js";
 import { regexValue, wildcardSearch } from "./excel-regex.js";
 
@@ -190,21 +190,11 @@ export function registerExcelFunctions(Plugin, api) {
         if (!remember) return range(value);
         const top = address.row + 1,
           left = address.col + 1;
-        if (value.length + address.row > 1048576 || value[0].length + address.col > 16384)
-          return valueError();
-        for (let i = 0; i < value.length; i++)
-          for (let j = 0; j < value[i].length; j++) {
-            if (!i && !j) continue;
-            const cell = sheet.cells[top + i + ":" + (left + j)];
-            if (
-              cell?.formula ||
-              (cell?.raw != null && cell.raw !== "") ||
-              arrayCell(sheet, top + i, left + j)
-            ) {
-              remember(value, true);
-              return api.spillError();
-            }
-          }
+        const blocker = spillBlocker(sheet, top, left, value.length, value[0].length);
+        if (blocker) {
+          remember(value, blocker);
+          return api.spillError();
+        }
         remember(value);
         return value[0][0];
       };

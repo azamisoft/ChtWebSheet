@@ -1,15 +1,12 @@
 import { writableRange } from "./write-policy.js";
-import { intersectingSpills } from "../formula/excel-arrays.js";
+import { intersectsRecordArray } from "../formula/excel-arrays.js";
 import { storedFormula } from "./cell-content.js";
 
 // Optional ListObject writes cannot extend a user's permission to edit one
 // cell. Check the whole derived operation before the first metadata/style
 // change. If it is blocked, keep the explicit input as an ordinary edit.
 export function canWriteTableArea(sheet, range) {
-  if (!writableRange(sheet, range)) return false;
-  for (const { data } of intersectingSpills(sheet, range))
-    if (data.length > 1 || data[0].length > 1) return false;
-  return true;
+  return writableRange(sheet, range) && !intersectsRecordArray(sheet, range);
 }
 
 export function canExtendTable(sheet, old, next) {

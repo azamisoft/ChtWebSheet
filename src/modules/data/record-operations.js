@@ -1,5 +1,5 @@
 import { storedScalar } from "../workbook/cell-content.js";
-import { intersectingSpills } from "../formula/excel-arrays.js";
+import { intersectsRecordArray } from "../formula/excel-arrays.js";
 import { writableRange } from "../workbook/write-policy.js";
 
 // A selection identifies fields. The owning ListObject defines the record
@@ -52,10 +52,8 @@ export function recordConflict(sheet, scope) {
   if ((!scope.deduplicate && !writableRange(sheet, null, "allowSort")) || !writableRange(sheet, scope.body))
     return "保護されたシートのロックされたセルは移動できません。";
   // Even a complete spill cannot be permuted as independent records.
-  for (const { data } of intersectingSpills(sheet, scope.body)) {
-    if (data.length > 1 || data[0].length > 1)
-      return "配列の結果を含む範囲では並べ替えや重複の削除はできません。";
-  }
+  if (intersectsRecordArray(sheet, scope.body))
+    return "配列の結果を含む範囲では並べ替えや重複の削除はできません。";
   return "";
 }
 
