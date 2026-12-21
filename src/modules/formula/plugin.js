@@ -1,7 +1,7 @@
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
-import { observeFormulaIdentity } from "./calculation-state.js";
+import { observeFormulaIdentity, observeReference, referenceOwner } from "./calculation-state.js";
 import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
@@ -2008,6 +2008,8 @@ function createWebSheetFormulaPluginClass() {
     const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
     if (ref) return ref.top;
     const position = referencePosition(this,args[0],state);
+    if (position?.spill && position.height > 1)
+      return SimpleRangeValue.onlyValues(Array.from({ length: position.height }, (_, i) => [position.row + i + 1]));
     if (position) return position instanceof CellError ? position : position.row + 1;
     return this.runFunction(args, state, this.metadata("ROW"), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
@@ -2022,6 +2024,8 @@ function createWebSheetFormulaPluginClass() {
     const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
     if (ref) return ref.left;
     const position = referencePosition(this,args[0],state);
+    if (position?.spill && position.width > 1)
+      return SimpleRangeValue.onlyValues([Array.from({ length: position.width }, (_, i) => position.col + i + 1)]);
     if (position) return position instanceof CellError ? position : position.col + 1;
     return this.runFunction(args, state, this.metadata("COLUMN"), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
@@ -2308,7 +2312,9 @@ function createWebSheetFormulaPluginClass() {
   indirect(ast, interpreterState, shape) {
     return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText, a1) => {
       const origin = interpreterState.formulaAddress;
-      const reference = a1 ? refText : r1c1ToA1(refText, { row: origin.row+1, col: origin.col+1 }, columnName);
+      const spill = refText.trimEnd().endsWith("#");
+      const text = spill ? refText.trimEnd().slice(0, -1) : refText;
+      const reference = a1 ? text : r1c1ToA1(text, { row: origin.row+1, col: origin.col+1 }, columnName);
       if (!reference) return webSheetFormulaError(ErrorType.REF);
       const graph = this.dependencyGraph;
       const sheetName = graph.sheetMapping.getSheetName(origin.sheet);
@@ -2317,8 +2323,15 @@ function createWebSheetFormulaPluginClass() {
       const range = decodeFormulaRangeForSheet(reference, sheets[index], index);
       const target = range && graph.sheetMapping.getSheetId(sheets[range.sheetIndex]?.name);
       if (target == null) return webSheetFormulaError(ErrorType.REF);
-      return graphRectangle(this, interpreterState,
-        { sheet: target, row: range.top-1, col: range.left-1 },
+      const start = { sheet: target, row: range.top - 1, col: range.left - 1 };
+      if (spill) {
+        if (range.top !== range.bottom || range.left !== range.right) return webSheetFormulaError(ErrorType.REF);
+        // Text references have no static edge. Track the anchor even if
+        // there is no current spill so a later edit can restore the range.
+        observeReference(graph, referenceOwner(graph, origin), start, 1, 1);
+        return this.spillAt(start, shape);
+      }
+      return graphRectangle(this, interpreterState, start,
         range.bottom-range.top+1, range.right-range.left+1, shape);
     });
   }

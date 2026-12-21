@@ -2,8 +2,8 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking, resetFormulaReads } from "./calculation-state.js";
-import { matrixFunction, referenceCall } from "./reference-compiler.js";
-import { calculationError, errorCode } from "./excel-values.js";
+import { matrixFunction, referenceCall, spillOperand } from "./reference-compiler.js";
+import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalValue } from "../workbook/excel-external-links.js";
@@ -111,16 +111,26 @@ export function registerExcelFunctions(Plugin, api) {
   add("CWSEXTERNAL", [S, S], ([book, ref]) => externalValue(model(), book, ref, api), {
     vectorizationForbidden: true,
   });
-  Plugin.prototype.spillRange = function (ast, ctx) {
-    const at = refAddress(ast.args[0], ctx);
-    if (!at) return referenceError();
-    const sheet = model()?.sheets.find(
-      (s) => s.name === this.dependencyGraph.sheetMapping.getSheetName(at.sheet),
-    );
+  // A spill occupies the cells of its current output sheet. The source
+  // used to generate that output may belong to a different sheet.
+  Plugin.prototype.spillAt = function (at, shape) {
+    const graph = this.dependencyGraph;
+    if (!at || !graph.sheetMapping.hasSheetWithId(at.sheet, { includePlaceholders: false }))
+      return referenceError();
+    const name = graph.sheetMapping.getSheetName(at.sheet);
+    const sheet = model()?.sheets.find(s => s.name === name);
     const data = sheet && activeSpill(sheet, at);
-    if (data) return range(data);
-    const anchor = this.dependencyGraph.arrayMapping.getArrayByCorner(at);
-    return anchor?.valueOrUndef() || referenceError();
+    const value = data || graph.arrayMapping.getArrayByCorner(at)?.valueOrUndef()?.data;
+    if (!value?.length || !value[0]?.length) return referenceError();
+    if (shape === "address") return { ...at, height: value.length, width: value[0].length, spill: true };
+    // HyperFormula reuses the rows of temporary ranges for binary operations.
+    // A caller may overwrite its own result, never the live spill or a sibling.
+    return range(value.map(row => row.slice()));
+  };
+  Plugin.prototype.spillRange = function (ast, ctx, shape) {
+    const arg = unwrapArgument(ast.args[0]);
+    if (ast.args.length !== 1 || arg?.type !== "CELL_REFERENCE") return referenceError();
+    return this.spillAt(refAddress(arg, ctx), shape);
   };
   function add(name, parameters, evaluator, options = {}) {
     const method = "excel_" + name;
@@ -174,8 +184,9 @@ export function registerExcelFunctions(Plugin, api) {
         // cell (including an error). Keep its master, never its old tail.
         // Ordinary scalar formulas and blocked spills keep their own rules.
         const master = sheet?.cells?.[address.row + 1 + ":" + (address.col + 1)];
-        if (master?.excelArray && master.excelArray.formula === master.formula && referenceCall(master.formula))
-          return finish([[result]]);
+        const imported = master?.excelArray && master.excelArray.formula === master.formula;
+        if (spillOperand(master?.formula) && (imported || !(result instanceof CellError))) return finish([[result]]);
+        if (imported && referenceCall(master.formula)) return finish([[result]]);
         return result === EmptyValue ? 0 : result;
       }
       if (name === "GROUPBY" || name === "PIVOTBY")

@@ -1,3 +1,4 @@
+import { referenceProducer } from "./reference-compiler.js";
 import { referenceOwner } from "./calculation-state.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 
@@ -33,7 +34,7 @@ export function unwrapArgument(node) {
 
 function computedReference(node) {
   node = unwrapArgument(node);
-  return ["CWSINDEX", "CWSOFFSET", "CWSRANGE", "INDIRECT"].includes(node?.procedureName);
+  return node?.procedureName !== "XLOOKUP" && referenceProducer(node?.procedureName);
 }
 
 // Preserve a lookup's reference only for consumers that request one.

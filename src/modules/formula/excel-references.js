@@ -16,14 +16,14 @@ const qualifier = "(?:\\[[^\\]]+\\]" + word + "|'\\[[^\\]]+\\](?:[^']|'')+')";
 const tokens = new RegExp(
   [
     literal,
-    "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + area + ")",
+    "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + area + ")#?",
     "(?<![\\p{L}\\p{N}_.!])(" +
       sheet +
       ":" +
       sheet +
       "|'(?:[^']|'')+:(?:[^']|'')+')!(" +
       spanArea +
-      ")(?![\\p{L}\\p{N}_.])",
+      ")(?![\\p{L}\\p{N}_.#])",
     "((?:" + sheet + "!)?" + cell + ")#",
     "'(?:[^']|'')*'|\\[[^\\]]*\\]",
   ].join("|"),
@@ -34,6 +34,7 @@ export function expandReferences(formula, model) {
   if (!/[!#]/.test(formula)) return formula;
   return formula.replace(tokens, (match, book, ref, span, address, anchor) => {
     if (anchor) return "CWSSPILL(" + anchor + ")";
+    if (book && match.endsWith("#")) return "#REF!";
     if (book) return "CWSEXTERNAL(" + text(unquote(book)) + "," + text(ref.replaceAll("$", "")) + ")";
     if (!span) return match;
     const ids = span
@@ -122,7 +123,7 @@ export function compileFunctions(source, model, index) {
 export function exportSpillReferences(source) {
   return source.includes("#")
     ? source.replace(tokens, (match, book, address, span, area, anchor) =>
-        anchor ? "_xlfn.ANCHORARRAY(" + anchor + ")" : match,
+        anchor || (book && match.endsWith("#")) ? "_xlfn.ANCHORARRAY(" + match.slice(0, -1) + ")" : match,
       )
     : source;
 }

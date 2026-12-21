@@ -7,6 +7,16 @@ const cell = String.raw`\$?[a-z]{1,3}\$?[1-9]\d{0,6}`;
 const qualifier = String.raw`(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!`;
 const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
 
+// Share the reference producers across call rewriting, range endpoints
+// and metadata consumers. Excel's # and ANCHORARRAY both lower to CWSSPILL.
+const producers = new Set(["CWSINDEX", "CWSOFFSET", "CWSRANGE", "CWSSPILL", "INDIRECT", "XLOOKUP"]);
+const referencePattern = "(?:" + [...producers].join("|") + ")\\s*\\(";
+const referenceStart = new RegExp("^" + referencePattern, "i");
+const referenceAnywhere = new RegExp("\\b" + referencePattern, "i");
+export function referenceProducer(name) {
+  return producers.has(name);
+}
+
 export function referenceCall(text) {
   return /^=\s*(?:_xlfn\.)?(?:INDEX|INDIRECT|OFFSET)\s*\(/i.test(text);
 }
@@ -39,25 +49,33 @@ export function containsMatrixCall(text) {
 // Ranges used as values (rather than aggregate arguments) can spill even
 // when there is no named array function. Do not scan quoted literals.
 const expressionOperand = new RegExp(
-  /"(?:[^"]|"")*"|'(?:[^']|'')+'!/.source + "|" + cell + "\\s*:\\s*" + cell +
-  "(?![\\w.])|[\\p{L}\\p{N}_.]+\\s*\\(|[(){}]", "giu"
+  /"(?:[^"]|"")*"|'(?:[^']|'')+'!|\[[^\]]*\]/.source +
+    "|" + cell + "(?:#|\\s*:\\s*" + cell + "(?![\\w.]))|[\\p{L}\\p{N}_.]+\\s*\\(|[(){}]", "giu",
 );
-function rangeOperand(text) {
-  if (!text?.startsWith("=") || !/[:{]/.test(text)) return false;
+const spillCall = /^(?:_xlfn\.)?(?:CWSSPILL|ANCHORARRAY)\s*\($/i;
+
+function rangeOperand(text, spillOnly = false) {
+  if (!text?.startsWith("=") || !/[:{#]|(?:CWSSPILL|ANCHORARRAY)\s*\(/i.test(text)) return false;
   // A bare range on either side of a binary operator is array-valued.
-  // Parentheses used for grouping do not consume a range, but SUM etc. do.
-  let depth = 0;
+  // Keep grouping transparent, but don't make SUM(B4#) an array master.
+  let depth = 0, axis = false;
   for (const [token] of text.matchAll(expressionOperand)) {
-    if (/^["']/.test(token)) continue;
-    if (token.endsWith("(") && (depth || token.length>1)) { depth++; continue; }
-    if (depth) {
-      if (token===")") depth--;
-      continue;
-    }
-    if (token === "{" || token.includes(":")) return true;
+    if (/^["'\[]/.test(token)) continue;
+    if ((!depth || (axis && depth === 1)) && (token.endsWith("#") || spillCall.test(token))) return true;
+    if (token.endsWith("(") && (depth || token.length > 1)) {
+      if (!depth) axis = /^(?:ROW|COLUMN)\s*\($/i.test(token);
+      depth++;
+    } else if (depth) {
+      if (token === ")") depth--;
+    } else if (!spillOnly && (token === "{" || token.includes(":"))) return true;
   }
   return false;
 }
+
+export function spillOperand(text) {
+  return rangeOperand(text, true);
+}
+
 export function graphArrayCall(text) {
   if (rangeOperand(text)) return true;
   if (/^=\s*(?:_xlfn\.)?(?:IF|IFNA|IFERROR|CHOOSE)\s*\(/i.test(text) &&
@@ -198,7 +216,7 @@ export function compileReferenceCall(name, args, context, tools) {
     // The base may be a complete call or a range such as A2:INDEX(...).
     // Do not treat an expression like INDEX(...)+1 as a reference.
     const base = dynamicRanges(strip(args[0] || ""), tools.close);
-    if (/^(?:CWSINDEX|CWSOFFSET|CWSRANGE|INDIRECT|XLOOKUP)\s*\(/i.test(base) &&
+    if (referenceStart.test(base) &&
         tools.close(base, base.indexOf("(")) === base.length - 1)
       return "CWS" + name + "(" + [base, ...args.slice(1)].join(",") + ")";
     if (name === "INDEX" && (base.startsWith("{") || graphArrayCall("=" + base)))
@@ -249,13 +267,13 @@ export function compileReferenceCall(name, args, context, tools) {
 // Parse both endpoints before the engine lexer sees the operator. A1:B2,
 // quoted text, structured references and sheet spans keep their native form.
 export function dynamicRanges(source, close) {
-  if (!source.includes(":") || !/\b(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\s*\(/i.test(source)) return source;
+  if (!source.includes(":") || !referenceAnywhere.test(source)) return source;
   const operand = new RegExp(
     '"(?:[^"]|"")*"|\\[[^\\]]*\\]|(?<![\\p{L}\\p{N}_.])(?:(?:' +
       qualifier +
       ")?" +
       cell +
-      "(?![\\p{L}\\p{N}_])|(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\\s*\\()|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
+      "(?![\\p{L}\\p{N}_])|" + referencePattern + ")|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
     "giu",
   );
   let left,

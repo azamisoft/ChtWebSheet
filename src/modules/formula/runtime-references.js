@@ -1,4 +1,4 @@
-import { indexWindow } from "./reference-compiler.js";
+import { indexWindow, referenceProducer } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
 import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
@@ -117,11 +117,12 @@ export function selectedReference(plugin, ast, context, shape) {
 }
 
 export function computedPosition(node) {
-  return ["CWSINDEX", "CWSOFFSET", "INDIRECT", "XLOOKUP", "CWSRANGE"].includes(unwrapArgument(node)?.procedureName);
+  return referenceProducer(unwrapArgument(node)?.procedureName);
 }
 
 export function referencePosition(plugin, node, context) {
   node = unwrapArgument(node);
+  if (node?.procedureName === "CWSSPILL") return plugin.spillRange(node, context, "address");
   if (node?.procedureName === "XLOOKUP") return plugin.xlookup(node, context, "address");
   if (node?.procedureName === "CWSRANGE") return betweenReferences(plugin, node, context, "address");
   if (node?.procedureName === "INDIRECT") return plugin.indirect(node, context, "address");

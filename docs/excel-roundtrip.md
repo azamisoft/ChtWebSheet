@@ -14,6 +14,15 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## Spill ranges as references
+
+After building, run `node --test scripts/tests/excel-spill-references.test.mjs`. Four workbooks cover 692 formula checks across 16 states. Additional tests cover blocked output, cancelled saves, undo and redo, quoting and closed external workbooks.
+
+- Follow [Microsoft's spilled range operator example](https://support.microsoft.com/en-us/excel/spilled-range-operator). Change the number of rows and columns without changing the top-left value. Verify the worksheet, address, dimensions, conditional totals and endpoints after each edit.
+- Test `B4#+1` and `1+B4#` together with multiplication, negation, a direct copy, and totals. All readers must leave B4 and its followers untouched. Verify typed caches, formula text, array extents, cleared followers and reopened values.
+- Replace the source formula with a scalar of equal value. Save and reopen twice, then restore the source. Confirm the old tail stays empty while invalid. Test a blocker separately and require the compatibility warning before export.
+- The Calc control copies use explicit fixture ranges for valid ANCHORARRAY calls. They clear formula and follower caches before recalculation. The native exports are checked separately. Verify original `#` expressions, text references, formula metadata, invalid anchors and cross-sheet cases again in desktop Excel.
+
 ## INDEX references and changing areas
 
 Run `node --test scripts/tests/excel-index-references.test.mjs` after building. Six scenarios check 498 formulas and 114 spill-related cell states. Each state is checked on screen, in exported XML and again after reopening.

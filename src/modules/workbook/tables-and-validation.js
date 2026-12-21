@@ -9,7 +9,7 @@ import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
-import { containsMatrixCall, graphArrayCall, referenceCall } from "../formula/reference-compiler.js";
+import { containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
@@ -744,7 +744,8 @@ function worksheetToModel(
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
         if (bounds?.top === rowNumber && bounds.left === colNumber) {
           arrayRanges.push(bounds);
-          if (bounds.bottom > rowNumber || bounds.right > colNumber || referenceCall(cellModel.formula))
+          if (bounds.bottom > rowNumber || bounds.right > colNumber ||
+              referenceCall(cellModel.formula) || spillOperand(cellModel.formula))
             cellModel.excelArray = { formula: cellModel.formula, ref: cell.value.ref };
         }
       }
