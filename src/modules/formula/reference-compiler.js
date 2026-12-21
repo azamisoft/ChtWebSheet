@@ -117,6 +117,15 @@ export function engineLiterals(source) {
   );
 }
 
+// Convert Excel's one-based selectors to offsets. A retained axis is
+// different from selecting the first cell, also for a runtime selector.
+export function indexWindow(height, width, row, col) {
+  if (col == null && height === 1 && width > 1) [row, col] = [1, row];
+  const i = Math.trunc(row), j = Math.trunc(col ?? 0);
+  if (!(i >= 0 && j >= 0 && i <= height && j <= width)) return null;
+  return { row: i ? i - 1 : 0, col: j ? j - 1 : 0, height: i ? 1 : height, width: j ? 1 : width };
+}
+
 export function compileReferenceCall(name, args, context, tools) {
   const { columnName, decodeRange, maxRows, maxCols, strip } = tools;
   function resolve(arg) {
@@ -160,20 +169,41 @@ export function compileReferenceCall(name, args, context, tools) {
     const area = ref && resolve(ref);
     return area ? emit(area) : null;
   }
-  if (name === "AREAS" || (name === "INDEX" && args.length === 4)) {
+  if (name === "AREAS") {
     const choices = tools.split(strip(args[0] || ""));
-    if (!choices.length || !choices.every(resolve)) return null;
-    if (name === "AREAS") return args.length === 1 ? String(choices.length) : null;
-    if (!/^\d+$/.test(args[3])) return null;
-    const slot = Number(args[3]);
-    if (slot < 1 || slot > choices.length) return "#REF!";
-    args = [choices[slot - 1], args[1], args[2]];
+    return args.length === 1 && choices.length && choices.every(resolve) ? String(choices.length) : null;
+  }
+  if (name === "INDEX" && (args.length < 2 || args.length > 4)) return null;
+  if (name === "INDEX") {
+    const choices = tools.split(strip(args[0]));
+    const slot = args[3] || "1";
+    if (choices.length > 1 || args.length === 4) {
+      // Excel requires all areas to belong to one sheet, even when the
+      // selector is constant. Defer qualified aliases and computed bounds
+      // to the graph, where sheet identity is available unambiguously.
+      const areas = choices.map(resolve);
+      const n = Number(slot);
+      if (!areas.every(a => a && a.prefix === areas[0].prefix) ||
+          !/^\d+$/.test(slot) || n < 1 || n > areas.length) {
+        // Flatten the grouped union only in the evaluator. Keep each AST
+        // intact so an area selector can change after an edit.
+        return "CWSINDEX(" + [choices[0], args[1] || "0", args[2] || "0", slot, ...choices.slice(1)].join(",") + ")";
+      }
+      args = [choices[n - 1], ...args.slice(1, 3)];
+    }
+    args = args.map((arg, i) => i && !arg ? "0" : arg);
   }
   const source = resolve(args[0] || "");
-  // OFFSET requires a reference. When its base is chosen at runtime
-  // the parser cannot fold it to an address before evaluation.
-  if (!source && name === "OFFSET" && /^(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\s*\(/i.test(strip(args[0] || "")))
-    return "CWSOFFSET(" + args.join(",") + ")";
+  if (!source && (name === "OFFSET" || name === "INDEX")) {
+    // The base may be a complete call or a range such as A2:INDEX(...).
+    // Do not treat an expression like INDEX(...)+1 as a reference.
+    const base = dynamicRanges(strip(args[0] || ""), tools.close);
+    if (/^(?:CWSINDEX|CWSOFFSET|CWSRANGE|INDIRECT|XLOOKUP)\s*\(/i.test(base) &&
+        tools.close(base, base.indexOf("(")) === base.length - 1)
+      return "CWS" + name + "(" + [base, ...args.slice(1)].join(",") + ")";
+    if (name === "INDEX" && (base.startsWith("{") || graphArrayCall("=" + base)))
+      return "CWSINDEX(" + args.join(",") + ")";
+  }
   if (!source) return null;
   const { top, left, bottom, right } = source;
   if (name === "SUMIF" || name === "AVERAGEIF") {
@@ -204,16 +234,12 @@ export function compileReferenceCall(name, args, context, tools) {
     return emit({ ...source, top: row, left: col, bottom: row + height - 1, right: col + width - 1 });
   }
   if (name === "INDEX" && (args.length === 2 || args.length === 3)) {
-    const horizontal = args.length === 2 && top === bottom && right > left;
-    const i = horizontal ? 1 : Number(args[1]);
-    const j = horizontal ? Number(args[1]) : Number(args[2] ?? 1);
-    if (i < 0 || j < 0 || i > bottom - top + 1 || j > right - left + 1) return "#REF!";
+    const box = indexWindow(bottom - top + 1, right - left + 1, args[1], args[2]);
+    if (!box) return "CWSINDEX(" + args.join(",") + ")";
     return emit({
       ...source,
-      top: i ? top + i - 1 : top,
-      bottom: i ? top + i - 1 : bottom,
-      left: j ? left + j - 1 : left,
-      right: j ? left + j - 1 : right,
+      top: top + box.row, bottom: top + box.row + box.height - 1,
+      left: left + box.col, right: left + box.col + box.width - 1,
     });
   }
   return null;

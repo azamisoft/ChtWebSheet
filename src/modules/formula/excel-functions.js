@@ -2,7 +2,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking, resetFormulaReads } from "./calculation-state.js";
-import { matrixFunction } from "./reference-compiler.js";
+import { matrixFunction, referenceCall } from "./reference-compiler.js";
 import { calculationError, errorCode } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
@@ -169,6 +169,12 @@ export function registerExcelFunctions(Plugin, api) {
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity
         // after a resize, without turning scalar references into arrays.
         if (matrixFunction(ast.args[0].procedureName) && !(result instanceof CellError))
+          return finish([[result]]);
+        // An imported reference array may temporarily collapse to one
+        // cell (including an error). Keep its master, never its old tail.
+        // Ordinary scalar formulas and blocked spills keep their own rules.
+        const master = sheet?.cells?.[address.row + 1 + ":" + (address.col + 1)];
+        if (master?.excelArray && master.excelArray.formula === master.formula && referenceCall(master.formula))
           return finish([[result]]);
         return result === EmptyValue ? 0 : result;
       }

@@ -14,6 +14,15 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## INDEX references and changing areas
+
+Run `node --test scripts/tests/excel-index-references.test.mjs` after building. Six scenarios check 498 formulas and 114 spill-related cell states. Each state is checked on screen, in exported XML and again after reopening.
+
+- Verify the [Microsoft INDEX examples](https://support.microsoft.com/en-us/excel/functions/index-function) for whole axes, non-adjacent areas and range endpoints. Change the area through a cell. An omitted selector chooses the first area. A group spanning multiple worksheets must return `#VALUE!` regardless of the selection.
+- Use OFFSET, INDIRECT, another INDEX and XLOOKUP to select the source. Check the location, formula text and dependent aggregates. Compare against a literal array, which has values but no cell address.
+- Select the last valid row and column on a sparse sheet. Change a valid area to an invalid one, save and reopen twice, then restore a valid area. Verify array metadata, old follower removal and refreshed `#` references.
+- The independent engine recalculates exports with cleared caches. Check cross-sheet unions, area zero, computed unions and lookup value arrays separately in desktop Excel. Calc lacks ANCHORARRAY, so the test also uses a separate copy with the expected ranges for valid spill aggregates. The original files retain the Excel expressions.
+
 ## Reference-valued XLOOKUP
 
 After building, run `node --test scripts/tests/excel-lookup-references.test.mjs`. The eight scenarios check 432 formulas across 14 workbook states. They verify grid values, saved formulas and typed caches, then reopen each export. The independent engine recalculates each file without cached values. Check twelve differences separately in desktop Excel, covering referenced logicals, endpoints on different sheets, a cross-sheet CELL address and error codes for missing sources.

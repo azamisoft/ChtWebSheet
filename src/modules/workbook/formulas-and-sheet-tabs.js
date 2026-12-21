@@ -1495,7 +1495,7 @@ function rewriteStaticFormulaReferences(formula, context = {}) {
           ? formulaEngineStaticCellInfoReplacement(body, context)
           : compileReferenceCall(name, splitFormulaArguments(body), context, {
               columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
-              strip: formulaEngineStripOuterParentheses, split: splitFormulaArguments,
+              strip: formulaEngineStripOuterParentheses, split: splitFormulaArguments, close: formulaEngineFindClosingParen,
             });
         output += replacement ?? (match[0] + body + ")");
         index = closeIndex + 1;

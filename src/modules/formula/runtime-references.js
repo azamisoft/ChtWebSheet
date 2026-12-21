@@ -1,3 +1,4 @@
+import { indexWindow } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
 import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
@@ -11,7 +12,7 @@ export function originOf(node, context) {
 
 // Coordinates in the evaluator are zero-based. Reading the model here
 // would use the previous edit and dates in the display epoch.
-export function graphRectangle(plugin, context, start, height, width, shape) {
+export function graphRectangle(plugin, context, start, height, width, shape, axis) {
   if (shape && shape !== "address") {
     height = shape.height();
     width = shape.width();
@@ -34,7 +35,25 @@ export function graphRectangle(plugin, context, start, height, width, shape) {
   )
     return new CellError(ErrorType.CYCLE);
   const graph = plugin.dependencyGraph;
-  observeReference(graph, origin, start, height, width);
+  // A whole axis must remain open to future edits. Ask the evaluator
+  // for its lazy range instead of allocating a million empty cells.
+  if (height === 1048576 || width === 16384) {
+    const columns = height === 1048576;
+    const sheet = start.sheet;
+    const endpoint = offset => columns
+      ? { sheet, toSimpleColumnAddress: () => ({ sheet, col: start.col + offset }) }
+      : { sheet, toSimpleRowAddress: () => ({ sheet, row: start.row + offset }) };
+    observeReference(graph, origin, start, columns ? Infinity : height, columns ? width : Infinity);
+    return plugin.interpreter.evaluateAstWithoutPostprocessing({
+      type: columns ? "COLUMN_RANGE" : "ROW_RANGE",
+      start: endpoint(0), end: endpoint((columns ? width : height) - 1),
+    }, context);
+  }
+  // Binding a distant cell such as B1048576 as a new graph vertex would
+  // inflate every whole-column aggregate on a sparse sheet. The parent
+  // axis already includes this cell, including any future writes to it.
+  if (axis) observeReference(graph, origin, axis.start, axis.height(), axis.width());
+  else observeReference(graph, origin, start, height, width);
   const data = [];
   for (let i = 0; i < height; i++) {
     const values = [];
@@ -51,49 +70,49 @@ export function graphRectangle(plugin, context, start, height, width, shape) {
   return SimpleRangeValue.onlyValues(data);
 }
 
+// Area references are independent ASTs. Validate their sheets before
+// selecting one, without reading the values in the other rectangles.
+function areaPosition(plugin, ast, context) {
+  const areas = [ast.args[0], ...ast.args.slice(4)].map(arg => referencePosition(plugin, arg, context));
+  for (const area of areas) {
+    if (area instanceof CellError) return area;
+    if (!area || area.sheet !== areas[0].sheet) return new CellError(ErrorType.VALUE);
+  }
+  const number = plugin.metadata("CWSINDEX").parameters[1];
+  return plugin.runFunction([ast.args[3]], context, { parameters: [number], vectorizationForbidden: true },
+    n => areas[Math.trunc(n) - 1] ?? badRef());
+}
+
 export function selectedReference(plugin, ast, context, shape) {
   const name = ast.procedureName;
-  // OFFSET consumes its base as a reference. A selected cell containing
-  // an error can still be a valid starting point for the requested offset.
+  const index = name === "CWSINDEX";
+  const grouped = index && ast.args.length >= 4;
   const root = unwrapArgument(ast.args[0]);
-  const computed = name === "CWSOFFSET" && computedPosition(root);
-  const anchor = computed && referencePosition(plugin, root, context);
-  if (anchor instanceof CellError) return anchor;
-  const args = computed ? [{ type: "NUMBER", value: 0 }, ...ast.args.slice(1)] : ast.args;
+  // A source error cell still has an address. Resolve location before
+  // evaluating its contents so OFFSET, ISREF and CELL see the same cell.
+  let anchor = grouped ? areaPosition(plugin, ast, context) : referencePosition(plugin, root, context);
+  if (anchor instanceof CellError) {
+    // A value-only lookup (array result or scalar fallback) can be indexed
+    // but has no address to expose to a reference consumer.
+    if (!index || grouped || shape === "address" || anchor.type !== ErrorType.VALUE) return anchor;
+    anchor = null;
+  }
+  if (!anchor && (!index || shape === "address")) return badRef();
+  const args = [anchor ? { type: "NUMBER", value: 0 } : root, ...ast.args.slice(1, index ? 3 : 5)];
   return plugin.runFunction(args, context, plugin.metadata(name), (source, row, col, h, w) => {
-    const base = anchor || source.range?.start || originOf(root, context);
-    if (!base) return badRef();
-    let i = Math.trunc(row),
-      j = Math.trunc(col ?? 0);
-    let height = base.height ?? source.height(),
-      width = base.width ?? source.width();
-    if (name === "CWSOFFSET") {
-      height = Math.trunc(h ?? height);
-      width = Math.trunc(w ?? width);
-    } else {
-      if (col == null) {
-        if (height === 1 && width > 1) [i, j] = [1, i];
-        else j = 1;
-      }
-      if (i < 0 || j < 0 || i > height || j > width) return badRef();
-      // A zero selector retains the corresponding axis.
-      if (i) {
-        height = 1;
-        i--;
-      }
-      if (j) {
-        width = 1;
-        j--;
-      }
+    const height = anchor ? anchor.height ?? 1 : source.height();
+    const width = anchor ? anchor.width ?? 1 : source.width();
+    const box = index ? indexWindow(height, width, row, col) : {
+      row: Math.trunc(row), col: Math.trunc(col),
+      height: Math.trunc(h ?? height), width: Math.trunc(w ?? width),
+    };
+    if (!box) return badRef();
+    if (!anchor) {
+      const rows = source.data.slice(box.row, box.row + box.height);
+      return SimpleRangeValue.onlyValues(rows.map(values => values.slice(box.col, box.col + box.width)));
     }
-    return graphRectangle(
-      plugin,
-      context,
-      { sheet: base.sheet, row: base.row + i, col: base.col + j },
-      height,
-      width,
-      shape,
-    );
+    const start = { sheet: anchor.sheet, row: anchor.row + box.row, col: anchor.col + box.col };
+    return graphRectangle(plugin, context, start, box.height, box.width, shape, index && anchor.axis);
   });
 }
 
@@ -108,6 +127,14 @@ export function referencePosition(plugin, node, context) {
   if (node?.procedureName === "INDIRECT") return plugin.indirect(node, context, "address");
   if (["CWSINDEX", "CWSOFFSET"].includes(node?.procedureName))
     return selectedReference(plugin, node, context, "address");
+  if (node?.type === "COLUMN_RANGE" || node?.type === "ROW_RANGE") {
+    const source = plugin.interpreter.evaluateAstWithoutPostprocessing(node, context);
+    if (source instanceof CellError) return source;
+    if (!source.range) return badRef();
+    const { start, end } = source.range;
+    return { ...start, axis: source.range, height: end.row === Infinity ? 1048576 : end.row - start.row + 1,
+      width: end.col === Infinity ? 16384 : end.col - start.col + 1 };
+  }
   const start = originOf(node, context);
   const end = node?.end?.toSimpleCellAddress?.(context.formulaAddress);
   if (!start || !end) return start;

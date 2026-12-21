@@ -1912,7 +1912,9 @@ function createWebSheetFormulaPluginClass() {
 
   formulatext(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
-    const ref = webSheetFormulaReferenceCell(this.referenceInfo(ast.args[0], state));
+    const position = this.referenceInfo(ast.args[0], state);
+    if (position instanceof CellError) return position;
+    const ref = webSheetFormulaReferenceCell(position);
     if (ref && hiddenFormula(ref.sheet,ref.row,ref.col)) return webSheetFormulaError(ErrorType.NA);
     observeFormulaIdentity(this.dependencyGraph, state.formulaAddress, ast, ref, true);
     const formula = storedFormula(ref?.cell);
