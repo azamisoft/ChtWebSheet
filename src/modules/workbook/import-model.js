@@ -487,6 +487,10 @@ async function loadExcelFile(file, options = {}) {
 
     resetCellStyleInternPools();
     debugWorkbookLoadTrace("workbook-to-model:start");
+    // The Agent's preview, and the autosave snapshot held for it, belong to
+    // the workbook that is replaced here.
+    state.cwsAgentPreview = null;
+    state.cwsAgentPersistenceSnapshot = null;
     state.model = workbookToModel(
       workbook,
       file.name,

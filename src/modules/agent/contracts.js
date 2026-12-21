@@ -222,11 +222,12 @@ function previewCwsAgentOps(ops = [], options = {}) {
   }
 
   clearCwsAgentPreview({ restore: true, quiet: true });
-  const workbookSheetsBefore = cwsAgentOpsMayChangeSheetStructure(ops) ? cwsAgentCaptureWorkbookSheetsSnapshot() : null;
+  let workbookSheetsBefore = cwsAgentOpsMayChangeSheetStructure(ops) ? cwsAgentCaptureWorkbookSheetsSnapshot() : null;
   const normalizedOps = normalizeCwsAgentOpsBatch(ops, options);
   const sheetIndexes = state.model.sheets.map((_sheet, index) => index);
   beginCwsAgentPreviewPersistence();
   const sheetsBefore = captureSheetsForHistory(sheetIndexes);
+  const structureMark = cwsAgentSheetStructureMark();
   const definedNamesBefore = cloneDefinedNames(state.model.definedNames);
   const activeSheetBefore = state.activeSheetIndex;
   const selectionBefore = cwsAgentCloneRange(state.selectionRange);
@@ -237,6 +238,7 @@ function previewCwsAgentOps(ops = [], options = {}) {
     const declarations = declaredTableRanges();
     const results = withCwsAgentPreviewMutation(() => withDeclaredTableRanges(declarations, () => normalizedOps.map((op) => applyCwsAgentOp(op))), revisionSnapshot);
     validateCwsAgentAppliedBranchGeometry(normalizedOps, results);
+    workbookSheetsBefore = cwsAgentWorkbookSheetsBeforeForStructure(workbookSheetsBefore, sheetsBefore, structureMark);
     const afterSheetIndexes = sheetIndexes.filter((index) => state.model?.sheets?.[index]);
     const workbookSheetsAfter = workbookSheetsBefore ? cwsAgentCaptureWorkbookSheetsSnapshot() : null;
     const historyEntry = {
@@ -258,6 +260,7 @@ function previewCwsAgentOps(ops = [], options = {}) {
     state.cwsAgentPreview = {
       id: previewId,
       messageId: String(options.messageId || ""),
+      model: state.model,
       historyEntry,
       results,
       ops: normalizedOps,
@@ -268,8 +271,7 @@ function previewCwsAgentOps(ops = [], options = {}) {
     return { ok: true, previewId, visible: true, applied: results.length, results };
   } catch (error) {
     state.cwsAgentPersistenceSnapshot = null;
-    if (workbookSheetsBefore) cwsAgentRestoreWorkbookSheetsSnapshot(workbookSheetsBefore);
-    else restoreSheetsFromHistory(sheetsBefore);
+    cwsAgentRestoreSheetsBeforePreview(workbookSheetsBefore, sheetsBefore, structureMark);
     state.model.definedNames = cloneDefinedNames(definedNamesBefore);
     state.activeSheetIndex = Math.max(0, Math.min(activeSheetBefore, state.model.sheets.length - 1));
     cwsAgentRestoreSelectionSnapshot(selectionBefore, selectionBeforeRanges, state.activeSheetIndex);
@@ -296,11 +298,12 @@ async function previewCwsAgentOpsProgressively(ops = [], options = {}) {
   }
 
   clearCwsAgentPreview({ restore: true, quiet: true });
-  const workbookSheetsBefore = cwsAgentOpsMayChangeSheetStructure(ops) ? cwsAgentCaptureWorkbookSheetsSnapshot() : null;
+  let workbookSheetsBefore = cwsAgentOpsMayChangeSheetStructure(ops) ? cwsAgentCaptureWorkbookSheetsSnapshot() : null;
   const normalizedOps = normalizeCwsAgentOpsBatch(ops, options);
   const sheetIndexes = state.model.sheets.map((_sheet, index) => index);
   beginCwsAgentPreviewPersistence();
   const sheetsBefore = captureSheetsForHistory(sheetIndexes);
+  const structureMark = cwsAgentSheetStructureMark();
   const definedNamesBefore = cloneDefinedNames(state.model.definedNames);
   const activeSheetBefore = state.activeSheetIndex;
   const selectionBefore = cwsAgentCloneRange(state.selectionRange);
@@ -309,6 +312,9 @@ async function previewCwsAgentOpsProgressively(ops = [], options = {}) {
   const declarations = declaredTableRanges();
   const results = [];
   const wasRestoringHistory = state.isRestoringHistory;
+  // The workbook this preview is made on. Another one may be opened while the
+  // animation waits; nothing is then written into it or rolled back in it.
+  const model = state.model;
 
   try {
     state.isRestoringHistory = true;
@@ -327,13 +333,16 @@ async function previewCwsAgentOpsProgressively(ops = [], options = {}) {
       }
       if (index < normalizedOps.length - 1) {
         await cwsAgentDelay(cwsAgentProgressivePreviewDelayMs(options));
+        if (state.model !== model) throw cwsAgentPreviewWorkbookReplaced();
+        cwsAgentKeepForeignWorkbookRevision(revisionSnapshot);
       }
     }
     validateCwsAgentAppliedBranchGeometry(normalizedOps, results);
+    workbookSheetsBefore = cwsAgentWorkbookSheetsBeforeForStructure(workbookSheetsBefore, sheetsBefore, structureMark);
   } catch (error) {
+    if (state.model !== model) throw error;
     state.cwsAgentPersistenceSnapshot = null;
-    if (workbookSheetsBefore) cwsAgentRestoreWorkbookSheetsSnapshot(workbookSheetsBefore);
-    else restoreSheetsFromHistory(sheetsBefore);
+    cwsAgentRestoreSheetsBeforePreview(workbookSheetsBefore, sheetsBefore, structureMark);
     state.model.definedNames = cloneDefinedNames(definedNamesBefore);
     state.activeSheetIndex = Math.max(0, Math.min(activeSheetBefore, state.model.sheets.length - 1));
     cwsAgentRestoreSelectionSnapshot(selectionBefore, selectionBeforeRanges, state.activeSheetIndex);
@@ -344,7 +353,7 @@ async function previewCwsAgentOpsProgressively(ops = [], options = {}) {
     throw error;
   } finally {
     state.isRestoringHistory = wasRestoringHistory;
-    cwsAgentRestoreWorkbookRevisionSnapshot(revisionSnapshot);
+    if (state.model === model) cwsAgentRestoreWorkbookRevisionSnapshot(revisionSnapshot);
   }
 
   const afterSheetIndexes = sheetIndexes.filter((index) => state.model?.sheets?.[index]);
@@ -368,6 +377,7 @@ async function previewCwsAgentOpsProgressively(ops = [], options = {}) {
   state.cwsAgentPreview = {
     id: previewId,
     messageId: String(options.messageId || ""),
+    model: state.model,
     historyEntry,
     results,
     ops: normalizedOps,
@@ -387,7 +397,7 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
   if (!state.model) {
     throw new Error("ブックが開かれていません。");
   }
-  if (!state.cwsAgentPreview || (options.messageId && state.cwsAgentPreview.messageId !== String(options.messageId))) {
+  if (!cwsAgentCurrentPreview() || (options.messageId && state.cwsAgentPreview.messageId !== String(options.messageId))) {
     return previewCwsAgentOpsProgressively(ops, options);
   }
 
@@ -412,6 +422,12 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
   const revisionSnapshot = cwsAgentWorkbookRevisionSnapshot();
   const results = [];
   const wasRestoringHistory = state.isRestoringHistory;
+  // Any chunk may add, remove, rename or reorder sheets. From then on the
+  // whole preview needs workbook-level snapshots for hide/show, undo/redo
+  // and rollback, not only the per-sheet ones of the first chunk.
+  const structureMark = cwsAgentSheetStructureMark();
+  let workbookSheetsBefore = baseline.workbookSheetsBefore || null;
+  const model = state.model;
 
   try {
     state.isRestoringHistory = true;
@@ -430,12 +446,18 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
       }
       if (index < normalizedOps.length - 1) {
         await cwsAgentDelay(cwsAgentProgressivePreviewDelayMs(options));
+        if (state.model !== model) throw cwsAgentPreviewWorkbookReplaced();
+        cwsAgentKeepForeignWorkbookRevision(revisionSnapshot);
       }
     }
     validateCwsAgentAppliedBranchGeometry(existingOps.concat(normalizedOps), existingResults.concat(results));
+    workbookSheetsBefore = cwsAgentWorkbookSheetsBeforeForStructure(workbookSheetsBefore, baseline.sheetsBefore, structureMark);
   } catch (error) {
-    if (baseline.workbookSheetsBefore) cwsAgentRestoreWorkbookSheetsSnapshot(baseline.workbookSheetsBefore);
-    else restoreSheetsFromHistory(baseline.sheetsBefore || []);
+    if (state.model !== model) {
+      cwsAgentCurrentPreview();
+      throw error;
+    }
+    cwsAgentRestoreSheetsBeforePreview(workbookSheetsBefore, baseline.sheetsBefore || [], structureMark);
     state.model.definedNames = cloneDefinedNames(baseline.definedNamesBefore);
     state.activeSheetIndex = Math.max(0, Math.min(Number(baseline.activeSheetBefore) || 0, state.model.sheets.length - 1));
     cwsAgentRestoreSelectionSnapshot(baseline.selectionBefore, baseline.selectionBeforeRanges, state.activeSheetIndex);
@@ -448,19 +470,26 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
     throw error;
   } finally {
     state.isRestoringHistory = wasRestoringHistory;
-    cwsAgentRestoreWorkbookRevisionSnapshot(revisionSnapshot);
+    if (state.model === model) cwsAgentRestoreWorkbookRevisionSnapshot(revisionSnapshot);
   }
 
   const afterSheetIndexes = state.model.sheets.map((_sheet, index) => index);
   preview.results = existingResults.concat(results);
   preview.ops = existingOps.concat(normalizedOps);
+  const sheetsAfter = captureSheetsForHistory(afterSheetIndexes);
   preview.historyEntry = {
     ...baseline,
-    sheetsAfter: captureSheetsForHistory(afterSheetIndexes),
+    sheetsAfter,
     definedNamesAfter: cloneDefinedNames(state.model.definedNames),
     selectionAfter: cwsAgentCloneRange(state.selectionRange),
     selectionAfterRanges: cwsAgentCloneRanges(state.selectionRanges),
     activeSheetAfter: state.activeSheetIndex,
+    // The workbook-level "after" must describe every chunk applied so far. The
+    // per-sheet snapshots just taken cover every sheet, so they are reused.
+    ...(workbookSheetsBefore ? {
+      workbookSheetsBefore,
+      workbookSheetsAfter: cwsAgentWorkbookSheetsFromSheetSnapshots(sheetsAfter) || cwsAgentCaptureWorkbookSheetsSnapshot(),
+    } : {}),
   };
   cwsAgentRestoreWorkbookRevisionSnapshot(revisionSnapshot);
   setStatus("CWS Agent: 変更プレビューを表示しています。");
@@ -473,6 +502,61 @@ async function appendCwsAgentPreviewOpsProgressively(ops = [], options = {}) {
     results: preview.results,
     appendedResults: results,
   };
+}
+
+
+
+// Identity, order and names of the live sheets. A difference means per-sheet
+// snapshots can no longer describe the change, whichever operation caused it.
+function cwsAgentSheetStructureMark() {
+  return (state.model?.sheets || []).map((sheet) => ({ sheet, name: sheet?.name }));
+}
+
+
+
+function cwsAgentSheetStructureChanged(mark) {
+  const sheets = state.model?.sheets || [];
+  return !Array.isArray(mark)
+    || mark.length !== sheets.length
+    || mark.some((item, index) => item.sheet !== sheets[index] || item.name !== sheets[index]?.name);
+}
+
+
+
+// The per-sheet "before" snapshots of a preview cover every sheet that existed
+// when it started, so together they are its whole-workbook "before".
+function cwsAgentWorkbookSheetsFromSheetSnapshots(snapshots) {
+  const ordered = (Array.isArray(snapshots) ? snapshots : []).slice().sort((left, right) => left.index - right.index);
+  if (!ordered.length || ordered.some((item, index) => item.index !== index || !item.sheet)) return null;
+  return ordered.map((item) => item.sheet);
+}
+
+
+
+function cwsAgentWorkbookSheetsBeforeForStructure(workbookSheetsBefore, sheetsBefore, structureMark) {
+  if (workbookSheetsBefore || !cwsAgentSheetStructureChanged(structureMark)) return workbookSheetsBefore || null;
+  const derived = cwsAgentWorkbookSheetsFromSheetSnapshots(sheetsBefore);
+  if (!derived) throw new Error("シート構成の変更を元に戻すための情報がありません。");
+  return derived;
+}
+
+
+
+function cwsAgentRestoreSheetsBeforePreview(workbookSheetsBefore, sheetsBefore, structureMark) {
+  const snapshot = workbookSheetsBefore
+    || (cwsAgentSheetStructureChanged(structureMark) ? cwsAgentWorkbookSheetsFromSheetSnapshots(sheetsBefore) : null);
+  if (snapshot) cwsAgentRestoreWorkbookSheetsSnapshot(snapshot);
+  else restoreSheetsFromHistory(sheetsBefore || []);
+}
+
+
+
+// A revision that moved while the progressive preview was waiting is a manual
+// edit. Keep it; restoring the Agent's own snapshot would hide it from recovery.
+function cwsAgentKeepForeignWorkbookRevision(revisionSnapshot) {
+  if (revisionSnapshot && state.workbookRevision !== revisionSnapshot.workbookRevision) {
+    revisionSnapshot.workbookRevision = state.workbookRevision;
+  }
 }
 
 
@@ -1008,8 +1092,8 @@ async function persistCwsAgentTaskWorkbook() {
 
 
 function clearCwsAgentPreview(options = {}) {
+  const preview = cwsAgentCurrentPreview();
   state.cwsAgentPersistenceSnapshot = null;
-  const preview = state.cwsAgentPreview;
   if (!preview) return { ok: true, cleared: false };
   if (options.restore !== false && preview.visible !== false) {
     applyHistoryEntry(preview.historyEntry, "undo");
@@ -1023,8 +1107,30 @@ function clearCwsAgentPreview(options = {}) {
 
 
 
-function cwsAgentPreviewForId(previewId) {
+function cwsAgentPreviewWorkbookReplaced() {
+  return new Error("別のブックが開かれたため、変更プレビューを中止しました。");
+}
+
+
+
+// A preview belongs to the workbook model it was made on. Once that model has
+// been replaced (another file was opened, the workbook was closed), its before
+// and after states describe nothing that is open: the preview is dropped, and
+// never undone or redone into the other workbook.
+function cwsAgentCurrentPreview() {
   const preview = state.cwsAgentPreview;
+  if (preview && preview.model !== state.model) {
+    state.cwsAgentPreview = null;
+    state.cwsAgentPersistenceSnapshot = null;
+    return null;
+  }
+  return preview;
+}
+
+
+
+function cwsAgentPreviewForId(previewId) {
+  const preview = cwsAgentCurrentPreview();
   if (!preview || (previewId && preview.id !== previewId)) {
     throw new Error("変更プレビューはもう利用できません。");
   }
@@ -1667,6 +1773,7 @@ export {
   cwsAgentDelay,
   cwsAgentNormalizeContractRange,
   cwsAgentOpsMayChangeSheetStructure,
+  cwsAgentCurrentPreview,
   cwsAgentPreviewForId,
   cwsAgentProgressivePreviewDelayMs,
   cwsAgentRangeForContractOp,

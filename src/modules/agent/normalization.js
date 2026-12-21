@@ -485,7 +485,9 @@ function cwsAgentDataTableInputCellForOp(op, index, label, cellKeys, rowKeys, co
   if (!hasCellValue && !hasCoordinateValue && optional) return null;
   const sheetIndexValue = cwsAgentFirstExistingValue(op, sheetIndexKeys);
   const sheetNameValue = cwsAgentFirstExistingValue(op, sheetNameKeys);
-  const sheetIndex = cwsAgentInteger(sheetIndexValue) ?? cwsAgentSheetIndexForOp({ sheetName: sheetNameValue || op?.sheetName }, parsedCell?.sheetName);
+  // Only an index and a name of the same key family describe the same target.
+  const sheetIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(sheetIndexValue), sheetNameValue)
+    ?? cwsAgentSheetIndexForOp({ sheetName: sheetNameValue || op?.sheetName }, parsedCell?.sheetName);
   const row = cwsAgentPositiveInteger(rowValue) || parsedCell?.row || 0;
   const col = cwsAgentColumnValue(colValue) || parsedCell?.col || 0;
   if (!row || !col || row > EXCEL_MAX_ROWS || col > EXCEL_MAX_COLS) {
@@ -2772,26 +2774,27 @@ function cwsAgentRemoveDuplicatesRangeForOp(op, index) {
 
 
 
+// A sheet name identifies a target; an index is only a position that shifts
+// when sheets are added, moved or removed. The server validates, reviews and
+// records every operation by name, so when an operation carries both and the
+// name belongs to a sheet, the name decides. The index remains the fallback for
+// an operation without a name, or whose name no sheet has.
+function cwsAgentNamedSheetIndex(byIndex, sheetName) {
+  const found = cwsAgentSheetIndexByName(cwsAgentSheetNameText(sheetName));
+  return found >= 0 ? found : byIndex;
+}
+
+
+
 function cwsAgentSheetIndexForOp(op, parsedSheetName = "") {
-  const byIndex = cwsAgentInteger(op?.sheetIndex);
-  if (byIndex !== null) {
-    return byIndex;
-  }
-
   const sheetName = String(op?.sheetName || parsedSheetName || "").trim();
-  if (sheetName) {
-    const found = (state.model?.sheets || []).findIndex((sheet) => sheet.name === sheetName);
-    if (found >= 0) return found;
-  }
-
-  return state.activeSheetIndex;
+  const sheetIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(op?.sheetIndex), sheetName);
+  return sheetIndex !== null ? sheetIndex : state.activeSheetIndex;
 }
 
 
 
 function cwsAgentTargetSheetIndexForOp(op, options = {}) {
-  const byIndex = cwsAgentInteger(op?.sheetIndex);
-  if (byIndex !== null) return byIndex;
   const fallbackName = cwsAgentSheetNameText(options.fallbackName);
   const sheetName = fallbackName || cwsAgentSheetNameText(
     op?.sheetName ??
@@ -2799,6 +2802,8 @@ function cwsAgentTargetSheetIndexForOp(op, options = {}) {
     op?.target ??
     "",
   );
+  const byIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(op?.sheetIndex), sheetName);
+  if (byIndex !== null) return byIndex;
   if (sheetName) return cwsAgentSheetIndexByName(sheetName);
   return state.activeSheetIndex;
 }
@@ -2806,8 +2811,6 @@ function cwsAgentTargetSheetIndexForOp(op, options = {}) {
 
 
 function cwsAgentSheetVisibilityTargetIndexForOp(op, allowActiveFallback) {
-  const byIndex = cwsAgentInteger(op?.sheetIndex);
-  if (byIndex !== null) return byIndex;
   const sheetName = cwsAgentSheetNameText(
     op?.sheetName ??
     op?.targetSheetName ??
@@ -2817,6 +2820,8 @@ function cwsAgentSheetVisibilityTargetIndexForOp(op, allowActiveFallback) {
     op?.title ??
     "",
   );
+  const byIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(op?.sheetIndex), sheetName);
+  if (byIndex !== null) return byIndex;
   if (sheetName) return cwsAgentSheetIndexByName(sheetName);
   return allowActiveFallback ? state.activeSheetIndex : -1;
 }
@@ -3122,8 +3127,9 @@ function cwsAgentSparklineSourceRangeForOp(op, index, sourceText) {
   if (cellCount < 1 || cellCount > CWS_AGENT_MAX_SPARKLINE_SOURCE_CELLS) {
     throw new Error(`Agent 操作 ${index + 1} のスパークライン元データ範囲が大きすぎます。`);
   }
-  const byIndex = cwsAgentInteger(op?.sourceSheetIndex ?? op?.fromSheetIndex);
-  const sheetName = cwsAgentSheetNameText(op?.sourceSheetName ?? op?.fromSheetName ?? parsedRange?.sheetName ?? op?.sheetName);
+  const sourceName = cwsAgentSheetNameText(op?.sourceSheetName ?? op?.fromSheetName ?? parsedRange?.sheetName);
+  const byIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(op?.sourceSheetIndex ?? op?.fromSheetIndex), sourceName);
+  const sheetName = sourceName || cwsAgentSheetNameText(op?.sheetName);
   const sheetIndex = byIndex !== null ? byIndex : sheetName ? cwsAgentSheetIndexByName(sheetName) : state.activeSheetIndex;
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet || !isSheetVisible(sheet)) {
@@ -3548,6 +3554,7 @@ export {
   cwsAgentShapeConnectorForOp,
   cwsAgentShapeReferenceText,
   cwsAgentShapeTextTarget,
+  cwsAgentNamedSheetIndex,
   cwsAgentSheetIndexByName,
   cwsAgentSheetIndexForOp,
   cwsAgentSheetInsertIndexForOp,

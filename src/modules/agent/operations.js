@@ -39,6 +39,7 @@ import {
   cwsAgentColumnValue,
   cwsAgentFirstExistingValue,
   cwsAgentInteger,
+  cwsAgentNamedSheetIndex,
   cwsAgentOptionalBoolean,
   cwsAgentPositiveInteger,
   cwsAgentRgbColor,
@@ -1179,9 +1180,9 @@ function cwsAgentGoalSeekCellForOp(op, index, label, cellKeys, rowKeys, colKeys,
     throw new Error(`Agent 操作 ${index + 1} のゴール シーク${label}が正しくありません。`);
   }
 
-  const byIndex = cwsAgentInteger(cwsAgentFirstExistingValue(op, sheetIndexKeys));
   const explicitSheetName = String(cwsAgentFirstExistingValue(op, sheetNameKeys)).trim();
   const sheetName = parsedCell?.sheetName || explicitSheetName;
+  const byIndex = cwsAgentNamedSheetIndex(cwsAgentInteger(cwsAgentFirstExistingValue(op, sheetIndexKeys)), sheetName);
   const sheetIndex = byIndex !== null
     ? byIndex
     : sheetName
@@ -1696,7 +1697,10 @@ function cwsAgentDefinedNameScope(op, allowAny = false) {
 
 
 function cwsAgentDefinedNameScopeSheetIndex(op, fallbackSheetIndex, index) {
-  const byIndex = cwsAgentInteger(op?.scopeSheetIndex ?? op?.localSheetIndex);
+  const byIndex = cwsAgentNamedSheetIndex(
+    cwsAgentInteger(op?.scopeSheetIndex ?? op?.localSheetIndex),
+    op?.scopeSheetName ?? op?.localSheetName,
+  );
   const sheetIndex = byIndex !== null
     ? byIndex
     : cwsAgentSheetNameText(op?.scopeSheetName ?? op?.localSheetName)
