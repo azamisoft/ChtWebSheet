@@ -120,3 +120,47 @@ intercepts comparison keys before they reach worksheet shortcuts. Pending decisi
 and both snapshots persist in the existing recovery store. Tests:
 `cws-agent/test/partial-results.test.mjs` and `scripts/e2e-partial-result-choice.mjs`
 (the latter uses the real local CWS host and deterministic failures, with no model calls).
+
+A drawing on a sheet that the request adds to a workbook with content is a
+generated workspace like a blank workbook: `cws_ai_expand_generated_workspace`
+(`ai/message/document-patches.php`) marks its step, so the host layout repairs of
+`agent-ops/shape-layout.php` apply, and the step may not rename a sheet instead of
+adding its own. A node that `cws_agent_repair_generated_connector_clearance` moves
+keeps its relation to every outline of cell borders: the frame it is in grows with
+it when it crosses the frame's line, leaves the frame or comes to lie on the line
+(`cws_agent_grow_cell_frames_for_node`, together with its fill, its title strip
+and the frames beside it that share its edges), or the move is not made. Group
+frames are cell borders (`detail.24` in `_prompt_rules.php`); a free straight line
+over a range of one column is normalised to a vertical line. A frame gives the
+nodes on its first or last row or column one cell of room where it can
+(`cws_agent_repair_generated_frame_margins`; both repairs resize frames through
+`cws_agent_grow_cell_frames`), and `cws_agent_connector_route_score` charges a
+route for every stretch that runs along a frame line or along the outline of a
+node, so the port repair bends the connector elsewhere. A frame around components
+with a name in one of its cells that no component covers is a group
+(`cws_agent_named_group_frames`): the node floor of the plan
+(`cws_agent_validate_shape_contract_ops`) counts it, because a plan may count
+its layers or lanes among the nodes. Arrows may share one label text;
+`cws_agent_repair_generated_branch_labels` then pairs each branch with the
+nearest label of that text, as long as there is exactly one label for each, and
+places it beside its own connector (`cws_agent_branch_label_state` judges one
+label). The planner rule `plan.relation_labels` says what a branch label is and
+that a group is not a node. A diagram title written into one cell of a row range
+whose other cells are blank is merged over that range
+(`cws_agent_repair_generated_diagram_title_span` in
+`agent-ops/artifact-contracts.php`), so that wrapping does not break it inside
+one narrow cell. When the review of
+the whole request rejects such a drawing, `cws_ai_existing_edit_result_review`
+sends the findings to the sheet patch repair of that drawing's own sheet and
+reviews the batch again, at most twice. The list of items that did not pass
+(`cwsAiPublicValidationIssue`, `cwsAiPublicReviewFindings` in
+`cws-agent/src/modules/panel-and-sessions.js`) names a failed validation by kind and
+code and quotes the reviewer's findings, never the repair instruction written for
+the model. The cell evidence the client sends (`cwsAiWorkbookEvidenceText` in
+`cws-agent/src/modules/formatting-and-registration.js`) lists the cells that hold a
+value; a cell that is only formatted is left out, since the reader takes every
+coordinate it is not given for blank, and the wrap style of one drawing alone
+would otherwise fill the 120000 characters `ai/message.php` accepts. Tests:
+`templates.test.php`, `review-evidence-integration.test.php`,
+`failure-issue-text.test.mjs` and `existing-edits.test.mjs` in `cws-agent/test`,
+with the saved live drafts under `cws-agent/test/fixtures/new-sheet-*.json`.
