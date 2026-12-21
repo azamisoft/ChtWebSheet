@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## INDIRECT with table fields and repeated sheet qualifiers
+
+After building, run `node --test scripts/tests/excel-indirect-tables.test.mjs`.
+
+- Compare 28 text selectors in cells and string literals. Check SUM, ROWS, COLUMNS, ISREF and COUNTA, including headers, data, column intervals, fields containing punctuation and repeated qualifiers on both endpoints. For a dynamic table example, see [Exceljet](https://exceljet.net/formulas/dynamic-reference-to-table).
+- Change the selected column, undo and redo, edit its values and grow the source table. Rename a field, verify direct references follow the new name and check that text remains unchanged until edited. Verify invalidation and recovery of all spill cells and their consumers after each save and reopen.
+- Keep header, data and total ranges distinct. Reject partial references, missing endpoints, mixed owners, closed books and formula text. Block an expanding spill and confirm cancellation prevents download. On explicit save, inspect the missing stale cache and preserve the blocker. Then remove it, undo, redo and reopen.
+- Clear caches before independent Calc checks. The selector matrix and eight edit stages compare 144 and 161 values respectively. Use CWS display, source, cached type and value, and reopen assertions for the full set. Calc can differ on Excel spill syntax, local names in strings, explicit sheet qualifiers on table names, escaped fields, R1C1 mode and invalid-reference errors.
+
 ## Moving local names across worksheets
 
 After building, run `node --test scripts/tests/excel-moved-names.test.mjs`.

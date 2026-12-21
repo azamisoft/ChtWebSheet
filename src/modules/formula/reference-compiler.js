@@ -6,6 +6,9 @@ import { engineError } from "../workbook/cell-content.js";
 // The workbook, formula bar, copy / paste and exports retain the Excel source.
 const cell = String.raw`\$?[a-z]{1,3}\$?[1-9]\d{0,6}`;
 const qualifier = String.raw`(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!`;
+const leadingSheet = new RegExp("^" + qualifier, "u");
+const axisToken = String.raw`(?:\$?[a-z]{1,3}\$?\d*|\$?\d+|(?:[rc](?:\d+|\[[+-]?\d+\])?){1,2})`;
+const qualifiedEnd = new RegExp("^(" + axisToken + "):(" + qualifier + ")(" + axisToken + ")$", "iu");
 const sheetPrefix = new RegExp("^" + qualifier + "$", "u");
 const a1Area = new RegExp("^" + cell + "(?::" + cell + ")?$", "i");
 const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
@@ -176,22 +179,33 @@ export function indirectArea(source, a1, context, tools) {
   let text = source.trim();
   const spill = text.endsWith("#");
   if (spill) text = text.slice(0, -1);
-  const bang = text.lastIndexOf("!") + 1;
-  const address = text.slice(bang);
-  const prefix = text.slice(0, bang);
-  let sheetIndex = context.sheetIndex;
-  if (prefix) {
-    if (!sheetPrefix.test(prefix)) return null;
-    const sheet = prefix.slice(0, -1).replace(/^'|'$/g, "").replaceAll("''", "'");
-    if (sheet.includes("[") || sheet.includes("]")) return null;
-    sheetIndex = context.model?.sheets?.findIndex(s => s.name.toLowerCase() === sheet.toLowerCase());
-    if (!(sheetIndex >= 0)) return null;
+  // Read only a leading qualifier. A field name may contain !, and
+  // the two ends of a rectangular reference may repeat the same sheet.
+  const prefix = leadingSheet.exec(text)?.[0] ?? "";
+  let address = text.slice(prefix.length);
+  const sheetId = (token) => {
+    const name = token.slice(0, -1).replace(/^'|'$/g, "").replaceAll("''", "'");
+    if (name.includes("[") || name.includes("]")) return -1;
+    return context.model?.sheets?.findIndex(s => s.name.toLowerCase() === name.toLowerCase()) ?? -1;
+  };
+  const sheetIndex = prefix ? sheetId(prefix) : context.sheetIndex;
+  if (prefix && sheetIndex < 0) return null;
+  const ends = qualifiedEnd.exec(address);
+  if (ends) {
+    if (sheetIndex == null || sheetId(ends[2]) !== sheetIndex) return null;
+    address = ends[1] + ":" + ends[3];
   }
-  const ref = a1 ? text : r1c1ToA1(text, context, tools.columnName);
-  const area = ref && referenceArea(ref, tools);
+  const ref = a1 ? address : r1c1ToA1(address, context, tools.columnName);
+  // Reject a second qualifier inside one operand (Sales!Other!A1).
+  // A literal ! inside a table field is handled by the token parser below.
+  const area = ref && !address.includes("!") && referenceArea(ref, tools);
   if (area) {
-    if (spill && ref.slice(bang).includes(":")) return null;
-    return { ...area, sheetIndex, spill };
+    if (spill && ref.includes(":")) return null;
+    return { ...area, prefix, sheetIndex, spill };
+  }
+  if (!spill && tools.lookupTable) {
+    const range = tools.lookupTable(address, context, prefix ? sheetIndex : null);
+    if (range) return range;
   }
   // Keep name resolution scoped to the source sheet. Do not let the UI
   // resolver interpret a malformed address or a function as a defined name.

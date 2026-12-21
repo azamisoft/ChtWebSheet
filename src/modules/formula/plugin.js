@@ -13,7 +13,7 @@ import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
-import { formulaEngineDefinedNameAliases, validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
+import { formulaEngineDefinedNameAliases, indirectTableRange, validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
 import { namedAddress, namedArea } from "./named-references.js";
 import { engineLiterals, indirectArea, matrixFunction } from "./reference-compiler.js";
 import { calculationError, referenceArgument, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
@@ -2272,6 +2272,7 @@ function createWebSheetFormulaPluginClass() {
         model, sheetIndex, row: origin.row + 1, col: origin.col + 1,
       }, {
         ...tools,
+        lookupTable: indirectTableRange,
         lookupName: (name, index) => {
           if (!validationDefinedName(name, sheets[index])) return null;
           if (!indirectNames.has(graph)) indirectNames.set(graph, formulaEngineDefinedNameAliases(model));
