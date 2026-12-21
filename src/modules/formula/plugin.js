@@ -1,3 +1,4 @@
+import { textPartFormulaValue, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
@@ -35,13 +36,9 @@ import {
 } from "../data/forecast-and-statistics.js";
 import {
   decodeFormulaRangeForSheet,
-  formulaArgumentBoolean,
-  formulaArgumentNumber,
   formulaScalarValueForCell,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
-  textPartFormulaValue,
-  textSplitFormulaMatrix,
   webSheetFormulaAValues,
   webSheetFormulaAccrint,
   webSheetFormulaAccrintM,
@@ -55,8 +52,6 @@ import {
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
   webSheetFormulaAstNumberLiteral,
-  webSheetFormulaAstRuntimeMatrix,
-  webSheetFormulaAstRuntimeScalar,
   webSheetFormulaAstStaticMatrix,
   webSheetFormulaAstStringLiteral,
   webSheetFormulaAverageDeviation,
@@ -458,21 +453,22 @@ function createWebSheetFormulaPluginClass() {
   }
 
   textsplit(ast, state) {
-    const text = webSheetFormulaAstRuntimeScalar(ast.args?.[0], state, this, "");
-    const colDelimiter = webSheetFormulaAstRuntimeMatrix(ast.args?.[1], state, this, [[""]]);
-    const rowDelimiter = ast.args?.[2]?.type === "EMPTY" ? undefined : webSheetFormulaAstRuntimeMatrix(ast.args?.[2], state, this, undefined);
-    const ignoreEmpty = formulaArgumentBoolean(webSheetFormulaAstRuntimeScalar(ast.args?.[3], state, this, false), false);
-    const matchMode = Math.trunc(formulaArgumentNumber(webSheetFormulaAstRuntimeScalar(ast.args?.[4], state, this, 0), 0));
-    const padWith = ast.args?.[5]?.type === "EMPTY" ? WEBSHEET_FORMULA_NA_SENTINEL : webSheetFormulaAstRuntimeScalar(ast.args?.[5], state, this, WEBSHEET_FORMULA_NA_SENTINEL);
-    return SimpleRangeValue.onlyValues(textSplitFormulaMatrix(text, colDelimiter, rowDelimiter, ignoreEmpty, matchMode, padWith));
+    if (ast.args.length < 2 || ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
+    const args = ast.args.map(node => node.type === "EMPTY" ? undefined : this.evaluateAst(node, state));
+    const matrix = textSplitFormulaMatrix(...args);
+    // A failed split is a scalar error. ROWS and COLUMNS must not see
+    // a successful single-cell array and silently return 1.
+    if (matrix.length === 1 && matrix[0].length === 1 && matrix[0][0] instanceof CellError)
+      return matrix[0][0];
+    return SimpleRangeValue.onlyValues(matrix);
   }
 
   textsplitArraySize(ast, state) {
     const text = webSheetFormulaAstStringLiteral(ast.args?.[0]);
-    const colDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[1]) || [[webSheetFormulaAstStringLiteral(ast.args?.[1])]];
-    const rowDelimiter = ast.args?.[2]?.type === "EMPTY" ? undefined : (webSheetFormulaAstStaticMatrix(ast.args?.[2]) || [[webSheetFormulaAstStringLiteral(ast.args?.[2])]]);
+    const colDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[1]) ?? undefined;
+    const rowDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[2]) ?? undefined;
     const ignoreEmpty = webSheetFormulaAstBooleanLiteral(ast.args?.[3], false);
-    if (!text || !colDelimiter) return new ArraySize(1, 1);
+    if (!text || (!colDelimiter && !rowDelimiter)) return new ArraySize(1, 1);
     const matrix = textSplitFormulaMatrix(text, colDelimiter, rowDelimiter, ignoreEmpty, webSheetFormulaAstNumberLiteral(ast.args?.[4], 0), "");
     const { height, width } = webSheetFormulaMatrixDimensions(matrix);
     return new ArraySize(Math.max(1, width), Math.max(1, height));
@@ -481,7 +477,10 @@ function createWebSheetFormulaPluginClass() {
   textPart(ast, state, after) {
     if (ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
     const metadata = this.metadata(after ? "TEXTAFTER" : "TEXTBEFORE");
-    return this.runFunction(ast.args.slice(0, 5), state, metadata, (text, delimiter, instance, mode, end) => {
+    const args = ast.args.slice(0, 5);
+    // An explicit comma keeps the default instance. A referenced zero is invalid.
+    if (args[2]?.type === "EMPTY") args[2] = { type: "NUMBER", value: 1 };
+    return this.runFunction(args, state, metadata, (text, delimiter, instance, mode, end) => {
       // if_not_found may itself reference an error. Evaluate it only
       // when no match exists, like FILTER's if_empty argument.
       const missing = Symbol();

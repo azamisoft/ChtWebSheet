@@ -1,5 +1,5 @@
 import { encodeCellText } from "./excel-cell-text.js";
-import { scalarArrayFormula } from "../formula/array-context.js";
+import { matrixFormula, scalarArrayFormula } from "../formula/array-context.js";
 import { activeTable, totalColumn } from "./table-state.js";
 import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
 import { errorCode } from "../formula/excel-values.js";
@@ -2117,12 +2117,12 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
   for (const cell of Object.values(sheet.cells || {})) {
     if (!cell?.formula) continue;
     const data = spillFor(sheet, cell.row, cell.col, cell.formula);
-    if (!data && !scalarArrayFormula(cell.formula)) continue;
     const anchor = worksheet.getCell(cell.row,cell.col);
     const end = data ? columnName(cell.col+data[0].length-1)+(cell.row+data.length-1) : anchor.address;
     // ExcelJS's formula value getter drops falsy results when copying.
     // The result getter preserves 0, false, and the empty string.
     const result = anchor.result;
+    if (!data && !scalarArrayFormula(cell.formula) && !(result?.error && matrixFormula(cell.formula))) continue;
     anchor.value = {formula: anchor.formula, result, shareType:"array", ref:anchor.address+":"+end};
     // An unverified master cannot certify any of its derived caches.
     if (result === undefined || !data) continue;

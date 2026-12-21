@@ -1,6 +1,6 @@
 import { characterOperation } from "./character-positions.js";
 import { arrayText, valueText } from "./text-results.js";
-import { explicitIntersection } from "./array-context.js";
+import { explicitIntersection, validArraySize } from "./array-context.js";
 import { intersectValue } from "./runtime-references.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
@@ -299,7 +299,7 @@ export function registerExcelFunctions(Plugin, api) {
     "RANDARRAY",
     [one, one, opt(N, 0), opt(N, 1), opt(B, false)],
     ([rows, columns, min, max, whole]) => {
-      if (!validSize(rows, columns) || min >= max || (whole && Math.ceil(min) > Math.floor(max)))
+      if (!validArraySize(rows, columns) || min >= max || (whole && Math.ceil(min) > Math.floor(max)))
         return valueError();
       const start = whole ? Math.ceil(min) : min;
       const width = whole ? Math.floor(max) + 1 - start : max - start;
@@ -313,16 +313,4 @@ export function registerExcelFunctions(Plugin, api) {
     { isVolatile: true, vectorizationForbidden: true },
   );
   return definitions;
-}
-
-function validSize(h, w) {
-  return (
-    Number.isInteger(w) &&
-    Number.isInteger(h) &&
-    h >= 1 &&
-    w >= 1 &&
-    h <= 1048576 &&
-    w <= 16384 &&
-    w * h <= 1048576
-  );
 }

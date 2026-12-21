@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Delimiter searches and split recovery
+
+Run `node --test scripts/tests/excel-text-delimiters.test.mjs` after building. Two browser fixtures check the display, formula spelling, XML type, cached value and reopened result for 180 formulas. The Calc pass clears every formula cache and asserts a common subset of 98 results. Keep the complete browser expectations for directional boundary matches, overlapping delimiters, empty inputs, typed fallback values and errors used as padding. These behaviors can differ between engines.
+
+- [TEXTBEFORE](https://support.microsoft.com/en-us/excel/functions/textbefore-function) and [TEXTAFTER](https://support.microsoft.com/en-us/excel/functions/textafter-function) scan from the right for negative occurrences. With `match_end`, count one extra boundary only after all real delimiters in that direction. For instance, `TEXTAFTER("a-b-c","-",-1,0,1)` returns `c`. An omitted occurrence defaults to 1. A supplied zero must raise a value error.
+- [TEXTSPLIT](https://support.microsoft.com/en-us/excel/functions/textsplit-function) takes independent row and column delimiters. Remove empty records before measuring the rectangular result when `ignore_empty` is enabled. Preserve errors in delimiters and options even inside ROWS, COLUMNS and TEXTJOIN. A padding error affects only missing cells.
+- Verify resizing, undo, redo, blocking, recovery and saving after an input error. A failed matrix formula retains an XLSX array master with a one-cell reference and a typed error cache. Dependents must see the failure and obsolete spill followers must disappear. The loss check must still detect missing array metadata, changed formulas and incorrect cached errors. Test each file in Microsoft 365 desktop Excel separately when available.
+
 ## Excel text escapes and multiline cells
 
 Run `node --test scripts/tests/excel-{escaped-text,external-references}.test.mjs` after building. The browser tests open shared and inline strings, edit and paste text, refresh external values, save and reopen files. They also check spill results, manual calculation, rich text boundaries, phonetic offsets and HTML persistence. A simulated CR to LF change in a literal, a run and a formula cache must trigger the loss warning. Cancelling must prevent the download.

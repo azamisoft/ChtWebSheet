@@ -1,5 +1,5 @@
 import { decodeCellText } from "./excel-cell-text.js";
-import { scalarArrayFormula } from "../formula/array-context.js";
+import { matrixFormula, scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
@@ -263,9 +263,10 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (api.currentReads?.(sheet, cell) === false) loss(key, "stale formula dependency");
         const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
         if (!matrix) {
-          if (cell.excelArray?.formula === cell.formula) loss(key, "array " + cell.excelArray.ref);
           const value = api.expectedCache?.(sheet, cell);
-          const ref = scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
+          const failedMaster = value?.error && matrixFormula(cell.formula);
+          if (cell.excelArray?.formula === cell.formula && !failedMaster) loss(key, "array " + cell.excelArray.ref);
+          const ref = failedMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
           if (ref) arrays = true;
           if (ref || value !== undefined || formula !== undefined)
             expected.set(key, { formula, value, ref, kind: "formula cache" });

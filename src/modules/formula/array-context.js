@@ -90,3 +90,32 @@ export function scalarArrayFormula(text) {
   }
   return false;
 }
+
+// Check before constructing the padded rectangle of a ragged array.
+export function validArraySize(h, w) {
+  return (
+    Number.isInteger(w) &&
+    Number.isInteger(h) &&
+    h >= 1 &&
+    w >= 1 &&
+    h <= 1048576 &&
+    w <= 16384 &&
+    w * h <= 1048576
+  );
+}
+
+// A computed error has no live spill followers. Preserve the array master
+// in XLSX without fabricating a successful 1x1 range for ROWS(anchor#).
+export function matrixFormula(text) {
+  if (typeof text !== "string") return false;
+  const name = /^=\s*(?:_xlfn\.)?(?:_xlws\.)?([a-z]+)\s*\(/i.exec(text)?.[1];
+  if (!matrixFunction(name)) return false;
+  // A leading matrix call in a larger expression cannot by itself justify
+  // discarding the imported range. Ignore parentheses inside quoted text.
+  let depth = 0;
+  for (const token of text.trimEnd().matchAll(pieces)) {
+    if (token[0] === "(") depth++;
+    if (token[0] === ")" && --depth === 0) return token.index === token.input.length - 1;
+  }
+  return false;
+}

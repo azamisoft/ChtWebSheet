@@ -36,7 +36,6 @@ import {
   positiveModulo,
 } from "../editing/autofill.js";
 import {
-  formulaArgumentBoolean,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
   cellHasFormulaContent,
@@ -4331,31 +4330,6 @@ function webSheetFormulaAstStaticMatrix(ast) {
 
 
 
-function webSheetFormulaAstRuntimeScalar(ast, state, plugin, fallback = undefined) {
-  if (!ast || ast.type === "EMPTY") return fallback;
-  try {
-    const value = plugin.evaluateAst(ast, state);
-    if (value instanceof SimpleRangeValue) return value.rawData()?.[0]?.[0] ?? fallback;
-    return webSheetFormulaRawValue(value);
-  } catch {
-    return fallback;
-  }
-}
-
-
-
-function webSheetFormulaAstRuntimeMatrix(ast, state, plugin, fallback = [[]]) {
-  if (!ast || ast.type === "EMPTY") return fallback;
-  if (ast.type === "ARRAY") {
-    return ast.args.map((row) => row.map((cellAst) => webSheetFormulaAstRuntimeScalar(cellAst, state, plugin, "")));
-  }
-  const value = plugin.evaluateAst(ast, state);
-  if (value instanceof SimpleRangeValue) return value.rawData().map((row) => row.map((item) => webSheetFormulaRawValue(item)));
-  return [[webSheetFormulaRawValue(value)]];
-}
-
-
-
 function webSheetFormulaAstBooleanLiteral(ast, fallback = false) {
   if (!ast) return fallback;
   if (ast.type === "BOOLEAN") return Boolean(ast.value);
@@ -4451,79 +4425,6 @@ function xlookupSelection(key, lookup, results, matchMode, searchMode) {
     ? { row: match.index, col: 0, height: 1, width: size.width }
     : { row: 0, col: match.index, height: size.height, width: 1 };
 }
-
-
-function webSheetFormulaTextDelimiters(delimiterValue) {
-  const delimiters = webSheetFormulaFlattenValues(delimiterValue)
-    .map((value) => webSheetFormulaText(value))
-    .filter((text) => !(text instanceof CellError) && text !== "");
-  return delimiters.length ? delimiters : [""];
-}
-
-
-
-function webSheetFormulaSplitTextByDelimiters(text, delimiters, matchMode = 0) {
-  const source = String(text ?? "");
-  const items = webSheetFormulaTextDelimiters(delimiters);
-  if (!items.length || items.some((item) => item === "")) return [source];
-  const flags = matchMode ? "iu" : "u";
-  const pattern = items
-    .sort((left, right) => right.length - left.length)
-    .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  return source.split(new RegExp(pattern, flags));
-}
-
-
-
-function textSplitFormulaMatrix(text, colDelimiter, rowDelimiter = undefined, ignoreEmpty = false, matchMode = 0, padWith = webSheetFormulaError(ErrorType.NA)) {
-  const source = webSheetFormulaText(text);
-  if (source instanceof CellError) return [[source]];
-  const padValue = padWith === WEBSHEET_FORMULA_NA_SENTINEL || padWith == null ? webSheetFormulaError(ErrorType.NA) : padWith;
-  const rowParts = rowDelimiter == null || webSheetFormulaTextDelimiters(rowDelimiter).every((item) => item === "")
-    ? [source]
-    : webSheetFormulaSplitTextByDelimiters(source, rowDelimiter, matchMode);
-  const rows = rowParts.map((rowText) => {
-    let cells = webSheetFormulaSplitTextByDelimiters(rowText, colDelimiter, matchMode);
-    if (ignoreEmpty) cells = cells.filter((item) => item !== "");
-    return cells;
-  });
-  const width = Math.max(1, ...rows.map((row) => row.length));
-  return rows.map((row) => {
-    const normalized = row.length ? [...row] : [""];
-    while (normalized.length < width) normalized.push(padValue);
-    return normalized;
-  });
-}
-
-
-
-function textPartFormulaValue(text, delimiter, instanceNum = 1, matchMode = 0, matchEnd = false, ifNotFound = webSheetFormulaError(ErrorType.NA), after = false) {
-  const source = webSheetFormulaText(text);
-  if (source instanceof CellError) return source;
-  const instance = Math.trunc(Number(instanceNum == null || String(instanceNum).trim() === "" ? 1 : instanceNum));
-  if (!source.length) return "";
-  if (!instance || instance > source.length) return webSheetFormulaError(ErrorType.VALUE);
-  const mode = Math.trunc(Number(matchMode == null || String(matchMode).trim() === "" ? 0 : matchMode));
-  const fallback = ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL || ifNotFound == null ? webSheetFormulaError(ErrorType.NA) : ifNotFound;
-  const delimiters = webSheetFormulaTextDelimiters(delimiter);
-  if (delimiter instanceof CellError) return delimiter;
-  if (delimiters.some((item) => item === "")) return after === (instance > 0) ? source : "";
-  const sourceForSearch = mode ? source.toLocaleLowerCase("ja-JP") : source;
-  const normalizedDelimiters = delimiters.map((item) => (mode ? item.toLocaleLowerCase("ja-JP") : item));
-  const matches = [];
-  for (let index = 0; index < sourceForSearch.length; index += 1) {
-    const delimiterIndex = normalizedDelimiters.findIndex((item) => sourceForSearch.startsWith(item, index));
-    if (delimiterIndex < 0) continue;
-    matches.push({ index, length: delimiters[delimiterIndex].length });
-    index += Math.max(0, delimiters[delimiterIndex].length - 1);
-  }
-  if (formulaArgumentBoolean(matchEnd, false)) matches.push({ index: source.length, length: 0 });
-  const match = instance > 0 ? matches[instance - 1] : matches[matches.length + instance];
-  if (!match) return fallback;
-  return after ? source.slice(match.index + match.length) : source.slice(0, match.index);
-}
-
 
 
 function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, reverse = false) {
@@ -4752,8 +4653,6 @@ function webSheetFormulaWorkbookFileName() {
 export {
   daysInYearUtc,
   loadWorkbookIoModules,
-  textPartFormulaValue,
-  textSplitFormulaMatrix,
   warmWorkbookIoModules,
   webSheetFormulaAValues,
   webSheetFormulaAccrint,
@@ -4771,8 +4670,6 @@ export {
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
   webSheetFormulaAstNumberLiteral,
-  webSheetFormulaAstRuntimeMatrix,
-  webSheetFormulaAstRuntimeScalar,
   webSheetFormulaAstStaticMatrix,
   webSheetFormulaAstStaticValue,
   webSheetFormulaAstStringLiteral,
@@ -5001,7 +4898,6 @@ export {
   webSheetFormulaSignedBaseRange,
   webSheetFormulaSkew,
   webSheetFormulaSln,
-  webSheetFormulaSplitTextByDelimiters,
   webSheetFormulaStdevFromArgs,
   webSheetFormulaSteyx,
   webSheetFormulaStudentTCdf,
@@ -5017,7 +4913,6 @@ export {
   webSheetFormulaTbillPrice,
   webSheetFormulaTbillYield,
   webSheetFormulaText,
-  webSheetFormulaTextDelimiters,
   webSheetFormulaTimeSerial,
   webSheetFormulaTimeUnit,
   webSheetFormulaTimeValue,

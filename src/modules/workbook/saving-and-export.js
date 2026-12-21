@@ -1,3 +1,4 @@
+import { textPartFormulaValue } from "../formula/text-delimiters.js";
 import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
 import { ErrorType } from "hyperformula";
@@ -34,7 +35,6 @@ import {
   STANDALONE_IMAGE_WEBP_QUALITY,
   VIRTUAL_COL_OVERSCAN,
   VIRTUAL_ROW_OVERSCAN,
-  WEBSHEET_FORMULA_NA_SENTINEL,
   loadExcelJsModule,
   sheetBorderCellCacheBySheet,
   sheetMergeMapsCacheByMerges,
@@ -63,7 +63,6 @@ import {
 import {
   decodeFormulaRangeForSheet,
   flattenFormulaMatrix,
-  formulaArgumentBoolean,
   formulaArgumentMatrix,
   formulaArgumentNumberValue,
   formulaArgumentScalarValue,
@@ -90,7 +89,6 @@ import {
   stableObjectKey,
 } from "../editing/structure-and-history.js";
 import {
-  textPartFormulaValue,
   webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
   webSheetFormulaIsEmptyValue,
@@ -862,11 +860,11 @@ function evaluateExcelTextPartFormula(sheet, formula) {
   const args = splitFormulaArguments(match[2]);
   const value = textPartFormulaValue(
     formulaArgumentScalarValue(args[0], sheet, sheetIndex),
-    formulaArgumentScalarValue(args[1], sheet, sheetIndex),
-    formulaArgumentNumberValue(args[2], sheet, sheetIndex, 1),
-    formulaArgumentNumberValue(args[3], sheet, sheetIndex, 0),
-    formulaArgumentBoolean(args[4], false),
-    args[5] == null || String(args[5]).trim() === "" ? WEBSHEET_FORMULA_NA_SENTINEL : formulaArgumentScalarValue(args[5], sheet, sheetIndex),
+    formulaArgumentMatrix(args[1], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[2], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[3], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[4], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[5], sheet, sheetIndex),
     match[1].toUpperCase() === "TEXTAFTER",
   );
   return { supported: true, value };

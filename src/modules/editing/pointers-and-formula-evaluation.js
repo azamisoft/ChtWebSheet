@@ -1,3 +1,4 @@
+import { textSplitFormulaMatrix } from "../formula/text-delimiters.js";
 import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
 import { enteredAmount, parseAmount, enteredPercentFormat } from "../formula/numeric-text.js";
 import { modelLiteral } from "../workbook/typed-values.js";
@@ -135,7 +136,6 @@ import {
   formulaTextWithExcelAutoCompletion,
 } from "../formula/autocomplete.js";
 import {
-  textSplitFormulaMatrix,
   webSheetFormulaError,
 } from "../formula/calculations.js";
 import {
@@ -3357,11 +3357,11 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
       supported: true,
       data: textSplitFormulaMatrix(
         formulaArgumentScalarValue(args[0], sheet, sheetIndex),
-        formulaArgumentMatrix(args[1], sheet, sheetIndex),
-        args[2] == null || String(args[2]).trim() === "" ? undefined : formulaArgumentMatrix(args[2], sheet, sheetIndex),
-        formulaArgumentBoolean(args[3], false),
-        formulaArgumentNumberValue(args[4], sheet, sheetIndex, 0),
-        args[5] == null ? webSheetFormulaError(ErrorType.NA) : formulaArgumentScalarValue(args[5], sheet, sheetIndex),
+        args[1]?.trim() ? formulaArgumentMatrix(args[1], sheet, sheetIndex) : undefined,
+        args[2]?.trim() ? formulaArgumentMatrix(args[2], sheet, sheetIndex) : undefined,
+        formulaArgumentScalarValue(args[3], sheet, sheetIndex),
+        formulaArgumentScalarValue(args[4], sheet, sheetIndex),
+        formulaArgumentScalarValue(args[5], sheet, sheetIndex),
       ),
     };
   }

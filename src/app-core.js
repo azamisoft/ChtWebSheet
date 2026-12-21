@@ -822,8 +822,8 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [
       WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_ANY,
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 1 },
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 0 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 1 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 0 },
       { ...WEBSHEET_FORMULA_BOOLEAN, defaultValue: false },
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
     ],
@@ -833,8 +833,8 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [
       WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_ANY,
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 1 },
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 0 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 1 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 0 },
       { ...WEBSHEET_FORMULA_BOOLEAN, defaultValue: false },
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
     ],
