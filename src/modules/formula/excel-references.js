@@ -103,6 +103,7 @@ export function compileFunctions(source, model, index) {
         const binding = paren && boundService(key, model);
         if (binding) return binding;
         if (paren && key === "ANCHORARRAY") return "CWSSPILL(";
+        if (paren && key === "SINGLE" && /^_xlfn\./i.test(token)) return "CWSSINGLE(";
         return name + (paren || "");
       },
     );

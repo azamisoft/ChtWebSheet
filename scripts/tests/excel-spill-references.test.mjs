@@ -201,9 +201,10 @@ test("Spill references / arithmetic cannot mutate shared source or sibling resul
         if (v === undefined) assert.equal(cells[k]?.v, undefined, k);
         else if (!formulas[k]) saved(cells, k, v, false);
       }
-      // SUM(range*2) requires array entry in Calc. Check the two
-      // multiplied arrays directly and both dynamic sums in the editor.
-      const values = Object.fromEntries(Object.keys(formulas).filter(k => k !== "J8" && k !== "J9").map(k => [k, want[k]]));
+      // Both products must still be reduced over the entire input after
+      // an independent engine discards all cached results.
+      for (const k of ["J8", "J9"]) assert.equal(cells[k].ref, k + ":" + k);
+      const values = Object.fromEntries(Object.keys(formulas).map(k => [k, want[k]]));
       checks.push(await control(zip, refs, values));
     });
   }

@@ -1,3 +1,4 @@
+import { scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
 import { editDifference, editIntent } from "./edit-intent.js";
@@ -238,8 +239,10 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (!matrix) {
           if (cell.excelArray?.formula === cell.formula) loss(key, "array " + cell.excelArray.ref);
           const value = api.expectedCache?.(sheet, cell);
-          if (value !== undefined || formula !== undefined)
-            expected.set(key, { formula, value, kind: "formula cache" });
+          const ref = scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
+          if (ref) arrays = true;
+          if (ref || value !== undefined || formula !== undefined)
+            expected.set(key, { formula, value, ref, kind: "formula cache" });
           continue;
         }
         arrays = true;
@@ -323,15 +326,6 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         if (invalid) loss(key, "function prefix " + invalid);
         if (entry.formula !== undefined && (!f || normalized(f.textContent) !== normalized(entry.formula)))
           loss(key, "formula source");
-        if (entry.kind) {
-          if (entry.value === undefined) return;
-          if (
-            (entry.kind === "formula cache" ? !f?.textContent : !!f) ||
-            !valueMatches(node, entry.value, strings)
-          )
-            loss(key, entry.kind);
-          return;
-        }
         if (
           entry.ref &&
           (!metadata ||
@@ -341,6 +335,15 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
             !f.textContent)
         )
           loss(key, "array " + entry.ref);
+        if (entry.kind) {
+          if (entry.value === undefined) return;
+          if (
+            (entry.kind === "formula cache" ? !f?.textContent : !!f) ||
+            !valueMatches(node, entry.value, strings)
+          )
+            loss(key, entry.kind);
+          return;
+        }
         if ((!entry.ref && f) || !valueMatches(node, entry.value, strings)) loss(key, "array value");
       }
       for (const [key, item] of expected)

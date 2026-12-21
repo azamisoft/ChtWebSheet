@@ -600,3 +600,13 @@ Run `node --test scripts/tests/excel-private-xml.test.mjs` against a fresh build
 Keep source objects and editable workbook data separate. Compare object properties, excluding generated previews and data caches. Reuse unchanged source XML where its relationships can be rebound. Restore each object independently so an unrelated cell edit does not replace a chart or drawing with a picture. Respect explicit deletions and changed print settings.
 
 Complex grouped drawings, unusual chart types, conditional-format extensions, external connections and embedded objects can still lose detail. Retain an original workbook and use the warning dialog to cancel if those details matter. Excel and a browser can render fonts, icon sets and printer-specific layouts differently. The automated checks do not launch desktop Excel.
+
+## Array evaluation and explicit intersection
+
+After building, run `node --test scripts/tests/excel-{array-context,spill-references}.test.mjs`.
+
+- [Excel's implicit intersection operator](https://support.microsoft.com/en-us/excel/implicit-intersection-operator) selects the matching row or column of a reference. A calculated array selects its top-left item. Verify unary `@`, native `_xlfn.SINGLE`, mixed array arithmetic, quoted text and structured table references separately. Test invalid intersections, a range reduced to one cell, and edits that restore the original extent.
+- [Excel's array evaluation rules](https://learn.microsoft.com/en-us/office/vba/excel/concepts/cells-and-ranges/range-formula-vs-formula2) matter even for scalar totals. Compare `SUM(A4:A6*2)` with `SUM(A4:A6)*2`. The former requires array evaluation in the saved file. It must not own any neighboring cells in the editor. The latter can remain an ordinary formula.
+- The scalar reduction fixture uses 28 formulas in three states. Remove all formula caches and recalculate the original Excel formulas with an independent engine. Verify zero values, conditional expressions and normal scalar controls. The spill-based comparison uses separate copies with explicit source extents because Calc does not resolve ANCHORARRAY. Include both operand orders in the independent checks.
+- Simulate the loss of the array marker during the post-write audit. The warning must identify the cell. Cancel and check that no file was downloaded, then save again and verify the reopened result.
+- Repeat the round trip with a one-cell array total inside a merged block. Only the top-left cell owns the formula. Verify the merge extent and a dependent cell after replacing an input with zero and restoring it.

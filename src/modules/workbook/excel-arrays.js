@@ -1,3 +1,4 @@
+import { scalarArrayFormula } from "../formula/array-context.js";
 import { hasArrayResults } from "../formula/excel-arrays.js";
 import { relationships, relation, relsPath, contentType, serialize } from "./excel-xml.js";
 
@@ -6,7 +7,8 @@ import { relationships, relation, relsPath, contentType, serialize } from "./exc
 export async function markDynamicArrays(zip, model, types) {
   let any = false;
   for (let i = 0; i < model.sheets.length; i++) {
-    if (!hasArrayResults(model.sheets[i])) continue;
+    const sheet = model.sheets[i];
+    if (!hasArrayResults(sheet) && !Object.values(sheet.cells || {}).some(cell => scalarArrayFormula(cell?.formula))) continue;
     const path = "xl/worksheets/sheet" + (i + 1) + ".xml";
     const source = await zip.file(path).async("text");
     if (!source.includes('t="array"')) continue;

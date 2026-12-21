@@ -165,3 +165,4 @@ intercepts comparison keys before they reach worksheet shortcuts. Pending decisi
 and both snapshots persist in the existing recovery store. Tests:
 `cws-agent/test/partial-results.test.mjs` and `scripts/e2e-partial-result-choice.mjs`
 (the latter uses the real local CWS host and deterministic failures, with no model calls).
+- `src/modules/formula/array-context.js` identifies unary implicit intersection and scalar reductions that require array evaluation. `runtime-references.js` selects the intersecting value. Workbook export and value audit check the single-cell array record separately from runtime spill ownership. See `scripts/tests/excel-array-context.test.mjs`.

@@ -1,3 +1,5 @@
+import { explicitIntersection } from "./array-context.js";
+import { intersectValue } from "./runtime-references.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
@@ -20,7 +22,8 @@ import { functionSpelling } from "./function-spelling.js";
 
 export function excelFunctionNames(text, output = false) {
   if (typeof text !== "string") return text;
-  return output ? functionSpelling(exportSpillReferences(text), "xlsx") : functionSpelling(text, "engine");
+  const source = explicitIntersection(text);
+  return output ? functionSpelling(exportSpillReferences(source), "xlsx") : functionSpelling(source, "engine");
 }
 
 export function registerExcelFunctions(Plugin, api) {
@@ -100,6 +103,14 @@ export function registerExcelFunctions(Plugin, api) {
       ast.args.slice(2).map(scalar),
       referenceError(),
     );
+  };
+  definitions.CWSSINGLE = {
+    method: "singleValue", parameters: [A], vectorizationForbidden: true,
+    enableArrayArithmeticForArguments: true, isDependentOnSheetStructureChange: true,
+  };
+  Plugin.prototype.singleValue = function (ast, context) {
+    if (ast.args.length !== 1 || ast.args[0].type === "EMPTY") return valueError();
+    return intersectValue(this, ast.args[0], context);
   };
   // A follower can change while the anchor value stays constant.
   definitions.CWSSPILL = {

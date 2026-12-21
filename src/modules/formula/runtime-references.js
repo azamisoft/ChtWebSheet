@@ -1,7 +1,7 @@
 import { indexWindow, referenceProducer } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
-import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
+import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 
 const badRef = () => new CellError(ErrorType.REF);
 
@@ -143,6 +143,27 @@ export function referencePosition(plugin, node, context) {
     sheet: start.sheet, row: Math.min(start.row, end.row), col: Math.min(start.col, end.col),
     height: Math.abs(end.row - start.row) + 1, width: Math.abs(end.col - start.col) + 1,
   };
+}
+
+// @ intersects a one-dimensional reference with the formula's position.
+// A calculated array has no sheet coordinates and selects its first item.
+export function intersectValue(plugin, node, context) {
+  const source = unwrapArgument(node);
+  const position = referencePosition(plugin, source, context);
+  const scalar = value => value === EmptyValue ? 0 : value;
+  if (position && !(position instanceof CellError)) {
+    const { sheet, row, col, height = 1, width = 1, axis } = position;
+    const r = height === 1 ? row : context.formulaAddress.row;
+    const c = width === 1 ? col : context.formulaAddress.col;
+    if ((height > 1 && width > 1) || r < row || r >= row + height || c < col || c >= col + width)
+      return new CellError(ErrorType.VALUE);
+    return scalar(graphRectangle(plugin, context, { sheet, row: r, col: c }, 1, 1, undefined, axis));
+  }
+  // INDEX of a value array and XLOOKUP with a scalar fallback need not
+  // produce a reference. Let their ordinary evaluators resolve those cases.
+  if (position instanceof CellError && !["CWSINDEX", "XLOOKUP"].includes(source?.procedureName)) return position;
+  const value = plugin.evaluateAst(node, context);
+  return scalar(value instanceof SimpleRangeValue ? value.data[0][0] : value);
 }
 
 export function betweenReferences(plugin, ast, context, shape) {

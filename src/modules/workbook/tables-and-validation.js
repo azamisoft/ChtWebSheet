@@ -738,7 +738,9 @@ function worksheetToModel(
       const inherited = rows[rowNumber-1]?.excelStyle || columns[colNumber-1]?.excelStyle;
       if (!cellModel.protection && inherited?.native?.protection &&
           Object.keys(cell.style||{}).length) cellModel.protection={locked:true,hidden:false};
-      if (cell.value?.shareType === "array" &&
+      // ExcelJS exposes the master's value through every merged follower.
+      // Only the cell that owns a formula can declare its array footprint.
+      if (cellModel.formula && cell.value?.shareType === "array" &&
           (graphArrayCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
            containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
         const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
