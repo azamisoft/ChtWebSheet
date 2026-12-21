@@ -36,6 +36,15 @@ function computedReference(node) {
   return ["CWSINDEX", "CWSOFFSET", "CWSRANGE", "INDIRECT"].includes(node?.procedureName);
 }
 
+// Preserve a lookup's reference only for consumers that request one.
+// Value-only arrays and scalar fallbacks have no source cell identity.
+export function referenceArgument(plugin, node, context) {
+  const base = unwrapArgument(node);
+  if (base?.procedureName === "XLOOKUP")
+    return plugin.interpreter.evaluateAstWithoutPostprocessing(base, context);
+  return plugin.evaluateAst(node, context);
+}
+
 // The evaluator unwraps one-cell ranges before its numeric reducer sees
 // them. Preserve reference coercion (ignore text/empty, count errors for
 // COUNTA) while retaining the engine's normal reduction and range caching.
@@ -48,8 +57,12 @@ export function registerReferenceAggregates(engine) {
   class VirtualAggregates extends Numeric {}
   class ReferenceAggregates extends Numeric {
     evaluateAst(node, context) {
-      const value = super.evaluateAst(node, context);
       const base = unwrapArgument(node);
+      // The lookup returns a one-cell range only for a reference hit.
+      // Keep it until reduction, without changing scalar fallbacks.
+      if (base?.procedureName === "XLOOKUP")
+        return this.interpreter.evaluateAstWithoutPostprocessing(base, context);
+      const value = super.evaluateAst(node, context);
       const enclosed = base !== node && ["CELL_REFERENCE", "CELL_RANGE", "COLUMN_RANGE", "ROW_RANGE"].includes(base?.type);
       // A one-element array must retain the same coercion as a larger
       // array. In particular, {TRUE} and {"42"} are not scalar literals.

@@ -14,6 +14,14 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## Reference-valued XLOOKUP
+
+After building, run `node --test scripts/tests/excel-lookup-references.test.mjs`. The eight scenarios check 432 formulas across 14 workbook states. They verify grid values, saved formulas and typed caches, then reopen each export. The independent engine recalculates each file without cached values. Check twelve differences separately in desktop Excel, covering referenced logicals, endpoints on different sheets, a cross-sheet CELL address and error codes for missing sources.
+
+- Start with [Microsoft's example 6](https://support.microsoft.com/en-us/excel/functions/xlookup-function) and use the two matched locations as endpoints of a SUM. Reverse the endpoints and move both keys. Include a result spanning several rows or columns and a range inside a lookup argument.
+- Check that OFFSET and SUMIF follow the selected location, including edits outside the initial return vector. Replacing a number with a formula of equal value must update ISFORMULA and FORMULATEXT. Save and reopen between edits.
+- A reference to an empty cell, an error cell, a scalar fallback and a failed lookup have different meanings. Test them independently in ISREF, COUNTBLANK and numeric aggregates. [AVERAGE](https://support.microsoft.com/en-us/excel/functions/average-function) and [COUNT](https://support.microsoft.com/en-gb/excel/functions/count-function) ignore referenced logicals.
+
 ## Lookup keys, computed tables and spill recovery
 
 Build the app and run `node --test scripts/tests/excel-lookup.test.mjs`. Every editor case inspects the displayed values, the exported formula and its typed cache, then reopens the workbook. Portable controls also run in a separate spreadsheet engine with the formula caches removed.

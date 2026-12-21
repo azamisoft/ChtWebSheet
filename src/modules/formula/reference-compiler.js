@@ -170,6 +170,10 @@ export function compileReferenceCall(name, args, context, tools) {
     args = [choices[slot - 1], args[1], args[2]];
   }
   const source = resolve(args[0] || "");
+  // OFFSET requires a reference. When its base is chosen at runtime
+  // the parser cannot fold it to an address before evaluation.
+  if (!source && name === "OFFSET" && /^(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\s*\(/i.test(strip(args[0] || "")))
+    return "CWSOFFSET(" + args.join(",") + ")";
   if (!source) return null;
   const { top, left, bottom, right } = source;
   if (name === "SUMIF" || name === "AVERAGEIF") {
@@ -219,13 +223,13 @@ export function compileReferenceCall(name, args, context, tools) {
 // Parse both endpoints before the engine lexer sees the operator. A1:B2,
 // quoted text, structured references and sheet spans keep their native form.
 export function dynamicRanges(source, close) {
-  if (!source.includes(":") || !/\b(?:CWSINDEX|CWSOFFSET|INDIRECT)\s*\(/i.test(source)) return source;
+  if (!source.includes(":") || !/\b(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\s*\(/i.test(source)) return source;
   const operand = new RegExp(
     '"(?:[^"]|"")*"|\\[[^\\]]*\\]|(?<![\\p{L}\\p{N}_.])(?:(?:' +
       qualifier +
       ")?" +
       cell +
-      "(?![\\p{L}\\p{N}_])|(?:CWSINDEX|CWSOFFSET|INDIRECT)\\s*\\()|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
+      "(?![\\p{L}\\p{N}_])|(?:CWSINDEX|CWSOFFSET|INDIRECT|XLOOKUP)\\s*\\()|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
     "giu",
   );
   let left,
@@ -236,23 +240,44 @@ export function dynamicRanges(source, close) {
     if (token.startsWith('"') || token.startsWith("[") || token.endsWith("'")) continue;
     const start = match.index,
       dynamic = token.endsWith("(");
+    let inner;
     if (dynamic) {
       const end = close(source, operand.lastIndex - 1);
       if (end < 0) return source;
+      // A lookup can itself take a range with calculated endpoints.
+      inner = dynamicRanges(source.slice(operand.lastIndex, end), close);
       operand.lastIndex = end + 1;
     }
-    const current = { start, end: operand.lastIndex, dynamic };
-    if (left && (left.dynamic || dynamic) && /^\s*:\s*$/.test(source.slice(left.end, start))) {
-      output +=
-        source.slice(cursor, left.start) +
-        "CWSRANGE(" +
-        source.slice(left.start, left.end) +
-        "," +
-        source.slice(start, current.end) +
-        ")";
-      cursor = current.end;
+    // Include grouping parentheses, never the arguments of a caller
+    // such as SUM. Quoted strings and sheet qualifiers stay opaque.
+    let a = start, b = operand.lastIndex;
+    while (true) {
+      let l = a - 1, r = b;
+      while (l >= 0 && /\s/.test(source[l])) l--;
+      while (r < source.length && /\s/.test(source[r])) r++;
+      if (source[l] !== "(" || source[r] !== ")") break;
+      if (/[\p{L}\p{N}_.]/u.test(source.slice(0, l).trimEnd().at(-1) || "")) break;
+      a = l;
+      b = r + 1;
+    }
+    const text = dynamic
+      ? source.slice(a, start) + token + inner + source.slice(operand.lastIndex - 1, b)
+      : source.slice(a, b);
+    if (left && (left.dynamic || dynamic) && /^\s*:\s*$/.test(source.slice(left.end, a))) {
+      output += source.slice(cursor, left.start) + "CWSRANGE(" + left.text + "," + text + ")";
+      cursor = b;
       left = null;
-    } else left = current;
+    } else {
+      if (left?.dynamic) {
+        output += source.slice(cursor, left.start) + left.text;
+        cursor = left.end;
+      }
+      left = { start: a, end: b, dynamic, text };
+    }
+  }
+  if (left?.dynamic) {
+    output += source.slice(cursor, left.start) + left.text;
+    cursor = left.end;
   }
   return output + source.slice(cursor);
 }

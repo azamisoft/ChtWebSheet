@@ -25,6 +25,20 @@ export function lookupVector(table, horizontal, offset = 0) {
   };
 }
 
+// Keep a one-cell reference intact until the consumer has applied its
+// coercion rules. A direct formula materializes blanks as zero at the
+// worksheet boundary, but COUNT, ISBLANK etc. must see the actual value.
+export function readSelection(table, selection, referenced) {
+  const { row, col, height, width } = selection;
+  const horizontal = height === 1;
+  const line = lookupVector(table, horizontal, horizontal ? row : col);
+  const data = Array.from({ length: height }, (_, i) =>
+    Array.from({ length: width }, (_, j) => raw(line.at(horizontal ? col + j : row + i))),
+  );
+  if (!referenced && height === 1 && width === 1) return data[0][0];
+  return SimpleRangeValue.onlyValues(data);
+}
+
 // Classic sorted lookups take the last qualifying position, including
 // duplicates. Search within the key's type, keeping the original indices.
 // Skip gaps in the sorted sequence (e.g. LOOKUP(2,1/(condition),results)).

@@ -4447,37 +4447,19 @@ function xlookupAxis(lookup, result) {
   return null;
 }
 
-function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
-  const lookupDims = referenceDimensions(lookupArray);
-  const returnDims = referenceDimensions(returnArray);
-  // The lookup axis must align even for a missing key or an early match.
-  // The other axis is free to spill multiple columns (or rows).
-  const axis = xlookupAxis(lookupDims, returnDims);
-  if (!axis) return [[webSheetFormulaError(ErrorType.VALUE)]];
-  const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
-  if (match.error) return [[match.error]];
-  if (match.index < 0) {
-    if (typeof ifNotFound === "function") return webSheetFormulaMatrix(ifNotFound());
-    return [[ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL ? webSheetFormulaError(ErrorType.NA) : ifNotFound]];
-  }
-
-  const horizontal = axis === "rows";
-  const line = lookupVector(returnArray, horizontal, match.index);
-  const result = Array.from({ length: horizontal ? returnDims.width : returnDims.height }, (_, i) => {
-    const value = webSheetFormulaRawValue(line.at(i));
-    return webSheetFormulaIsBlankCell(value) ? 0 : value;
-  });
-  return horizontal ? [result] : result.map((value) => [value]);
+// Resolve a key once. Consumers can request the matching rectangle's
+// address or its values. A miss alone is eligible for the fallback.
+function xlookupSelection(key, lookup, results, matchMode, searchMode) {
+  const size = referenceDimensions(results);
+  const axis = xlookupAxis(referenceDimensions(lookup), size);
+  if (!axis) return webSheetFormulaError(ErrorType.VALUE);
+  const match = webSheetFormulaLookupMatchIndex(key, lookup, matchMode, searchMode);
+  if (match.error) return match.error;
+  if (match.index < 0) return null;
+  return axis === "rows"
+    ? { row: match.index, col: 0, height: 1, width: size.width }
+    : { row: 0, col: match.index, height: size.height, width: 1 };
 }
-
-
-
-function webSheetFormulaXlookupResult(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
-  const matrix = webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode);
-  const { height, width } = webSheetFormulaMatrixDimensions(matrix);
-  return height === 1 && width === 1 ? matrix[0]?.[0] ?? "" : SimpleRangeValue.onlyValues(matrix);
-}
-
 
 
 function webSheetFormulaTextDelimiters(delimiterValue) {
@@ -5065,8 +5047,7 @@ export {
   webSheetFormulaWorkbookFileName,
   webSheetFormulaWorkday,
   webSheetFormulaXirr,
-  webSheetFormulaXlookupMatrix,
-  webSheetFormulaXlookupResult,
+  xlookupSelection,
   xlookupAxis,
   webSheetFormulaXnpv,
   webSheetFormulaYearFrac,
