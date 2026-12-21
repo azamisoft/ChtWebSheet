@@ -27,6 +27,7 @@ export function referenceCall(text) {
 // recognizing cached followers in an Excel file. The runtime dimensions
 // need not match the shape inferred from literal arguments.
 const matrices = new Set([
+  "MAP", "BYROW", "BYCOL", "MAKEARRAY", "SCAN",
   "FILTER", "TAKE", "DROP", "UNIQUE", "SORT", "SORTBY", "TRANSPOSE", "SEQUENCE",
   "VSTACK", "HSTACK", "CHOOSEROWS", "CHOOSECOLS", "TOROW", "TOCOL", "TEXTSPLIT",
   "WRAPROWS", "WRAPCOLS", "EXPAND", "STOCKHISTORY", "CWSSTOCKHISTORY",
@@ -36,14 +37,14 @@ export function matrixFunction(name) {
   return matrices.has(name?.toUpperCase());
 }
 
-// Lookups and element-wise text functions can receive a scalar, a name
+// REDUCE, lookups and text functions can receive a scalar, a name
 // or a computed vector. Use the actual result dimensions without forcing
 // scalar results to become one-cell Excel array masters.
-const variableResultCall = /^(?:X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE|LEN|LEFT|RIGHT|MID|FIND|SEARCH|TEXTBEFORE|TEXTAFTER)$/i;
+const variableResultCall = /^(?:REDUCE|X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE|LEN|LEFT|RIGHT|MID|FIND|SEARCH|TEXTBEFORE|TEXTAFTER)$/i;
 
 export function containsMatrixCall(text) {
   for (const [, name] of text.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(\w+)\s*\(/gi)) {
-    if (name && (variableResultCall.test(name) || matrixFunction(name) || /^(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|GROUPBY|PIVOTBY|LET|MAP|ANCHORARRAY)$/i.test(name))) return true;
+    if (name && (variableResultCall.test(name) || matrixFunction(name) || /^(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|GROUPBY|PIVOTBY|LET|ANCHORARRAY)$/i.test(name))) return true;
   }
   return false;
 }

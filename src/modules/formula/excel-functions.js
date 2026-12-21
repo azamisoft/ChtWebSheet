@@ -216,6 +216,9 @@ export function registerExcelFunctions(Plugin, api) {
         const imported = master?.excelArray && master.excelArray.formula === master.formula;
         if (spillOperand(master?.formula) && (imported || !(result instanceof CellError))) return finish([[result]]);
         if (imported && referenceCall(master.formula)) return finish([[result]]);
+        // A variable-size expression may finish with a scalar. Preserve
+        // imported array metadata without inventing a live spill for A1#.
+        if (imported) remember?.(result instanceof CellError ? null : undefined);
         return result === EmptyValue ? 0 : result;
       }
       if (name === "GROUPBY" || name === "PIVOTBY")

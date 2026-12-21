@@ -10,6 +10,16 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## LAMBDA results and array ownership
+
+Run `node --test scripts/tests/excel-lambda-arrays.test.mjs` after building. Open the exported workbook again after every edit. Compare the result types, formula text, cached values and array references with the live worksheet.
+
+- [REDUCE](https://support.microsoft.com/en-us/excel/functions/reduce-function) can accumulate either a scalar or a rectangular block. Test [stacking split records](https://exceljet.net/formulas/split-comma-separated-values-to-multiple-columns) with VSTACK and TEXTSPLIT, including missing fields, leading zeros, a header row and DROP. Check both the direct result and an equivalent LET expression.
+- [SCAN](https://support.microsoft.com/en-us/excel/functions/scan-function) retains each step. With an omitted initial argument the first item seeds the operation. Cover zero and empty-string seeds separately. Check [single-result restrictions](https://support.microsoft.com/en-us/excel/functions/byrow-function) for row and column functions, MAP, MAKEARRAY and SCAN. A nested matrix must never reach a worksheet cell as a JavaScript object.
+- Confirm that a one-cell SCAN remains addressable through `#`. When REDUCE returns a scalar after a multi-cell result, discard the old followers and preserve the imported one-cell master on disk. Verify actual losses by removing a reference and corrupting the cache in the audit.
+- Preserve [Excel's LAMBDA parameter prefix](https://xlsxwriter.readthedocs.io/working_with_formulas.html#the-excel-365-lambda-function) on declarations and uses, including nested scopes. Leave quoted text, qualified names, table fields and shadowing LET bindings alone.
+- The independent Calc pass clears caches before recalculating 46 equivalent formulas. Builds that return `#NAME?` for native LAMBDA calls cannot verify those calls directly. Recalculate the native formulas separately in desktop Excel, particularly omitted SCAN seeds, unmatched MAP dimensions and recovery from an error in the accumulator.
+
 ## Splitting a range of records
 
 Run `node --test scripts/tests/excel-split-arrays.test.mjs` after building. Keep [single-text splitting](https://support.microsoft.com/en-us/excel/functions/textsplit-function) distinct from [splitting a range](https://exceljet.net/functions/textsplit-function). A scalar can spill all fields, including a padded rectangular result. For an array, keep the input dimensions and return each element's first retained field. Cover [a one-element array from CHOOSECOLS](https://stackoverflow.com/questions/75467794/textsplit-inside-choosecols-inside-another-textsplt-isnt-working-as-expected) alongside a scalar from INDEX.

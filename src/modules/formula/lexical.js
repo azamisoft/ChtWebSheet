@@ -1,3 +1,25 @@
+import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
+import { validArraySize } from "./array-context.js";
+import { calculationError } from "./excel-values.js";
+
+// Helpers that populate one cell per invocation cannot store an inner
+// matrix as a cell. Stop before publishing any partial result. Ordinary
+// errors remain local to their element. REDUCE can carry a whole matrix.
+export function lambdaGrid(height, width, compute) {
+  if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
+  const rows = [];
+  for (let r = 0; r < height; r++) {
+    const row = [];
+    for (let c = 0; c < width; c++) {
+      const value = compute(r, c);
+      if (value instanceof SimpleRangeValue || value?.procedureName === "LAMBDA") return calculationError();
+      row.push(value);
+    }
+    rows.push(row);
+  }
+  return SimpleRangeValue.onlyValues(rows);
+}
+
 // Bind into fresh syntax nodes. Never mutate HF's shared parsed formula or
 // stringify values (which would lose errors, ranges and quoted strings).
 const key = (n) => n?.toUpperCase();

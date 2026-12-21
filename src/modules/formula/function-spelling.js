@@ -1,3 +1,5 @@
+import { lambdaParameters } from "./named-references.js";
+
 // XLSX future-function wire names (MS-XLSX 2.2.3, plus newer 365 additions).
 // No catch-all prefix for unrecognized UDFs or names in other workbooks.
 const future = new Set([
@@ -180,7 +182,7 @@ const calls =
   /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[(?:'[^\n]|[^\]'])*\]|(?<![\p{L}\p{N}_.!\\\]])(?:_xlfn\.)?(?:_xlws\.)?([A-Z][A-Z\d._]*)(?=\s*\()/giu;
 export function functionSpelling(text, mode) {
   if (typeof text !== "string") return text;
-  return text.replace(calls, (token, name) => {
+  return lambdaParameters(text, mode === "xlsx").replace(calls, (token, name) => {
     if (!name) return token;
     const key = name.toUpperCase();
     const prefix = requiredPrefix(key);
@@ -199,4 +201,5 @@ export function invalidFunctionSpelling(text) {
     const prefix = requiredPrefix(key);
     if (prefix && token.toUpperCase() !== prefix.toUpperCase() + key) return name;
   }
+  if (lambdaParameters(text, true) !== text) return "LAMBDA parameter";
 }

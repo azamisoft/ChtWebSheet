@@ -1,3 +1,4 @@
+import { lambdaGrid } from "./lexical.js";
 import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
@@ -26,7 +27,6 @@ import {
   SimpleRangeValue,
   WEBSHEET_CONVERT_UNITS,
   WEBSHEET_FORMULA_NA_SENTINEL,
-  WEBSHEET_FORMULA_RANGE,
   WebSheetFormulaPlugin,
   state,
 } from "../../app-core.js";
@@ -48,6 +48,7 @@ import {
   webSheetFormulaAmorDegrc,
   webSheetFormulaAmorLinc,
   webSheetFormulaApplyLambda,
+  webSheetFormulaLambdaSpec,
   webSheetFormulaArabic,
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
@@ -2453,64 +2454,74 @@ function createWebSheetFormulaPluginClass() {
   }
 
   makearray(ast, state) {
-    const rows = Math.max(1, Math.trunc(webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map()))));
-    const cols = Math.max(1, Math.trunc(webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.args?.[1], state, this, new Map()))));
-    const lambdaAst = ast.args?.[2];
-    const matrix = Array.from({ length: rows }, (_row, rowIndex) =>
-      Array.from({ length: cols }, (_col, colIndex) => webSheetFormulaApplyLambda(lambdaAst, [rowIndex + 1, colIndex + 1], state, this)),
-    );
-    return SimpleRangeValue.onlyValues(matrix);
+    if (ast.args.length !== 3) return webSheetFormulaError(ErrorType.VALUE);
+    const size = [];
+    for (const arg of ast.args.slice(0, 2)) {
+      const n = webSheetFormulaLetScalarNumber(this.evaluateAst(arg, state));
+      if (n instanceof CellError) return n;
+      if (!Number.isFinite(n) || n < 1) return webSheetFormulaError(ErrorType.VALUE);
+      size.push(Math.trunc(n));
+    }
+    return lambdaGrid(size[0], size[1], (r, c) =>
+      webSheetFormulaApplyLambda(ast.args[2], [r + 1, c + 1], state, this));
   }
 
   byrow(ast, state) {
-    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args?.[0], state));
-    const lambdaAst = ast.args?.[1];
-    return SimpleRangeValue.onlyValues(data.map((row) => [webSheetFormulaApplyLambda(lambdaAst, [SimpleRangeValue.onlyValues([row])], state, this)]));
+    if (ast.args.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return lambdaGrid(data.length, 1, (r) =>
+      webSheetFormulaApplyLambda(ast.args[1], [SimpleRangeValue.onlyValues([data[r]])], state, this));
   }
 
   bycol(ast, state) {
-    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args?.[0], state));
-    const width = Math.max(0, ...data.map((row) => row.length));
-    const output = Array.from({ length: width }, (_item, colIndex) => {
-      const column = data.map((row) => [row[colIndex]]);
-      return webSheetFormulaApplyLambda(ast.args?.[1], [SimpleRangeValue.onlyValues(column)], state, this);
+    if (ast.args.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return lambdaGrid(1, data[0].length, (_, c) => {
+      const column = SimpleRangeValue.onlyValues(data.map((row) => [row[c]]));
+      return webSheetFormulaApplyLambda(ast.args[1], [column], state, this);
     });
-    return SimpleRangeValue.onlyValues([output]);
   }
 
   mapFunction(ast, state) {
-    const lambdaAst = ast.args?.[ast.args.length - 1];
-    const arrays = (ast.args || []).slice(0, -1).map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
-    const height = Math.max(0, ...arrays.map((matrix) => matrix.length));
-    const width = Math.max(0, ...arrays.flatMap((matrix) => matrix.map((row) => row.length)));
-    const output = Array.from({ length: height }, (_row, rowIndex) =>
-      Array.from({ length: width }, (_col, colIndex) =>
-        webSheetFormulaApplyLambda(lambdaAst, arrays.map((matrix) => matrix[rowIndex]?.[colIndex]), state, this),
-      ),
-    );
-    return SimpleRangeValue.onlyValues(output);
+    if (ast.args.length < 2) return webSheetFormulaError(ErrorType.VALUE);
+    const lambdaAst = ast.args[ast.args.length - 1];
+    const arrays = ast.args.slice(0, -1).map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
+    const height = Math.max(...arrays.map((a) => a.length));
+    const width = Math.max(...arrays.map((a) => a[0].length));
+    return lambdaGrid(height, width, (r, c) => {
+      const values = arrays.map((a) => a[r]?.[c] ?? new CellError(ErrorType.NA));
+      return webSheetFormulaApplyLambda(lambdaAst, values, state, this);
+    });
+  }
+
+  accumulate(ast, state, scan) {
+    if (ast.args.length !== 3) return webSheetFormulaError(ErrorType.VALUE);
+    const [initial, input, lambda] = ast.args;
+    const body = lambda.procedureName === "CWSNAMED" ? lambda.args[1] : lambda;
+    if (webSheetFormulaLambdaSpec(body)?.names.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    // Omission consumes the first input as the seed. An explicit zero,
+    // blank reference or empty string still participates in the first step.
+    let unseeded = initial.type === "EMPTY";
+    let value = unseeded ? undefined : this.evaluateAst(initial, state);
+    const data = webSheetFormulaMatrix(this.evaluateAst(input, state));
+    const next = (r, c) => {
+      const item = data[r][c];
+      value = unseeded ? item : webSheetFormulaApplyLambda(lambda, [value, item], state, this);
+      unseeded = false;
+      return value;
+    };
+    if (scan) return lambdaGrid(data.length, data[0].length, next);
+    for (let r = 0; r < data.length; r++)
+      for (let c = 0; c < data[r].length; c++) next(r, c);
+    return value?.procedureName === "LAMBDA" ? calculationError() : value;
   }
 
   reduce(ast, state) {
-    let accumulator = webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map());
-    const values = webSheetFormulaFlattenValues(this.evaluateAst(ast.args?.[1], state));
-    const lambdaAst = ast.args?.[2];
-    for (const value of values) {
-      accumulator = webSheetFormulaApplyLambda(lambdaAst, [accumulator, value], state, this);
-      if (accumulator instanceof CellError) return accumulator;
-    }
-    return accumulator;
+    return this.accumulate(ast, state, false);
   }
 
   scan(ast, state) {
-    let accumulator = webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map());
-    const data = webSheetFormulaMatrix(this.runFunction([ast.args?.[1]], state, { parameters: [WEBSHEET_FORMULA_RANGE] }, (array) => array));
-    const lambdaAst = ast.args?.[2];
-    const output = data.map((row) => row.map((value) => {
-      accumulator = webSheetFormulaApplyLambda(lambdaAst, [accumulator, value], state, this);
-      return accumulator;
-    }));
-    return SimpleRangeValue.onlyValues(output);
+    return this.accumulate(ast, state, true);
   }
 
   dynamicArraySize(ast, state) {

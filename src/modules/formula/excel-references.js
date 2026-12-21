@@ -117,7 +117,7 @@ export function compileFunctions(source, model, index) {
   if (
     graphArrayCall(result) ||
     /^=\s*LET\s*\(/i.test(result) ||
-    (/^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA|MAP|BYROW|BYCOL|SCAN)\s*\(/i.test(result) &&
+    (/^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA)\s*\(/i.test(result) &&
       containsMatrixCall(result))
   )
     return "=CWSMATRIX(" + result.slice(1) + ")";

@@ -1,4 +1,4 @@
-import { failedArrayMaster } from "../formula/excel-arrays.js";
+import { singleCellMaster } from "../formula/excel-arrays.js";
 import { decodeCellText } from "./excel-cell-text.js";
 import { scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
@@ -265,9 +265,9 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
         const matrix = spillFor(sheet, cell.row, cell.col, cell.formula);
         if (!matrix) {
           const value = api.expectedCache?.(sheet, cell);
-          const failedMaster = failedArrayMaster(sheet, cell, value);
-          if (cell.excelArray?.formula === cell.formula && !failedMaster) loss(key, "array " + cell.excelArray.ref);
-          const ref = failedMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
+          const singleMaster = singleCellMaster(sheet, cell, value);
+          if (cell.excelArray?.formula === cell.formula && !singleMaster) loss(key, "array " + cell.excelArray.ref);
+          const ref = singleMaster || scalarArrayFormula(cell.formula) ? key + ":" + key : undefined;
           if (ref) arrays = true;
           if (ref || value !== undefined || formula !== undefined)
             expected.set(key, { formula, value, ref, kind: "formula cache" });

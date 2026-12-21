@@ -51,6 +51,25 @@ export function indexNamedAddresses(aliases) {
 
 export function compileDefinedNames(source, aliases, sheetIndex) {
   if (!aliases?.byKey?.size || typeof source !== "string" || !source.startsWith("=")) return source;
+  return rewriteNames(source, (token, qualifier, key, scope, call) => {
+    if (scope || call) return token;
+    const alias = lookup(aliases, sheetIndex, qualifier, key);
+    return alias ? (aliases.addresses.get(alias.toUpperCase()) ?? alias) : token;
+  });
+}
+
+// Excel stores LAMBDA declarations and references with _xlpm. Keep
+// literals, table fields, qualified names and shadowing LET bindings intact.
+export function lambdaParameters(source, output) {
+  if (!/\b(?:_xlfn\.)?LAMBDA\s*\(/i.test(source)) return source;
+  return rewriteNames(source, (token, qualifier, key, scope) => {
+    if (scope !== "LAMBDA") return token;
+    if (output) return /^_xlpm\./i.test(token) ? token : "_xlpm." + token;
+    return token.replace(/^_xlpm\./i, "");
+  });
+}
+
+function rewriteNames(source, replace) {
   const stack = [];
   let nextCall;
   return source.replace(tokens, (token, offset) => {
@@ -72,12 +91,10 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
     const match = operand.exec(token);
     if (!match) return token;
     const [, qualifier, name] = match;
-    const key = name.toUpperCase();
+    const key = name.replace(/^_xlpm\./i, "").toUpperCase();
     const rest = source.slice(offset + token.length);
-    if (/^\s*\(/.test(rest)) {
-      nextCall = key;
-      return token;
-    }
+    const call = /^\s*\(/.test(rest);
+    if (call) nextCall = key.replace(/^_XLFN\./, "");
     if (rest.startsWith("[") || source[offset - 1] === "]") return token;
     if (!qualifier) {
       // A LET binding becomes visible after its initializer. Its own
@@ -88,11 +105,11 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
         /^\s*[,;]/.test(rest)
       ) {
         frame.pending = key;
-        return token;
+        return replace(token, qualifier, key, frame.name, call);
       }
-      if (stack.some((entry) => entry.bound?.has(key))) return token;
+      for (let i = stack.length - 1; i >= 0; i--)
+        if (stack[i].bound?.has(key)) return replace(token, qualifier, key, stack[i].name, call);
     }
-    const alias = lookup(aliases, sheetIndex, qualifier, key);
-    return alias ? (aliases.addresses.get(alias.toUpperCase()) ?? alias) : token;
+    return replace(token, qualifier, name.toUpperCase(), null, call);
   });
 }

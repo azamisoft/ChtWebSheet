@@ -98,19 +98,22 @@ export function arrayTarget(sheet, address, name) {
   cache.delete(key);
   return (data, blocked = false) => {
     const failed = data === null;
+    const scalar = data === undefined;
     cache.set(key, {
-      source, data: data ?? [], blocked: blocked || failed, failed,
+      source, data: data ?? [], blocked: blocked || failed || scalar, failed, scalar,
       top: address.row + 1, left: address.col + 1,
     });
   };
 }
 
-// A known array expression can fail before producing any cells. Only
-// accept a matching evaluation, never a stale range or a blocked spill.
-export function failedArrayMaster(sheet, cell, result) {
-  if (!result?.error) return false;
+// Retain the master when a live calculation has collapsed to a scalar
+// or failed. A blocked spill and an absent cache cannot certify a resize.
+export function singleCellMaster(sheet, cell, result) {
+  if (result == null) return false;
   const entry = matrices.get(sheet)?.get(cell.row + ":" + cell.col);
-  return (entry?.failed && entry.source === cell.formula) || matrixFormula(cell.formula);
+  if (entry?.source === cell.formula && entry?.scalar && cell.excelArray?.formula === cell.formula)
+    return !result?.error;
+  return !!result?.error && ((entry?.failed && entry.source === cell.formula) || matrixFormula(cell.formula));
 }
 
 // Project only the derived cells into HyperFormula, never the workbook model.
