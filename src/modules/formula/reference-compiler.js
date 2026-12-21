@@ -39,7 +39,7 @@ export function matrixFunction(name) {
 // Lookups and element-wise text functions can receive a scalar, a name
 // or a computed vector. Use the actual result dimensions without forcing
 // scalar results to become one-cell Excel array masters.
-const variableResultCall = /^(?:X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE)$/i;
+const variableResultCall = /^(?:X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE|LEN|LEFT|RIGHT|MID|FIND|SEARCH)$/i;
 
 export function containsMatrixCall(text) {
   for (const [, name] of text.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(\w+)\s*\(/gi)) {

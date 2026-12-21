@@ -1,3 +1,4 @@
+import { characterOperation } from "./character-positions.js";
 import { arrayText, valueText } from "./text-results.js";
 import { explicitIntersection } from "./array-context.js";
 import { intersectValue } from "./runtime-references.js";
@@ -217,6 +218,17 @@ export function registerExcelFunctions(Plugin, api) {
       return Number.isFinite(result) ? result : api.numericError();
     });
   }
+  const count = opt(N, 1);
+  for (const [name, params] of Object.entries({
+    LEN: [S],
+    LEFT: [S, count],
+    RIGHT: [S, count],
+    MID: [S, N, N],
+    FIND: [S, S, count],
+    SEARCH: [S, S, count],
+    REPLACE: [S, N, N, S],
+  }))
+    add(name, params, args => characterOperation(name, args, model()?.excelMetadata?.compatibilityVersion?.setVersion));
   for (const name of ["JIS", "DBCS", "ASC"]) add(name, [S], ([s]) => convertJapaneseWidth(s, name !== "ASC"));
   for (const [name, params] of Object.entries({
     LENB: [S],

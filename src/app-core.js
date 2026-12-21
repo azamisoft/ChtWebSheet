@@ -780,10 +780,6 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "substituteText",
     parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true }],
   },
-  REPLACE: {
-    method: "replaceText",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_STRING],
-  },
   PROPER: {
     method: "proper",
     parameters: [WEBSHEET_FORMULA_STRING],
@@ -2377,7 +2373,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   UNICHAR: {
     method: "unichar",
-    parameters: [WEBSHEET_FORMULA_INTEGER],
+    parameters: [WEBSHEET_FORMULA_NUMBER],
   },
   UNICODE: {
     method: "unicode",

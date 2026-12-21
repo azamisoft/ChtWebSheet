@@ -38,8 +38,21 @@ function rememberAttributes(metadata, root, tag, managed) {
   if (Object.keys(fields).length) metadata[tag] = fields;
 }
 
+const compatibilityURI = "{D14903EA-33C4-47F7-8F05-3474C54BE107}";
+const compatibilityNS = "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
+
+function versionExtension(root) {
+  return children(child(root, "extLst"), "ext").find(n => n.getAttribute("uri")?.toUpperCase() === compatibilityURI);
+}
+
+function versionNode(extension) {
+  return children(extension, "version").find(n => n.namespaceURI === compatibilityNS);
+}
+
 export function readBookMetadata(root) {
   const metadata = {};
+  const version = versionNode(versionExtension(root));
+  if (version) metadata.compatibilityVersion = attrs(version);
   rememberAttributes(metadata, root, "workbookPr", [
     "date1904", "codeName", "filterPrivacy", "showObjects", "defaultThemeVersion",
   ]);
@@ -93,6 +106,13 @@ function setAttributes(node, fields) {
 }
 
 function restoreBookMetadata(root, metadata) {
+  if (metadata.compatibilityVersion) {
+    const list = child(root, "extLst") || add(root, "extLst");
+    const extension = versionExtension(root) || add(list, "ext", { uri: compatibilityURI });
+    const version = versionNode(extension) || root.ownerDocument.createElementNS(compatibilityNS, "xlwcv:version");
+    if (!version.parentNode) extension.appendChild(version);
+    setAttributes(version, metadata.compatibilityVersion);
+  }
   for (const tag of ["fileSharing", "workbookPr", "workbookProtection"]) {
     if (!metadata[tag]) continue;
     const before = children(root).find((n) => bookOrder.indexOf(n.localName) > bookOrder.indexOf(tag));

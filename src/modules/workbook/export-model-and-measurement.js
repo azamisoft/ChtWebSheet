@@ -12,7 +12,7 @@ import { unchangedSerial } from "./excel-value-audit.js";
 import { arrayCell, spillFor } from "../formula/excel-arrays.js";
 import { tableIdentifier, uniqueTableIdentifier, explicitTableData } from "./table-identity.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
-import { liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
+import { exportableCache, liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
 import { nativeObject } from "./excel-drawings.js";
 import { patchExcelPhonetics } from "./excel-phonetics.js";
 // Feature module; shared bindings are imported explicitly.
@@ -2131,7 +2131,8 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
       const target = worksheet.getCell(cell.row+dy,cell.col+dx);
       if (target.value != null) throw new Error("Array overlaps " + target.address);
       const error = errorCode(value);
-      target.value = error ? { error } : excelExportScalarValue(value, cell, options);
+      const result = error ? { error } : excelExportScalarValue(value, cell, options);
+      target.value = exportableCache(result, options.report, sheet.name + "!" + target.address);
     }));
   }
 }

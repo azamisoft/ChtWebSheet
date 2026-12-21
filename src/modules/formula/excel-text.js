@@ -65,12 +65,18 @@ function slice(text, from, until) {
 }
 
 export function wildcardPattern(search, escapeOrdinary = false) {
+  return wildcardSegments(search, escapeOrdinary).join(".*");
+}
+
+export function wildcardSegments(search, escapeOrdinary = false) {
+  const segments = [];
   let star = false;
   let source = "";
   for (let i = 0; i < search.length; i++) {
     let ch = search[i];
     if (ch === "*") {
-      if (!star) source += ".*";
+      if (!star) segments.push(source);
+      source = "";
       star = true;
       continue;
     }
@@ -84,7 +90,8 @@ export function wildcardPattern(search, escapeOrdinary = false) {
     }
     source += ch.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
   }
-  return source;
+  segments.push(source);
+  return segments;
 }
 
 export function byteOperation(name, args, invalid, searchPattern) {

@@ -1,4 +1,4 @@
-import { concatenatePair, joinText, repeatText, replaceText, scalarText, substituteText } from "./text-results.js";
+import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
@@ -421,10 +421,6 @@ function createWebSheetFormulaPluginClass() {
 
   substituteText(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("SUBSTITUTE"), substituteText);
-  }
-
-  replaceText(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("REPLACE"), replaceText);
   }
 
   proper(ast, state) {
@@ -3173,6 +3169,7 @@ function createWebSheetFormulaPluginClass() {
   unichar(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("UNICHAR"), (number) => {
       const codePoint = Math.trunc(Number(number));
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) return webSheetFormulaError(ErrorType.NA);
       try {
         return codePoint > 0 ? String.fromCodePoint(codePoint) : webSheetFormulaError(ErrorType.VALUE);
       } catch {
@@ -3184,7 +3181,7 @@ function createWebSheetFormulaPluginClass() {
   unicode(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("UNICODE"), (text) => {
       const value = String(text ?? "");
-      return value ? value.codePointAt(0) : webSheetFormulaError(ErrorType.VALUE);
+      return value && !/[\uD800-\uDFFF]/u.test(value) ? value.codePointAt(0) : webSheetFormulaError(ErrorType.VALUE);
     });
   }
 

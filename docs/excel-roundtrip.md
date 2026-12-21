@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Character positions and compatibility versions
+
+Run `node --test scripts/tests/excel-character-positions.test.mjs` after building. The fixtures open identical data with compatibility version 2, version 1 and no version marker. Each mode checks 105 formulas before and after editing, including displayed results, typed caches and reopened values. Other cases exercise the File menu, CWS HTML, Excel, manual calculation, arrays, a damaged version marker and cancellation.
+
+New blank CWS books use version 2. Existing unmarked files keep their UTF-16 unit positions. Version 2 counts Unicode code points and retains separate positions for combining marks, joiners and variation selectors. Byte-based functions keep their own rules. See [Microsoft's compatibility versions](https://support.microsoft.com/en-us/excel/compatibility-versions), [LEFT](https://support.microsoft.com/en-us/excel/functions/left-function), [RIGHT](https://support.microsoft.com/en-us/excel/functions/right-function) and the [OOXML version attributes](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/294f537a-8085-415a-82ad-979e2912c316).
+
+A legacy formula can deliberately select half a UTF-16 pair. That result may feed another expression, but the isolated unit cannot be represented in XML. The save warning permits cancellation. Continuing keeps the formula and omits its malformed cached value. A normal legacy file that never splits a pair should save without this warning. Independent recalculation checks 94 shared version 2 cases in each phase. Calc uses different rules for some line breaks, invalid Unicode inputs and boundary positions.
+
 ## Text formulas and typed results
 
 Run `node --test scripts/tests/excel-text-results.test.mjs` after building. The fixtures exercise row-major delimiter cycles, skipped and retained blanks, full columns, typed conversions, replacements, repetitions and the 32,767-character boundary. Overflow must be catchable inside a formula before saving. Size checks apply to generated text and leave the source cells intact.

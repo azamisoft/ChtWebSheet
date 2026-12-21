@@ -391,7 +391,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
         // Manual calculation may intentionally retain an older result.
         if (cell.dataTableFormula) return;
         if (model.calcProperties?.calcMode === "manual" && model.calcProperties.calcOnSave === false)
-          return cell.cached ?? undefined;
+          return exportableCache(cell.cached ?? undefined);
         return liveFormulaResult(sheet, getSheetId(sheet.name), cell, {});
       },
       expectedSerial(cell) {
@@ -419,11 +419,22 @@ export function refreshManualResults(sheets = state.model?.sheets) {
   }
 }
 
+// V1 can return half a surrogate pair. Keep the in-memory value for
+// dependent formulas but never encode it as a replacement character.
+export function exportableCache(value, report, address) {
+  if (typeof value === "string" && /[\uD800-\uDFFF]/u.test(value)) {
+    report?.("formula", address);
+    return undefined;
+  }
+  return value;
+}
+
 export function liveFormulaResult(sheet, sheetId, cell, options) {
-  if (!options.recalculate && state.model?.calcProperties?.calcMode === "manual" &&
-      state.model.calcProperties.calcOnSave === false && cell.cached != null) return cell.cached;
-  // Use raw values, not formatted canvas strings or the old Excel cache.
   const address = sheet.name + "!" + columnName(cell.col) + cell.row;
+  if (!options.recalculate && state.model?.calcProperties?.calcMode === "manual" &&
+      state.model.calcProperties.calcOnSave === false && cell.cached != null)
+    return exportableCache(cell.cached, options.report, address);
+  // Use raw values, not formatted canvas strings or the old Excel cache.
   let value;
   if (state.hf && sheetId != null && !state.formulaEngineFallback) {
     try {
@@ -437,6 +448,8 @@ export function liveFormulaResult(sheet, sheetId, cell, options) {
       value = null;
     }
   }
+  if (!options.recalculate && typeof value === "string")
+    return exportableCache(value, options.report, address);
   if (
     ["number", "boolean", "string"].includes(typeof value) &&
     (typeof value !== "number" || Number.isFinite(value))

@@ -1556,6 +1556,9 @@ function createBlankWorkbookModel(sourceName = "Book1") {
     macros: [],
     workbookProperties: {},
     calcProperties: {},
+    // New workbooks follow Microsoft 365 Current Channel. Imported books
+    // without the extension keep their original UTF-16 calculation rules.
+    excelMetadata: { compatibilityVersion: { setVersion: "2" } },
     workbookView: normalizeWorkbookViewModel({ activeSheetIndex: 0 }, 1),
     mainWindowView: normalizeWorkbookWindowView({ id: "main", name: sourceName, sheetIndex: 0 }),
     activeWindowId: "main",
