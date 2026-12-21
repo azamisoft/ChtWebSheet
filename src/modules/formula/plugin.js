@@ -6,7 +6,8 @@ import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
-import { r1c1ToA1 } from "./reference-compiler.js";
+import { validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
+import { indirectArea } from "./reference-compiler.js";
 import { calculationError, referenceArgument, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -14,6 +15,8 @@ import {referenceAggregate} from "./visibility-aggregates.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
+  EXCEL_MAX_COLS,
+  EXCEL_MAX_ROWS,
   CellError,
   ErrorType,
   FunctionPlugin,
@@ -255,6 +258,7 @@ import {
 } from "../ui/annotations-and-cell-format.js";
 import {
   columnName,
+  decodeRange,
   columnWidthToPixels,
 } from "../ui/help-and-utilities.js";
 import {
@@ -2312,19 +2316,22 @@ function createWebSheetFormulaPluginClass() {
   indirect(ast, interpreterState, shape) {
     return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText, a1) => {
       const origin = interpreterState.formulaAddress;
-      const spill = refText.trimEnd().endsWith("#");
-      const text = spill ? refText.trimEnd().slice(0, -1) : refText;
-      const reference = a1 ? text : r1c1ToA1(text, { row: origin.row+1, col: origin.col+1 }, columnName);
-      if (!reference) return webSheetFormulaError(ErrorType.REF);
       const graph = this.dependencyGraph;
       const sheetName = graph.sheetMapping.getSheetName(origin.sheet);
-      const sheets = state.model?.sheets || [];
-      const index = sheets.findIndex(sheet => sheet.name === sheetName);
-      const range = decodeFormulaRangeForSheet(reference, sheets[index], index);
+      const model = state.model;
+      const sheets = model?.sheets || [];
+      const sheetIndex = sheets.findIndex(sheet => sheet.name === sheetName);
+      const range = indirectArea(refText, a1, {
+        model, sheetIndex, row: origin.row + 1, col: origin.col + 1,
+      }, {
+        columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
+        lookupName: (name, index) => validationDefinedName(name, sheets[index])
+          ? decodeFormulaRangeForSheet(name, sheets[index], index) : null,
+      });
       const target = range && graph.sheetMapping.getSheetId(sheets[range.sheetIndex]?.name);
       if (target == null) return webSheetFormulaError(ErrorType.REF);
       const start = { sheet: target, row: range.top - 1, col: range.left - 1 };
-      if (spill) {
+      if (range.spill) {
         if (range.top !== range.bottom || range.left !== range.right) return webSheetFormulaError(ErrorType.REF);
         // Text references have no static edge. Track the anchor even if
         // there is no current spill so a later edit can restore the range.
@@ -2339,10 +2346,16 @@ function createWebSheetFormulaPluginClass() {
   indirectArraySize(ast, interpreterState) {
     const literal = webSheetFormulaAstStringLiteral(ast.args?.[0]);
     if (!literal) return new ArraySize(1, 1);
-    const baseSheetIndex = interpreterState?.formulaAddress?.sheet ?? 0;
-    const baseSheet = state.model?.sheets?.[baseSheetIndex] || state.model?.sheets?.[state.activeSheetIndex];
-    const range = decodeFormulaRangeForSheet(literal, baseSheet, baseSheetIndex);
-    return range ? new ArraySize(range.right - range.left + 1, range.bottom - range.top + 1) : new ArraySize(1, 1);
+    // Only a literal finite A1 rectangle has a safe pre-evaluation size.
+    // Dynamic targets and whole axes use the active range at evaluation.
+    if (ast.args.length !== 1) return new ArraySize(1, 1);
+    const range = indirectArea(literal, true, { model: state.model }, {
+      columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
+    });
+    return range && !range.spill && range.bottom - range.top + 1 < EXCEL_MAX_ROWS &&
+        range.right - range.left + 1 < EXCEL_MAX_COLS
+      ? new ArraySize(range.right - range.left + 1, range.bottom - range.top + 1)
+      : new ArraySize(1, 1);
   }
 
   take(ast, state) {

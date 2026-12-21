@@ -610,3 +610,11 @@ After building, run `node --test scripts/tests/excel-{array-context,spill-refere
 - The scalar reduction fixture uses 28 formulas in three states. Remove all formula caches and recalculate the original Excel formulas with an independent engine. Verify zero values, conditional expressions and normal scalar controls. The spill-based comparison uses separate copies with explicit source extents because Calc does not resolve ANCHORARRAY. Include both operand orders in the independent checks.
 - Simulate the loss of the array marker during the post-write audit. The warning must identify the cell. Cancel and check that no file was downloaded, then save again and verify the reopened result.
 - Repeat the round trip with a one-cell array total inside a merged block. Only the top-left cell owns the formula. Verify the merge extent and a dependent cell after replacing an input with zero and restoring it.
+
+## INDIRECT and dynamic whole-axis references
+
+After building, run `node --test scripts/tests/excel-indirect-ranges.test.mjs`. The suite covers 798 formula checks across ten workbook states. [Microsoft's INDIRECT documentation](https://support.microsoft.com/en-us/excel/functions/indirect-function) describes supported reference modes and invalid or closed references.
+
+- Compare literal, concatenated and cell-supplied A1 and R1C1 addresses. Whole-column height is 1,048,576 and whole-row width is 16,384 even when only a few cells exist. Check COUNTBLANK, last-cell INDEX, relative offsets and conditional aggregation. Add data beyond the original used area, retarget the source, shrink a spill and reopen after every operation.
+- Resolve quoted sheet names without dropping punctuation. Compare direct and indirect references when the case differs. Keep distinct sheets with similar names independent. An unknown sheet, closed workbook, malformed suffix or function text must not resolve to a local cell.
+- Check displayed values, formula text, typed caches and reopened values. For independent recalculation clear both formula caches and spill followers. The native Calc assertions exclude unsupported spill syntax and selected closed-workbook metadata cases. Keep these cases in the editor and export checks and verify them separately in desktop Excel.

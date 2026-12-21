@@ -5,6 +5,8 @@ import { engineError } from "../workbook/cell-content.js";
 // The workbook, formula bar, copy / paste and exports retain the Excel source.
 const cell = String.raw`\$?[a-z]{1,3}\$?[1-9]\d{0,6}`;
 const qualifier = String.raw`(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!`;
+const sheetPrefix = new RegExp("^" + qualifier + "$", "u");
+const a1Area = new RegExp("^" + cell + "(?::" + cell + ")?$", "i");
 const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
 
 // Share the reference producers across call rewriting, range endpoints
@@ -95,15 +97,70 @@ export function r1c1ToA1(text, origin, columnName) {
   const axis = (token, base) =>
     !token ? base : token.startsWith("[") ? base + Number(token.slice(1, -1)) : Number(token);
   const refs = [];
+  let kind;
   for (const part of parts) {
-    const m = /^R(\d+|\[[+-]?\d+\])?C(\d+|\[[+-]?\d+\])?$/i.exec(part.trim());
-    if (!m) return null;
+    const m = /^(?:R(\d+|\[[+-]?\d+\])?)?(?:C(\d+|\[[+-]?\d+\])?)?$/i.exec(part.trim());
+    if (!m || !m[0]) return null;
+    const next = !/C/i.test(m[0]) ? "row" : !/R/i.test(m[0]) ? "column" : "cell";
+    if (kind && next !== kind) return null;
+    kind = next;
     const row = axis(m[1], origin.row);
     const col = axis(m[2], origin.col);
-    if (!(row >= 1 && row <= 1048576 && col >= 1 && col <= 16384)) return null;
-    refs.push(columnName(col) + row);
+    if (kind !== "column" && !(row >= 1 && row <= 1048576)) return null;
+    if (kind !== "row" && !(col >= 1 && col <= 16384)) return null;
+    refs.push(kind === "row" ? String(row) : columnName(col) + (kind === "column" ? "" : row));
   }
+  if (kind !== "cell" && refs.length === 1) refs.push(refs[0]);
   return text.slice(0, bang) + refs.join(":");
+}
+
+// Parse a complete A1 token. The editor's range decoder deliberately accepts
+// partial selections, and its used dimensions do not bound formula references.
+function referenceArea(text, { decodeRange, columnName, maxRows, maxCols }) {
+  const bang = text.lastIndexOf("!") + 1;
+  const prefix = text.slice(0, bang);
+  if (prefix && !sheetPrefix.test(prefix)) return null;
+  const address = text.slice(bang).trim();
+  const columns = address.match(/^\$?([a-z]{1,3}):\$?([a-z]{1,3})$/i);
+  const rows = address.match(/^\$?([1-9]\d*):\$?([1-9]\d*)$/);
+  const range = columns
+    ? decodeRange(columns[1] + "1:" + columns[2] + maxRows)
+    : rows
+      ? decodeRange("A" + rows[1] + ":" + columnName(maxCols) + rows[2])
+      : a1Area.test(address)
+        ? decodeRange(address)
+        : null;
+  return range && range.bottom <= maxRows && range.right <= maxCols ? { ...range, prefix } : null;
+}
+
+// INDIRECT consumes address text, never an expression. Resolve the sheet
+// before stripping address markers so that $ and ! inside a name survive.
+export function indirectArea(source, a1, context, tools) {
+  let text = source.trim();
+  const spill = text.endsWith("#");
+  if (spill) text = text.slice(0, -1);
+  const bang = text.lastIndexOf("!") + 1;
+  const address = text.slice(bang);
+  const prefix = text.slice(0, bang);
+  let sheetIndex = context.sheetIndex;
+  if (prefix) {
+    if (!sheetPrefix.test(prefix)) return null;
+    const sheet = prefix.slice(0, -1).replace(/^'|'$/g, "").replaceAll("''", "'");
+    if (sheet.includes("[") || sheet.includes("]")) return null;
+    sheetIndex = context.model?.sheets?.findIndex(s => s.name.toLowerCase() === sheet.toLowerCase());
+    if (!(sheetIndex >= 0)) return null;
+  }
+  const ref = a1 ? text : r1c1ToA1(text, context, tools.columnName);
+  const area = ref && referenceArea(ref, tools);
+  if (area) {
+    if (spill && ref.slice(bang).includes(":")) return null;
+    return { ...area, sheetIndex, spill };
+  }
+  // Keep name resolution scoped to the source sheet. Do not let the UI
+  // resolver interpret a malformed address or a function as a defined name.
+  if (!/^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*$/u.test(address) || !tools.lookupName) return null;
+  const named = tools.lookupName(address, sheetIndex);
+  return named && { ...named, spill };
 }
 
 // HF uses a lowercase exponent marker. Excel's doubled quote and literal
@@ -148,20 +205,7 @@ export function compileReferenceCall(name, args, context, tools) {
   const { columnName, decodeRange, maxRows, maxCols, strip } = tools;
   function resolve(arg) {
     const text = strip(context.names?.get(arg.toUpperCase()) || arg);
-    const bang = text.lastIndexOf("!") + 1;
-    const prefix = text.slice(0, bang);
-    if (prefix && !new RegExp("^" + qualifier + "$", "u").test(prefix)) return null;
-    const address = text.slice(bang).trim();
-    const columns = address.match(/^\$?([a-z]{1,3}):\$?([a-z]{1,3})$/i);
-    const rows = address.match(/^\$?([1-9]\d*):\$?([1-9]\d*)$/);
-    const range = columns
-      ? decodeRange(columns[1] + "1:" + columns[2] + maxRows)
-      : rows
-        ? decodeRange("A" + rows[1] + ":" + columnName(maxCols) + rows[2])
-        : new RegExp("^" + cell + "(?::" + cell + ")?$", "i").test(address)
-          ? decodeRange(address)
-          : null;
-    return range && range.bottom <= maxRows && range.right <= maxCols ? { ...range, prefix } : null;
+    return referenceArea(text, tools);
   }
 
   function emit({ prefix, top, left, bottom, right }) {
@@ -183,9 +227,8 @@ export function compileReferenceCall(name, args, context, tools) {
     const mode = args[1]?.toUpperCase() || "TRUE";
     if (!/^(TRUE|FALSE|0|1)$/.test(mode)) return null;
     const text = args[0].slice(1, -1).replaceAll('""', '"').trim();
-    const ref = mode === "FALSE" || mode === "0" ? r1c1ToA1(text, context, columnName) : text;
-    const area = ref && resolve(ref);
-    return area ? emit(area) : null;
+    const area = indirectArea(text, mode !== "FALSE" && mode !== "0", context, tools);
+    return area && !area.spill ? emit(area) : null;
   }
   if (name === "AREAS") {
     const choices = tools.split(strip(args[0] || ""));

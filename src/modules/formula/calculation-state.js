@@ -44,13 +44,12 @@ export function observeReference(graph, at, start, h, w) {
       : "'" + graph.sheetMapping.getSheetName(start.sheet).replaceAll("'", "''") + "'!";
   // Keep full axes open. A later edit can populate a previously unused
   // column of a translated row (or a new row in a referenced column).
-  if (h === Infinity) {
-    entry.refs.add(prefix + column(start.col) + ":" + column(start.col + w - 1));
-    return;
-  }
-  if (w === Infinity) {
-    entry.refs.add(prefix + (start.row + 1) + ":" + (start.row + h));
-    return;
+  if (h === Infinity || w === Infinity) {
+    const ref = prefix + (h === Infinity
+      ? column(start.col) + ":" + column(start.col + w - 1)
+      : (start.row + 1) + ":" + (start.row + h));
+    entry.refs.add(ref);
+    return tracker.bound.get(key)?.refs.has(ref) ?? false;
   }
   const end = h === 1 && w === 1 ? "" : ":" + label(start.row + h - 1, start.col + w - 1);
   entry.refs.add(prefix + label(start.row, start.col) + end);
@@ -210,7 +209,7 @@ export function settleReferences(hf) {
         continue;
       }
       seen.get(key).add(signature);
-      tracker.bound.set(key, { source, signature, at });
+      tracker.bound.set(key, { source, signature, at, refs });
       changes.push([at, signature ? "=CWSTRACK(" + source.slice(1) + "," + signature + ")" : source]);
     }
     if (!changes.length) break;

@@ -24,7 +24,17 @@ export function graphRectangle(plugin, context, start, height, width, shape, axi
     start.col + width > 16384
   )
     return badRef();
-  if (shape === "address") return { ...start, height, width };
+  if (shape === "address") {
+    const position = { ...start, height, width };
+    if (height === 1048576 || width === 16384) {
+      position.axis = {
+        start,
+        height: () => height === 1048576 ? Infinity : height,
+        width: () => width === 16384 ? Infinity : width,
+      };
+    }
+    return position;
+  }
   const origin = referenceOwner(plugin.dependencyGraph, context.formulaAddress);
   if (
     origin.sheet === start.sheet &&
@@ -43,7 +53,11 @@ export function graphRectangle(plugin, context, start, height, width, shape, axi
     const endpoint = offset => columns
       ? { sheet, toSimpleColumnAddress: () => ({ sheet, col: start.col + offset }) }
       : { sheet, toSimpleRowAddress: () => ({ sheet, row: start.row + offset }) };
-    observeReference(graph, origin, start, columns ? Infinity : height, columns ? width : Infinity);
+    // A dynamically discovered axis may contain precedents that have not
+    // run yet. Wait for settleReferences to install the edge before the
+    // interpreter tries to read a lazy range. Never enumerate the full axis.
+    const bound = observeReference(graph, origin, start, columns ? Infinity : height, columns ? width : Infinity);
+    if (!bound && graph.getCell(origin)?.isComputed?.() === false) return badRef();
     return plugin.interpreter.evaluateAstWithoutPostprocessing({
       type: columns ? "COLUMN_RANGE" : "ROW_RANGE",
       start: endpoint(0), end: endpoint((columns ? width : height) - 1),
