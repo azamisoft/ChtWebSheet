@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Deleted references in computed names and range expressions
+
+After building, run `node --test scripts/tests/excel-deleted-references.test.mjs`.
+
+- Twelve workbooks cover a baseline, row or column insertions and deletions, partial shifts, moving a selector, renaming a sheet with an apostrophe and deleting it. Check local and workbook names, cross-sheet readers, spill results, undo, redo, saved definitions, cache types and reopened cells. Keep literal addresses inside INDIRECT unchanged on rename.
+- Combine 55 damaged expressions with six readers (330 formulas). Start with deliberately stale caches. Check the error, IFERROR recovery, an unused branch, ISERROR, ISREF and the original expression as quoted text. Include broken names, nested ranges, whole rows and columns, and either endpoint of a computed range. Explicitly check that a reference to a cell containing an error still counts as a reference.
+- Force a second calculation with LibreOffice Calc after removing caches. Compare the four guard and predicate results for all 55 cases. The exact error code of a bare deleted endpoint remains a desktop Excel check. Calc may convert a literal `#REF!` within a formula to `#NAME?`, so the CWS test checks the original formula and its typed error cache directly.
+
 ## Computed Excel names and text-selected ranges
 
 After building, run `node --test scripts/tests/excel-computed-names.test.mjs`.

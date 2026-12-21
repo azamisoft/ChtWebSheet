@@ -296,6 +296,9 @@ export function compileReferenceCall(name, args, context, tools) {
     // The base may be a complete call or a range such as A2:INDEX(...).
     // Do not treat an expression like INDEX(...)+1 as a reference.
     const base = dynamicRanges(strip(args[0] || ""), tools.close);
+    // OFFSET in the engine has special address syntax. A deleted base
+    // must propagate a reference error, not reach that syntax as a name.
+    if (/^#REF!$/i.test(strip(base))) return "#REF!";
     if (referenceStart.test(base) &&
         tools.close(base, base.indexOf("(")) === base.length - 1)
       return "CWS" + name + "(" + [base, ...args.slice(1)].join(",") + ")";
@@ -347,16 +350,23 @@ export function compileReferenceCall(name, args, context, tools) {
 // Parse both endpoints before the engine lexer sees the operator. A1:B2,
 // quoted text, structured references and sheet spans keep their native form.
 export function dynamicRanges(source, close) {
-  if (!source.includes(":") || !referenceAnywhere.test(source)) return source;
+  const damaged = /#REF!/i.test(source);
+  if (!damaged && (!source.includes(":") || !referenceAnywhere.test(source))) return source;
+  // Whole-axis endpoints only need special handling next to a deleted
+  // reference. Keep ordinary column names and sheet spans out of the
+  // dynamic range grammar.
+  const axis = String.raw`\$?(?:[a-z]{1,3}|[1-9]\d{0,6})`;
+  const address = damaged ? "(?:" + cell + "|" + axis + ")" : cell;
   const operand = new RegExp(
     '"(?:[^"]|"")*"|\\[[^\\]]*\\]|(?<![\\p{L}\\p{N}_.])(?:(?:' +
       qualifier +
-      ")?" +
-      cell +
-      "(?![\\p{L}\\p{N}_])|" + referencePattern + ")|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
+      ")?(?:(#REF!(?:" + address + ")?)|" +
+      address +
+      "(?![\\p{L}\\p{N}_.!]|\\s*\\())|" + referencePattern + ")|\\x27(?:[^\\x27]|\\x27\\x27)*\\x27",
     "giu",
   );
   let left,
+    regroup = false,
     output = "",
     cursor = 0;
   for (let match; (match = operand.exec(source)); ) {
@@ -384,24 +394,40 @@ export function dynamicRanges(source, close) {
       a = l;
       b = r + 1;
     }
-    const text = dynamic
+    const broken = !!match[1];
+    const text = broken ? "#REF!" : dynamic
       ? source.slice(a, start) + token + inner + source.slice(operand.lastIndex - 1, b)
       : source.slice(a, b);
-    if (left && (left.dynamic || dynamic) && /^\s*:\s*$/.test(source.slice(left.end, a))) {
-      output += source.slice(cursor, left.start) + "CWSRANGE(" + left.text + "," + text + ")";
-      cursor = b;
-      left = null;
+    if (left && /^\s*:\s*$/.test(source.slice(left.end, a))) {
+      // Consume the entire range chain before emitting it. Leaving one
+      // dangling colon can abort parsing of the whole workbook in HF.
+      const invalid = left.broken || broken;
+      const computed = left.dynamic || dynamic;
+      // A nested pair can be the endpoint of an enclosing range.
+      // Revisit the enclosing grouping only after consuming a colon.
+      if (invalid) regroup = true;
+      left = {
+        start: left.start,
+        end: b,
+        dynamic: computed,
+        broken: invalid,
+        text: invalid
+          ? "#REF!"
+          : computed
+            ? "CWSRANGE(" + left.text + "," + text + ")"
+            : source.slice(left.start, b),
+      };
     } else {
-      if (left?.dynamic) {
-        output += source.slice(cursor, left.start) + left.text;
-        cursor = left.end;
-      }
-      left = { start: a, end: b, dynamic, text };
+      flush();
+      left = { start: a, end: b, dynamic, broken, text };
     }
   }
-  if (left?.dynamic) {
+  flush();
+  function flush() {
+    if (!left?.dynamic && !left?.broken) return;
     output += source.slice(cursor, left.start) + left.text;
     cursor = left.end;
   }
-  return output + source.slice(cursor);
+  const result = output + source.slice(cursor);
+  return regroup && /:\s*\(|\)\s*:/.test(result) ? dynamicRanges(result, close) : result;
 }

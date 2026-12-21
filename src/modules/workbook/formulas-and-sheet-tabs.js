@@ -1013,6 +1013,9 @@ function formulaEngineDefinedNameAliases(model) {
         formulaEngineFindClosingParen(result, call[0].length - 1) === result.length - 1)
       return result;
     if (namedArea(result)) return result;
+    // Keep the broken expression local to its reader. Its aliases must
+    // propagate the same typed error without becoming reference targets.
+    if (/^#REF!$/i.test(formulaEngineStripOuterParentheses(result))) return { expression: "#REF!" };
     return containsReferenceCall(result) ? { expression: result } : null;
   });
   return aliases;

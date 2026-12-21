@@ -1866,7 +1866,11 @@ function createWebSheetFormulaPluginClass() {
     const position = referencePosition(this,ast.args[0],state);
     if (position) return !(position instanceof CellError);
     if (webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress)) return true;
-    return this.runFunction(ast.args, state, this.metadata("ISREF"), (value) => value instanceof SimpleRangeValue);
+    // Inspect the result without forwarding an error through the ANY
+    // argument adapter. A value error is not itself a reference. A real
+    // address containing that error has already matched above.
+    const value = this.evaluateAst(ast.args[0], state);
+    return value instanceof SimpleRangeValue && !!value.range;
   }
 
   isformula(ast, state) {
