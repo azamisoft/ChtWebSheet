@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## INDEX with multiple row and column positions
+
+After building, run `node --test scripts/tests/excel-index-arrays.test.mjs`. Check the displayed rectangle, native formula, typed caches, array bounds and reopened results together.
+
+- Keep the [INDEX source](https://support.microsoft.com/en-us/excel/functions/index-function) intact. Scalar zero can select a whole axis. Pair selectors along matching axes and expand singleton axes, including [multiple XMATCH positions](https://exceljet.net/formulas/index-and-match-with-variable-columns). For [zero alongside an array of positions](https://learn.microsoft.com/en-us/answers/questions/5176603/index-function-with-zero-row-or-column-reference), the test expects one value per position.
+- Change a key, a selected amount and the requested dimensions. Check repeated keys, invalid positions, stale followers, undo, redo, occupied destinations and recovery. Damaging the selector or a follower cache must prevent export.
+- The independent Calc checks strip formula caches and remove spill followers from disposable copies of four fixtures. Recompute all 85 values. Verify spill references, nested aggregation and unequal selector lengths separately in Microsoft 365. In particular, check `Sales!D14` in the keys fixture (aggregate all three amounts) and `Sales!F9` in the faults fixture (unmatched selector position).
+
 ## Sorting, filtering and deduplicating arrays
 
 Run `node --test scripts/tests/excel-array-records.test.mjs` after building. The fixtures compare the live grid with typed OOXML caches, native formulas, spill bounds and reopened values.

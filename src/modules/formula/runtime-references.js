@@ -1,4 +1,5 @@
 import { isExternalSheet, externalRectangle } from "../workbook/excel-external-links.js";
+import { validArraySize } from "./array-context.js";
 import { indexWindow, referenceProducer } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
@@ -99,6 +100,37 @@ function areaPosition(plugin, ast, context) {
     n => areas[Math.trunc(n) - 1] ?? badRef());
 }
 
+// Only INDEX's selectors broadcast. Keep its source intact, including the
+// address of an error cell. A scalar zero retains an entire axis, whereas
+// each position of a selector array contributes just one value.
+function selectIndex(plugin, ast, context, shape, height, width, read) {
+  const number = plugin.metadata("CWSINDEX").parameters[1];
+  const selectors = ast.args.slice(1, 3).map(node => plugin.evaluateAst(node, context));
+  const ranges = selectors.filter(value => value instanceof SimpleRangeValue);
+  const h = Math.max(1, ...ranges.map(value => value.height()));
+  const w = Math.max(1, ...ranges.map(value => value.width()));
+  const multiple = h > 1 || w > 1;
+  if (multiple && shape === "address") return new CellError(ErrorType.VALUE);
+  if (!validArraySize(h, w)) return new CellError(ErrorType.SPILL);
+  const at = (value, i, j) => {
+    if (value instanceof SimpleRangeValue)
+      value = value.data[value.height() === 1 ? 0 : i]?.[value.width() === 1 ? 0 : j] ?? new CellError(ErrorType.NA);
+    return plugin.coerceToType(value, number, context) ?? new CellError(ErrorType.VALUE);
+  };
+  function element(i, j) {
+    const row = at(selectors[0], i, j);
+    if (row instanceof CellError) return row;
+    const col = selectors.length === 2 ? at(selectors[1], i, j) : undefined;
+    if (col instanceof CellError) return col;
+    const box = indexWindow(height, width, row, col);
+    return box ? read(box, multiple) : badRef();
+  }
+  if (!multiple) return element(0, 0);
+  return SimpleRangeValue.onlyValues(
+    Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => element(i, j))),
+  );
+}
+
 export function selectedReference(plugin, ast, context, shape) {
   const name = ast.procedureName;
   const index = name === "CWSINDEX";
@@ -114,21 +146,30 @@ export function selectedReference(plugin, ast, context, shape) {
     anchor = null;
   }
   if (!anchor && (!index || shape === "address")) return badRef();
-  const args = [anchor ? { type: "NUMBER", value: 0 } : root, ...ast.args.slice(1, index ? 3 : 5)];
-  return plugin.runFunction(args, context, plugin.metadata(name), (source, row, col, h, w) => {
+  const args = [anchor ? { type: "NUMBER", value: 0 } : root];
+  let metadata = plugin.metadata(name);
+  // Numeric argument coercion would intersect a selector with the formula
+  // cell before we can see its dimensions. Coerce it per position instead.
+  if (index) metadata = { ...metadata, parameters: [metadata.parameters[0]] };
+  else args.push(...ast.args.slice(1, 5));
+  return plugin.runFunction(args, context, metadata, (source, row, col, h, w) => {
     const height = anchor ? anchor.height ?? 1 : source.height();
     const width = anchor ? anchor.width ?? 1 : source.width();
-    const box = index ? indexWindow(height, width, row, col) : {
+    function read(box, singleValue) {
+      if (!anchor) {
+        if (singleValue) return source.data[box.row][box.col];
+        const rows = source.data.slice(box.row, box.row + box.height);
+        return SimpleRangeValue.onlyValues(rows.map(values => values.slice(box.col, box.col + box.width)));
+      }
+      const start = { sheet: anchor.sheet, row: anchor.row + box.row, col: anchor.col + box.col };
+      if (singleValue) return graphRectangle(plugin, context, start, 1, 1, undefined, anchor.axis);
+      return graphRectangle(plugin, context, start, box.height, box.width, shape, index && anchor.axis);
+    }
+    if (index) return selectIndex(plugin, ast, context, shape, height, width, read);
+    return read({
       row: Math.trunc(row), col: Math.trunc(col),
       height: Math.trunc(h ?? height), width: Math.trunc(w ?? width),
-    };
-    if (!box) return badRef();
-    if (!anchor) {
-      const rows = source.data.slice(box.row, box.row + box.height);
-      return SimpleRangeValue.onlyValues(rows.map(values => values.slice(box.col, box.col + box.width)));
-    }
-    const start = { sheet: anchor.sheet, row: anchor.row + box.row, col: anchor.col + box.col };
-    return graphRectangle(plugin, context, start, box.height, box.width, shape, index && anchor.axis);
+    });
   });
 }
 
