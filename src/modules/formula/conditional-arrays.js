@@ -42,6 +42,22 @@ export function conditionalResult(plugin, nodes, state, name, compute) {
   );
 }
 
+// HF unwraps a one-cell grid before a parent expression sees it. Record
+// which operands participated in this evaluation so the spill owner can
+// recover the shape without evaluating a selector or fallback twice.
+const branchReads = new WeakMap();
+export function traceBranches(context, reads, evaluate) {
+  const key = context.formulaAddress;
+  const outer = branchReads.get(key);
+  branchReads.set(key, reads);
+  try {
+    return evaluate();
+  } finally {
+    if (outer) branchReads.set(key, outer);
+    else branchReads.delete(key);
+  }
+}
+
 // A selected result or later predicate can add a second axis to IFS or
 // SWITCH. Discover it on demand, without evaluating unused branches.
 // Each argument is evaluated at most once. Widen earlier rows only when
@@ -49,13 +65,17 @@ export function conditionalResult(plugin, nodes, state, name, compute) {
 // A scalar decision can forward the selected operand as a reference.
 // An array of decisions is a new value grid, even when all positions
 // happen to select the same operand.
-export function branchResult(evaluate, choose, select, mode) {
+export function branchResult(context, args, evaluate, choose, select, mode) {
+  const reads = branchReads.get(context.formulaAddress);
+  const active = reads && new Set();
+  reads?.set(args, active);
   const cache = new Map();
   const rows = [];
   let height = 1, width = 1;
   function element(row, col) {
     const get = i => {
       if (!cache.has(i)) {
+        active?.add(args[i]);
         const value = evaluate(i);
         if (value instanceof SimpleRangeValue) {
           height = Math.max(height, value.height());
@@ -66,7 +86,11 @@ export function branchResult(evaluate, choose, select, mode) {
       }
       return at(cache.get(i), row, col);
     };
-    return choose(get, i => height === 1 && width === 1 ? select(i) : get(i));
+    return choose(get, i => {
+      if (height > 1 || width > 1) return get(i);
+      active?.add(args[i]);
+      return select(i);
+    });
   }
   do {
     for (let r = 0; r < height; r++) {

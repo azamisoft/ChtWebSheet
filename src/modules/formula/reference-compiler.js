@@ -134,7 +134,13 @@ function rangeOperand(text, spillOnly = false) {
           // A colon with a calculated endpoint has already become a
           // reference-producing call by the final graph compilation pass.
           const name = token.slice(0, -1).trim().toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "");
-          if (axis || ["CWSRANGE", "CWSOFFSET", "CWSINDEX", "INDIRECT"].includes(name) ||
+          // Branches may forward a computed range from the selector, a
+          // selected result or an error fallback. Like plain grouping, keep
+          // scanning through them. A reducer such as SUM still owns all its
+          // arguments, and spillOperand never infers an active branch.
+          if (["IF", "IFERROR", "IFNA", "CHOOSE"].includes(name)) continue;
+          if (axis || referenceProducer(name) || ["OFFSET", "INDEX", "CWSINVOKE", "LET"].includes(name) ||
+              variableResultCall.test(name) || matrixFunction(name) ||
               mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
         }
       }

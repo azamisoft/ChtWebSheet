@@ -149,7 +149,10 @@ export function selectedReference(plugin, ast, context, shape) {
     const value = root && plugin.evaluateAst(root, context);
     return value instanceof CellError ? value : new CellError(ErrorType.VALUE);
   }
-  if (!anchor && shape === "address") return badRef();
+  // INDEX can slice a computed value grid. It has no address, but that
+  // does not make it a broken reference. An outer INDEX can still select
+  // from its values. Actual address and bounds errors propagate above.
+  if (!anchor && shape === "address") return undefined;
   const args = [anchor ? { type: "NUMBER", value: 0 } : root];
   let metadata = plugin.metadata(name);
   // Numeric argument coercion would intersect a selector with the formula

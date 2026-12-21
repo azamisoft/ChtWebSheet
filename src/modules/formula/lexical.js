@@ -138,7 +138,7 @@ export function registerClosures(Plugin, api) {
       if (args[i].type === "EMPTY") return use === "address" ? undefined : 0;
       return lexicalValue(args[i], ctx, this, use);
     };
-    return branchResult(i => i === 0 ? test : arm(i), (get, select) => {
+    return branchResult(ctx, args, i => i === 0 ? test : arm(i), (get, select) => {
       const value = get(0);
       if (value instanceof CellError) return value;
       if (indexed) {
@@ -157,7 +157,7 @@ export function registerClosures(Plugin, api) {
   for (const name of ["IFERROR", "IFNA"]) {
     register(name, ({ args }, ctx, plugin, evaluate) => {
       if (args.length !== 2) return api.valueError();
-      return branchResult(i => args[i].type === "EMPTY" ? 0 : evaluate(args[i]), get => {
+      return branchResult(ctx, args, i => args[i].type === "EMPTY" ? 0 : evaluate(args[i]), get => {
         const value = get(0);
         return value instanceof CellError && (name === "IFERROR" || value.type === ErrorType.NA)
           ? get(1) : value;

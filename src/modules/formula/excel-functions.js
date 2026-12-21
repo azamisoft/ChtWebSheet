@@ -12,6 +12,7 @@ import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalPosition, externalRectangle } from "../workbook/excel-external-links.js";
+import { traceBranches } from "./conditional-arrays.js";
 import { cellExpression, registerClosures } from "./lexical.js";
 import { pivotValue } from "./pivot-value.js";
 import { activeArrayEntry } from "./excel-arrays.js";
@@ -26,22 +27,27 @@ import { functionSpelling } from "./function-spelling.js";
 // The engine can unwrap a single result before the spill wrapper runs.
 // Only mapped arguments determine shape. Lists used for searching and
 // optional fallback values do not turn a scalar hit into an array.
-function mappedArray(node, input = false) {
+function mappedArray(node, reads, input = false) {
   const arg = unwrapArgument(node);
   const name = arg?.procedureName;
   // Arithmetic, comparisons and concatenation preserve the mapped axes.
   // A reduction below the operator still consumes its own ranges.
   if (arg?.type?.endsWith("_OP"))
     return arg.left
-      ? mappedArray(arg.left, true) || mappedArray(arg.right, true)
-      : mappedArray(arg.value, true);
+      ? mappedArray(arg.left, reads, true) || mappedArray(arg.right, reads, true)
+      : mappedArray(arg.value, reads, true);
+  const selected = reads.get(arg?.args);
+  if (selected) {
+    for (const child of selected) if (mappedArray(child, reads, true)) return true;
+    return false;
+  }
   if (/^TEXT(?:BEFORE|AFTER)$/.test(name))
-    return arg.args.some((child, i) => i !== 1 && i < 5 && mappedArray(child, true));
+    return arg.args.some((child, i) => i !== 1 && i < 5 && mappedArray(child, reads, true));
   if (matrixFunction(name)) return true;
   // Mapped arguments can shrink to one position. Search ranges and other
   // whole-range inputs do not give a scalar result a spill identity.
   if (name && arg.args?.some((child, i) =>
-    (selectorSlot(name, i) || mapsArgument(name, i)) && mappedArray(child, true))) return true;
+    (selectorSlot(name, i) || mapsArgument(name, i)) && mappedArray(child, reads, true))) return true;
   // An explicitly sized OFFSET or computed address can collapse to one
   // element under arithmetic. Reductions stop the walk above this point.
   return input && (name === "CWSSPILL" ||
@@ -234,9 +240,10 @@ export function registerExcelFunctions(Plugin, api) {
         const root = unwrapArgument(ast.args[0]);
         const axis = axisName(root);
         if (axis && master?.excelImplicitAxis) return this.referenceAxis(root, context, axis, "first");
+        const reads = new Map();
         const result = axis
           ? this.referenceAxis(root, context, axis, "spill")
-          : evaluateResult(this, ast.args[0], context);
+          : traceBranches(context, reads, () => evaluateResult(this, ast.args[0], context));
         if (axis && result?.materialize) return publish(result.height, result.width, result.materialize);
         if (result?.data) return finish(result.data);
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity
@@ -244,7 +251,7 @@ export function registerExcelFunctions(Plugin, api) {
         const namedRange = namedOperand(master?.formula) && referenceProducer(root?.procedureName);
         const imported = master?.excelArray && master.excelArray.formula === master.formula;
         const dynamicAxis = axis && (imported || referenceProducer(unwrapArgument(root.args[0])?.procedureName));
-        if (dynamicAxis || namedRange || mappedArray(ast.args[0])) {
+        if (dynamicAxis || namedRange || mappedArray(ast.args[0], reads)) {
           if (!(result instanceof CellError)) return finish([[result]]);
           // Keep an error master for export, but no live range for A1#.
           remember?.(null);

@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Changing arrays inside conditional expressions
+
+After building, run `node --test scripts/tests/excel-branch-arrays.test.mjs`. The 25 fixed fixtures contain 2,860 formulas and 510 spill followers. Additional tests exercise edits, obstructions and nested INDEX.
+
+- Start with numbers, #N/A and #DIV/0! in the same column. Compare [IFERROR](https://support.microsoft.com/en-us/excel/functions/iferror-function) with [IFNA](https://support.microsoft.com/en-us/excel/functions/ifna-function) across scalar and range fallbacks. Check replacements by position, error propagation and arithmetic on both sides of a branch. Read the results directly, through a spill and through nested INDEX.
+- Check computed addresses that have no literal colon. Verify that a selected result can shrink to one cell. Switch to a constant and confirm that an unused range does not create a spill. Save and reopen each size. Undo and redo the selector edit.
+- Put an occupied cell inside the intended output. Check #SPILL!, the save warning and missing cache, then clear the obstruction, change the source and switch worksheets. Keep invalid references distinct from arrays without addresses.
+- For eight groups of reductions, remove cached results before checking 400 scalar controls with LibreOffice Calc. The remaining assertions include native formula spelling, cell types, spill bounds and the reopened grid in CWS. The desktop Excel comparison of address-sensitive error handlers remains separate.
+
 ## Selected references and conditional dependencies
 
 Run `node --test scripts/tests/excel-branch-references.test.mjs` after building. Fourteen fixtures cover 2,240 formulas across ten paths and sixteen consumers. Verify the displayed result, native formula spelling, cached value and type, then reopen. These checks include value-only controls and do not establish desktop Excel parity.

@@ -529,7 +529,7 @@ function createWebSheetFormulaPluginClass() {
     const evaluate = i => i % 2
       ? this.evaluateAst(args[i], state)
       : this.runFunction([args[i]], state, predicate, value => value);
-    return branchResult(evaluate, (get, select) => {
+    return branchResult(state, args, evaluate, (get, select) => {
       for (let i = 0; i < args.length; i += 2) {
         const match = get(i);
         if (match instanceof CellError) return match;
@@ -544,7 +544,7 @@ function createWebSheetFormulaPluginClass() {
     if (args.length < 3) return webSheetFormulaError(ErrorType.NA);
     const hasDefault = args.length % 2 === 0;
     const end = hasDefault ? args.length - 1 : args.length;
-    return branchResult(i => this.evaluateAst(args[i], state), (get, select) => {
+    return branchResult(state, args, i => this.evaluateAst(args[i], state), (get, select) => {
       const expression = get(0);
       if (expression instanceof CellError) return expression;
       for (let i = 1; i < end; i += 2) {
