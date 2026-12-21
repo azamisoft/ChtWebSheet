@@ -21,6 +21,26 @@ export function descendants(node, name) {
   return Array.from(node?.getElementsByTagNameNS("*", name) || []);
 }
 
+export function stringValue(si) {
+  // Phonetic guides (<rPh>) are not part of the cell text.
+  if (!si) return;
+  return (
+    child(si, "t")?.textContent ??
+    children(si, "r")
+      .map((r) => child(r, "t")?.textContent ?? "")
+      .join("")
+  );
+}
+
+// XML doubles do not accept JS-only literals such as 0x10, empty
+// strings or Infinity, even when Number() yields the expected result.
+export function xmlNumber(value) {
+  const text = value?.trim();
+  if (!text || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(text)) return;
+  const n = Number(text);
+  if (Number.isFinite(n)) return n;
+}
+
 export function add(parent, tag, attrs = {}, before = null) {
   const el = parent.ownerDocument.createElementNS(parent.namespaceURI, tag);
   for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value));

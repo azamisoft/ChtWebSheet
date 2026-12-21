@@ -23,6 +23,15 @@ After building, run `node --test scripts/tests/excel-external-references.test.mj
 - Select a replacement file with an uncached formula after several valid cells. Check that refresh fails atomically. Then refresh with a valid file, undo, redo, save and reopen. Exercise cancellation on link reordering and missing content types. Check for cache and target changes even when worksheet formula text is intact.
 - The independent Calc run clears worksheet formula caches and keeps the embedded external source data. It asserts 52 typed results across text and numeric cases and compares three CELL contents by value. Calc can import external logical values as numbers and serialize numeric CELL contents as text. Keep the CWS type checks for all of these cases. Desktop Excel remains a separate verification step.
 
+### Blank cells and local source refresh
+
+The same suite runs 140 formulas in three states, at import, after refreshing from values and after refreshing from a source with an empty formula string. Each state checks the grid, typed Excel results, formulas and reopened grid. Calc independently recalculates the blank, zero and number columns after removing worksheet formula results.
+
+- Distinguish an explicitly blank external cell from an unlisted coordinate. A known blank displays as zero in a direct reference. It stays empty for ISBLANK and aggregation. Unlisted addresses remain unavailable. A string result with an empty value counts for both COUNTA and COUNTBLANK. A numeric zero counts for COUNT and contributes to the average.
+- Treat a referenced error as occupied in COUNTBLANK, including single cells selected by INDEX and OFFSET. Invalid references still propagate an error.
+- Refresh only addresses listed in the link. Resolve the selected file's worksheet and shared string parts through their internal relationships. Preserve numeric serials, including sub-millisecond fractions, and read ISO dates using the source epoch. Exclude phonetic guides from cell text.
+- Exercise the last requested address with six malformed inputs. A missing formula result, duplicate address or value, invalid boolean, malformed number or bad shared string index must abort the entire refresh. Save and reopen to verify the previous cache and target are intact.
+
 ## Spill ranges as references
 
 After building, run `node --test scripts/tests/excel-spill-references.test.mjs`. Four workbooks cover 692 formula checks across 16 states. Additional tests cover blocked output, cancelled saves, undo and redo, quoting and closed external workbooks.

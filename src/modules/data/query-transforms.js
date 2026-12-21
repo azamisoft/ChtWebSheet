@@ -2,9 +2,9 @@ import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { storedFormula } from "../workbook/cell-content.js";
 import {ensureEditableRangeForProtection} from "../ui/sheet-protection-and-translation.js";
 import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
-import {ExcelJS} from "../../app-core.js";
 // Feature module; shared bindings are imported explicitly.
 import {
+  JSZip,
   RECENT_DATA_SOURCES_LIMIT,
   RECENT_DATA_SOURCES_STORAGE_KEY,
   RECENT_DATA_SOURCE_TEXT_LIMIT,
@@ -2276,10 +2276,9 @@ async function handleWorkbookLinksDialogAction(dialog, action) {
       const file=picker.files?.[0];
       if(!file)return;
       try {
-        const w=new ExcelJS.Workbook();
-        await w.xlsx.load(await file.arrayBuffer());
-        if(state.model!==model||externalBook(model,link.source)!==book)return;
-        const next=refreshExternalBook(book,w,file.name,action==="workbook-link-change");
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const next = await refreshExternalBook(book, zip, file.name, action === "workbook-link-change");
+        if (state.model !== model || externalBook(model, link.source) !== book) return;
         const before=model.excelExternalBooks;
         model.excelExternalBooks=before.map(b=>b===book?next:b);
         state.hf=buildFormulaEngine(model);

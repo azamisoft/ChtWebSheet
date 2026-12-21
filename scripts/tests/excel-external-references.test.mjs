@@ -4,7 +4,7 @@ import Excel from "exceljs";
 import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { readExternalBooks, verifyExternalBooks } from "../../src/modules/workbook/excel-external-links.js";
-import { openEditor, saved } from "./helpers/excel-editor.mjs";
+import { column, openEditor, saved } from "./helpers/excel-editor.mjs";
 import { recalculate } from "./helpers/excel-recalculate.mjs";
 
 const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -175,6 +175,10 @@ async function refresh(p, valid) {
   source.getCell("B4").value = 19;
   source.getCell("B5").value = valid ? { error: "#DIV/0!" } : { formula: "1+1" };
   source.getCell("B8").value = 23;
+  await selectSource(p, await w.xlsx.writeBuffer(), valid && ["A1", "19"]);
+}
+
+async function selectSource(p, buffer, ready) {
   await p.click('[data-ribbon-tab="data"]');
   await p.click('[data-ribbon-command="data-refresh-menu"]');
   await p.click('[data-data-menu-action="workbook-links"]');
@@ -183,14 +187,15 @@ async function refresh(p, valid) {
   await (await choose).setFiles({
     name: "prices.xlsx",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: await w.xlsx.writeBuffer(),
+    buffer,
   });
-  if (!valid) {
+  if (!ready) {
     await p.locator("#messageBox").waitFor({ state: "visible" });
     assert.match(await p.locator("#messageBoxText").innerText(), /保存済みの値は変更されていません/);
     await p.locator("#messageBox [data-message-box-close]").first().click();
   } else {
-    await p.waitForFunction(() => document.querySelector('.sheet-cell[data-address="A1"] .cell-content')?.textContent === "19");
+    await p.waitForFunction(([key, value]) =>
+      document.querySelector('.sheet-cell[data-address="' + key + '"] .cell-content')?.textContent === value, ready);
   }
   await p.keyboard.press("Escape");
 }
@@ -278,5 +283,154 @@ test("External references / final archive audit detects cache changes, link subs
     const issues = [];
     await verifyExternalBooks(altered, model, (...args) => issues.push(args));
     assert.deepEqual(issues, reason ? [["loss", reason]] : []);
+  }
+});
+
+function typedFormulas() {
+  const singles = ["?", "ISBLANK(?)", "COUNT(?)", "COUNTA(?)", "COUNTBLANK(?)", "SUM(?)", "AVERAGE(?)",
+    "TYPE(?)", "LEN(?)", "ISNUMBER(?)", "ISTEXT(?)", "IFERROR(?,91)", '?&"!"', "ISREF(?)"];
+  const index = "INDEX(?B2:B5,1)";
+  const columns = Object.fromEntries([..."ABCDEFGH"].map((c, i) =>
+    [c, singles.map(f => f.replace("?", source + "B" + (i + 2)))]));
+  columns.I = ["ISBLANK(" + index + ")", "ISBLANK(OFFSET(?B4,-2,0))", "COUNT(?B2:B8)", "COUNTA(?B2:B8)",
+    "COUNTBLANK(?B2:B8)", "SUM(?B2:B8)", "AVERAGE(?B2:B8)", "COUNTBLANK(" + index + ")",
+    "COUNTA(" + index + ")", "COUNT(" + index + ")", "SUM(" + index + ")", "ISBLANK(?B2:B2)",
+    "ISBLANK(?B4)", "ISREF(?B2:B8)"];
+  columns.J = ["ISBLANK(?B5)", "ISBLANK(?B3)", "COUNT(?B2:B5)", "COUNTA(?B2:B5)", "COUNTBLANK(?B2:B5)",
+    "SUM(?B2:B5)", "AVERAGE(?B2:B5)", "ISLOGICAL(?B6)", "ISLOGICAL(?B7)", "ISERROR(?B9)",
+    "COUNTBLANK(?B4:B5)", 'IF(?B2="","Y","N")', 'IF(?B3="","Y","N")', "ISREF(?B2:B5)"];
+  return Object.assign({}, ...Object.entries(columns).map(([c, list]) =>
+    column(c, list.map(f => f.replaceAll("?", source)))));
+}
+
+function typedExpected(n, text) {
+  const div = "#DIV/0!", na = "#N/A";
+  return {
+    ...column("A", [0, true, 0, 0, 1, 0, div, 1, 0, false, false, 0, "!", true]),
+    ...column("B", [0, false, 1, 1, 0, 0, 0, 1, 1, true, false, 0, "0!", true]),
+    ...column("C", ["", false, 0, 1, 1, 0, div, 2, 0, false, true, "", "!", true]),
+    ...column("D", [n, false, 1, 1, 0, n, n, 1, 2, true, false, n, n + "!", true]),
+    ...column("E", [false, false, 0, 1, 0, 0, div, 4, 5, false, false, false, "FALSE!", true]),
+    ...column("F", [true, false, 0, 1, 0, 0, div, 4, 4, false, false, true, "TRUE!", true]),
+    ...column("G", [text, false, 0, 1, 0, 0, div, 2, 2, false, true, text, text + "!", true]),
+    ...column("H", [na, false, 0, 1, 0, na, na, 16, na, false, false, 91, na, true]),
+    ...column("I", [true, true, 2, 6, 2, n, n / 2, 1, 0, 0, 0, true, false, true]),
+    ...column("J", [false, false, 2, 3, 2, n, n / 2, true, true, true, 1, "Y", "N", true]),
+  };
+}
+
+async function priceSource(useFormulas) {
+  const w = new Excel.Workbook(), s = w.addWorksheet("Price List");
+  for (const [i, value] of [null, 0, "", 17, false, true, "23", { error: "#N/A" }].entries())
+    s.getCell("B" + (i + 2)).value = value;
+  const bytes = await w.xlsx.writeBuffer();
+  if (!useFormulas) return bytes;
+  const zip = await JSZip.loadAsync(bytes), file = "xl/worksheets/sheet1.xml";
+  const raw = await zip.file(file).async("text");
+  zip.file(file, raw.replace(/<c r="B4".*?<\/c>/, '<c r="B4" t="str"><f>""</f><v/></c>')
+    .replace('r="B6" t="b"><v>0', 'r="B6" t="b"><v>false'));
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+test("External references / 420 checks distinguish known blanks, zero, cached empty strings and errors", async t => {
+  const link = '<row r="2"><cell r="B2"/></row>' + cell("B3", "n", "0") + cell("B4", "str", "") +
+    cell("B5", "n", "12") + cell("B6", "b", "false") + cell("B7", "b", 1) +
+    cell("B8", "str", "12") + cell("B9", "e", "#N/A");
+  const formulas = typedFormulas(), checks = [];
+  const e = await openEditor(t, () => fixture(formulas, [{ data: link }]), "linked-blank");
+  for (const mode of ["original", "values", "formulas"]) {
+    const initial = mode === "original";
+    if (!initial) {
+      await e.open(mode + ".xlsx", e.original);
+      await selectSource(e.p, await priceSource(mode === "formulas"), ["D1", "17"]);
+    }
+    const expected = initial ? typedExpected(12, "12") : typedExpected(17, "23");
+    assert.equal(Object.keys(expected).length, 140);
+    await e.cycle(expected, async (cells, { zip }) => {
+      results(cells, formulas, expected);
+      if (initial) await unchanged(zip, e.original, 1);
+      const doc = new JSDOM(await zip.file(path(1)).async("text"), { contentType: "text/xml" });
+      const record = k => doc.window.document.querySelector('cell[r="' + k + '"]');
+      assert.ok(record("B2"));
+      assert.equal(record("B2").querySelector("v"), null);
+      assert.equal(record("B3").querySelector("v").textContent, "0");
+      assert.equal(record("B4").getAttribute("t"), "str");
+      assert.equal(record("B4").querySelector("v").textContent, "");
+      doc.window.close();
+      // Calc collapses some text and logical types in its external cache.
+      // Force a fresh independent result for all blank and numeric columns.
+      const values = Object.fromEntries(Object.entries(expected).filter(([key]) => /^[ABD]/.test(key)));
+      checks.push({ zip, values });
+    });
+  }
+  await recalculate(checks);
+});
+
+test("COUNTBLANK / valid error cells remain occupied, unavailable references propagate", async t => {
+  const defs = [
+    ["COUNTBLANK(" + source + "B5)", 0],
+    ["COUNTBLANK(OFFSET(" + source + "B4,1,0))", 0],
+    ["COUNTBLANK(INDEX(" + source + "B4:B5,2))", 0],
+    ["COUNTBLANK(" + source + "B9)", ref],
+    ["COUNTBLANK(" + source + "B6)", ref],
+    ["COUNTBLANK('[2]Price List'!B4)", ref],
+    ['COUNTBLANK(INDIRECT("' + source + 'B4"))', ref],
+    ["COUNTBLANK(B1)", 0], ["COUNTBLANK(B2)", 0], ["COUNTBLANK(B1:B2)", 0],
+    ["COUNTBLANK(INDEX(B1:B3,1))", 0], ["COUNTBLANK(OFFSET(B1,1,0))", 0],
+    ["COUNTBLANK(OFFSET(B1,-1,0))", ref], ["COUNTBLANK(B3)", 1],
+  ];
+  const formulas = { ...column("A", defs.map(d => d[0])), B1: "NA()", B2: "1/0" };
+  const expected = { ...column("A", defs.map(d => d[1])), B1: "#N/A", B2: "#DIV/0!" };
+  const e = await openEditor(t, () => fixture(formulas), "blank-errors");
+  await e.cycle(expected, cells => results(cells, formulas, expected));
+});
+
+test("External refresh / serial precision, date epoch, rich text and atomic rejection of corrupt source records", async t => {
+  const defs = ["B2", "B3", "B4", "B5", "B6", "B7", "B8"];
+  const formulas = column("A", defs.map(k => source + k));
+  const addresses = defs.map(k => cell(k, "n", 50)).join("");
+  const e = await openEditor(t, () => fixture(formulas, [{ data: addresses }]), "external-sources");
+  const zip = await JSZip.loadAsync(await priceSource(false));
+  const file = "xl/worksheets/sheet1.xml";
+  const template = await zip.file(file).async("text");
+  const body = [
+    '<c r="B2"><v>3.125000000001</v></c>',
+    '<c r="B3" t="inlineStr"><is><r><t>東</t></r><r><t>京</t></r><rPh sb="0" eb="2"><t>とうきょう</t></rPh></is></c>',
+    '<c r="B4" t="d"><v>1904-01-02T12:00:00Z</v></c>',
+    '<c r="B5" t="b"><f>1=2</f><v>false</v></c>',
+    '<c r="B6" t="str"><f>""</f><v/></c>',
+    '<c r="B7" s="0"/>',
+    '<c r="B8" t="s"><v>1</v></c>',
+  ];
+  const input = last => {
+    const rows = [...body.slice(0, -1), last].map((v, i) => '<row r="' + (i + 2) + '">' + v + "</row>").join("");
+    zip.file(file, template.replace(/<sheetData>.*?<\/sheetData>/, "<sheetData>" + rows + "</sheetData>"));
+    return zip.generateAsync({ type: "nodebuffer" });
+  };
+  const untouched = column("A", defs.map(() => 50));
+  for (const bad of [
+    '<c r="B8"><v>1e10bad</v></c>', '<c r="B8" t="s"><v>99</v></c>',
+    '<c r="B8"><f>1+1</f></c>', '<c r="B8" t="b"><v>bad</v></c>',
+    '<c r="B8"><v>2</v><v>3</v></c>', '<c r="B8"><v>2</v></c><c r="B8"><v>3</v></c>',
+  ]) {
+    await selectSource(e.p, await input(bad), false);
+    await e.display(untouched);
+  }
+  await e.cycle(untouched, async (cells, { zip }) => {
+    results(cells, formulas, untouched);
+    await unchanged(zip, e.original, 1);
+  });
+  for (const mac of [false, true]) {
+    const book = await zip.file("xl/workbook.xml").async("text");
+    if (mac) zip.file("xl/workbook.xml", book.replace("<workbookPr ", '<workbookPr date1904="1" '));
+    const serial = mac ? 1.5 : 1463.5;
+    const expected = column("A", [3.125000000001, "東京", serial, false, "", 0, "23"]);
+    await selectSource(e.p, await input(body.at(-1)), ["A3", mac ? "1.5" : "1,463.5"]);
+    await e.cycle(expected, async (cells, { zip }) => {
+      results(cells, formulas, expected);
+      const link = await zip.file(path(1)).async("text");
+      assert.match(link, /<v>3\.125000000001<\/v>/);
+      assert.doesNotMatch(link, /とうきょう/);
+    });
   }
 });

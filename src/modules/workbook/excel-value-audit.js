@@ -4,7 +4,7 @@ import { invalidFunctionSpelling, functionSpelling } from "../formula/function-s
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
 import { storedScalar } from "./cell-content.js";
-import { child, children, descendants, xml } from "./excel-xml.js";
+import { child, children, descendants, stringValue, xml, xmlNumber } from "./excel-xml.js";
 
 // Read only cells we care about. Source sheetData can contain millions of
 // unrelated numeric cells, and workbook metadata is already parsed separately.
@@ -89,29 +89,10 @@ function runsMatch(runs, si) {
   });
 }
 
-function stringValue(si) {
-  // Phonetic guides (<rPh>) are not part of the cell text.
-  if (!si) return;
-  return (
-    child(si, "t")?.textContent ??
-    children(si, "r")
-      .map((r) => child(r, "t")?.textContent ?? "")
-      .join("")
-  );
-}
-
-// XML doubles do not accept JS-only literals such as 0x10, empty
-// strings or Infinity, even when Number() yields the expected result.
-function numericValue(value, expected) {
-  const text = value?.trim();
-  return !!text && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(text)
-    && Number.isFinite(expected) && Number(text) === expected;
-}
-
 function valueMatches(node, expected, strings) {
   const type = node.getAttribute("t") || "n";
   const value = child(node, "v")?.textContent;
-  if (typeof expected === "number") return type === "n" && numericValue(value, expected);
+  if (typeof expected === "number") return type === "n" && xmlNumber(value) === expected;
   if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
   if (typeof expected === "string") {
     if (type === "s" || type === "inlineStr") {
@@ -300,7 +281,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           const raw = /<v>([^<]+)<\/v>/.exec(body)?.[1];
           if (
             (entry.date && epoch !== mac) ||
-            !numericValue(raw, entry.number) ||
+            xmlNumber(raw) !== entry.number ||
             /\bt="(?!n")/.test(attrs) ||
             /<f\b/.test(body)
           )

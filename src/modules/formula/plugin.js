@@ -1,4 +1,4 @@
-import { isExternalSheet, externalRectangle } from "../workbook/excel-external-links.js";
+import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
@@ -637,7 +637,15 @@ function createWebSheetFormulaPluginClass() {
   }
 
   countblank(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTBLANK"), (range) => webSheetFormulaCountBlank(range));
+    const result = this.runFunction(ast.args, state, this.metadata("COUNTBLANK"), webSheetFormulaCountBlank);
+    // A 1x1 range can be unwrapped into its error value. Count a genuine
+    // error cell as occupied, but propagate a failed or unavailable lookup.
+    if (!(result instanceof CellError) || ast.args.length !== 1) return result;
+    const at = referencePosition(this, ast.args[0], state);
+    if (!at || at instanceof CellError || (at.height ?? 1) !== 1 || (at.width ?? 1) !== 1) return result;
+    if (isExternalSheet(at.sheet)) return externalItem(at)?.error ? 0 : result;
+    if (!this.dependencyGraph.sheetMapping.hasSheetWithId(at.sheet, { includePlaceholders: false })) return result;
+    return this.dependencyGraph.getCellValue(at) instanceof CellError ? 0 : result;
   }
 
   countif(ast, state) {
