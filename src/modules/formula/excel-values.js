@@ -1,4 +1,4 @@
-import { referenceProducer } from "./reference-compiler.js";
+import { lexicalCall, referenceProducer } from "./reference-compiler.js";
 import { referenceOwner } from "./calculation-state.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 
@@ -34,14 +34,14 @@ export function unwrapArgument(node) {
 
 function computedReference(node) {
   node = unwrapArgument(node);
-  return node?.procedureName !== "XLOOKUP" && referenceProducer(node?.procedureName);
+  return !!node?.boundPosition || (node?.procedureName !== "XLOOKUP" && referenceProducer(node?.procedureName));
 }
 
 // Preserve a lookup's reference only for consumers that request one.
 // Value-only arrays and scalar fallbacks have no source cell identity.
 export function referenceArgument(plugin, node, context) {
   const base = unwrapArgument(node);
-  if (base?.procedureName === "XLOOKUP")
+  if (base?.procedureName === "XLOOKUP" || lexicalCall(base?.procedureName))
     return plugin.interpreter.evaluateAstWithoutPostprocessing(base, context);
   return plugin.evaluateAst(node, context);
 }
@@ -71,7 +71,7 @@ export function registerReferenceAggregates(engine) {
       const base = unwrapArgument(node);
       // The lookup returns a one-cell range only for a reference hit.
       // Keep it until reduction, without changing scalar fallbacks.
-      if (base?.procedureName === "XLOOKUP")
+      if (base?.procedureName === "XLOOKUP" || lexicalCall(base?.procedureName))
         return this.interpreter.evaluateAstWithoutPostprocessing(base, context);
       const value = super.evaluateAst(node, context);
       const enclosed = base !== node && ["CELL_REFERENCE", "CELL_RANGE", "COLUMN_RANGE", "ROW_RANGE"].includes(base?.type);

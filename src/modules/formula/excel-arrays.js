@@ -94,12 +94,15 @@ export function spillFor(sheet, row, col, formula) {
   if (!entry || entry.blocked || entry.source !== formula) return null;
   return entry.data;
 }
-export function activeSpill(sheet, address) {
+export function activeArrayEntry(sheet, address) {
   const id = address.row + 1 + ":" + (address.col + 1);
   const entry = matrices.get(sheet)?.get(id);
-  if (!entry || entry.blocked) return null;
   const edit = pending.get(sheet);
-  return entry.source === (edit?.key === id ? edit.source : sheet.cells[id]?.formula) ? entry.data : null;
+  return entry && entry.source === (edit?.key === id ? edit.source : sheet.cells[id]?.formula) ? entry : null;
+}
+export function activeSpill(sheet, address) {
+  const entry = activeArrayEntry(sheet, address);
+  return entry && !entry.blocked ? entry.data : null;
 }
 export function hasArrayResults(sheet) {
   return Boolean(matrices.get(sheet)?.size);

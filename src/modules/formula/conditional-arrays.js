@@ -1,4 +1,5 @@
 import { CellError, ErrorType, FunctionArgumentType, SimpleRangeValue } from "hyperformula";
+import { referencePosition } from "./runtime-references.js";
 import { validArraySize } from "./array-context.js";
 
 // Repeat singleton axes only. A missing position in a multi-cell argument
@@ -12,12 +13,21 @@ function at(value, row, col) {
 // Only parameters declared as scalar criteria determine the output grid.
 export function conditionalResult(plugin, nodes, state, name, compute) {
   const meta = plugin.metadata(name);
-  if (!state.arraysFlag) return plugin.runFunction(nodes, state, meta, compute);
   const params = plugin.buildMetadataForEachArgumentValue(nodes.length, meta);
   if (!plugin.isNumberOfArgumentValuesValid(params, nodes.length)) return new CellError(ErrorType.NA);
   const args = plugin.evaluateArguments(nodes, state, meta);
   const flags = args.map(([, ignore]) => ignore);
-  const values = args.map(([value]) => value);
+  const values = args.map(([value], i) => {
+    // An error in a one-cell range is data. An error in a criterion or
+    // a failed address calculation must still propagate to the caller.
+    if (value instanceof CellError && params[i].argumentType !== FunctionArgumentType.SCALAR) {
+      const at = referencePosition(plugin, nodes[i], state);
+      if (at && !(at instanceof CellError)) return SimpleRangeValue.onlyValues([[value]]);
+    }
+    return value;
+  });
+  if (!state.arraysFlag)
+    return plugin.calculateSingleCellOfResultArray(state, values, params, flags, compute, meta.returnNumberType);
   const criteria = values.map((value, i) =>
     params[i].argumentType === FunctionArgumentType.SCALAR && value instanceof SimpleRangeValue);
   const [height, width] = plugin.calculateSizeOfVectorizedResultArray(values, params);

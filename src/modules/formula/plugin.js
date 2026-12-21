@@ -562,7 +562,7 @@ function createWebSheetFormulaPluginClass() {
     );
   }
 
-  letFunction(ast, state) {
+  letFunction(ast, state, mode = "return") {
     const args = ast.args || [];
     if (args.length < 3 || args.length % 2 === 0) return webSheetFormulaError(ErrorType.VALUE);
     const env = new Map(ast.scope);
@@ -571,11 +571,11 @@ function createWebSheetFormulaPluginClass() {
       const name = webSheetFormulaLetName(args[index]);
       if (!name || local.has(name)) return webSheetFormulaError(ErrorType.VALUE);
       local.add(name);
-      const value = webSheetFormulaLetAstValue(args[index + 1], state, this, env);
+      const value = webSheetFormulaLetAstValue(args[index + 1], state, this, env, "binding");
       if (value instanceof CellError) return value;
       env.set(name, value?.procedureName === 'LAMBDA' ? {...value, self:name} : value);
     }
-    return webSheetFormulaLetAstValue(args[args.length - 1], state, this, env);
+    return webSheetFormulaLetAstValue(args[args.length - 1], state, this, env, mode);
   }
 
   lambda() {
@@ -1995,7 +1995,8 @@ function createWebSheetFormulaPluginClass() {
 
     // Project the resolved rectangle onto one axis. The values inside it
     // (including errors) do not participate in coordinate arithmetic.
-    const position = referencePosition(this, args[0], state);
+    const source = referencePosition(this, args[0], state);
+    const position = source?.spillAnchor ?? source;
     if (position instanceof CellError) return position;
     if (position) {
       const first = position[axis] + 1;
@@ -2024,8 +2025,15 @@ function createWebSheetFormulaPluginClass() {
       const at = referencePosition(this, arg, state);
       return at instanceof CellError ? at : at[axis];
     }
-    return this.runFunction(ast.args, state, this.metadata(name), array =>
+    const result = this.runFunction(ast.args, state, this.metadata(name), array =>
       Math.max(1, referenceDimensions(array)[axis]));
+    // HF unwraps a one-cell error before the RANGE adapter. Only a
+    // resolved address has dimensions when the scalar itself is an error.
+    if (result instanceof CellError && ast.args.length === 1) {
+      const at = referencePosition(this, arg, state);
+      if (at && !(at instanceof CellError)) return at[axis] ?? 1;
+    }
+    return result;
   }
 
   rows(ast, state) {

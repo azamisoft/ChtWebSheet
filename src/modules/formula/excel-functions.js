@@ -1,7 +1,7 @@
 import { characterOperation } from "./character-positions.js";
 import { arrayText, valueText } from "./text-results.js";
 import { explicitIntersection, selectorSlot, validArraySize } from "./array-context.js";
-import { intersectValue } from "./runtime-references.js";
+import { intersectValue, referencePosition } from "./runtime-references.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
@@ -14,7 +14,7 @@ import { exportSpillReferences } from "./excel-references.js";
 import { externalPosition, externalRectangle } from "../workbook/excel-external-links.js";
 import { cellExpression, registerClosures } from "./lexical.js";
 import { pivotValue } from "./pivot-value.js";
-import { activeSpill } from "./excel-arrays.js";
+import { activeArrayEntry } from "./excel-arrays.js";
 import { aggregate } from "./grouping.js";
 import { evaluateGroup } from "./group-arguments.js";
 import { arrayMaster, arrayTarget, spillBlocker, trimMatrix } from "./excel-arrays.js";
@@ -173,7 +173,15 @@ export function registerExcelFunctions(Plugin, api) {
       return referenceError();
     const name = graph.sheetMapping.getSheetName(at.sheet);
     const sheet = model()?.sheets.find(s => s.name === name);
-    const data = sheet && activeSpill(sheet, at);
+    const entry = sheet && activeArrayEntry(sheet, at);
+    // ROW and COLUMN may still inspect a failed reference master's
+    // physical location. No consumer can read it as a live rectangle.
+    if (entry?.failed && referenceCall(entry.source)) {
+      const error = referenceError();
+      if (shape === "address") error.spillAnchor = at;
+      return error;
+    }
+    const data = entry && !entry.blocked && entry.data;
     const value = data || graph.arrayMapping.getArrayByCorner(at)?.valueOrUndef()?.data;
     if (!value?.length || !value[0]?.length) return referenceError();
     if (shape === "address") return { ...at, height: value.length, width: value[0].length, spill: true };
@@ -239,11 +247,16 @@ export function registerExcelFunctions(Plugin, api) {
           remember?.(null);
           return result;
         }
-        // An imported reference array may temporarily collapse to one
-        // cell (including an error). Keep its master, never its old tail.
-        // Ordinary scalar formulas and blocked spills keep their own rules.
-        if (spillOperand(master?.formula) && (imported || !(result instanceof CellError))) return finish([[result]]);
-        if (imported && referenceCall(master.formula)) return finish([[result]]);
+        // An imported reference can shrink to a single error cell. Keep
+        // that spill only if the source still resolves to an address. An
+        // invalid selector retains its export master but has no live tail.
+        if (spillOperand(master?.formula) || (imported && referenceCall(master.formula))) {
+          if (!(result instanceof CellError)) return finish([[result]]);
+          if (imported) {
+            const at = referencePosition(this, root, context);
+            if (at && !(at instanceof CellError)) return finish([[result]]);
+          }
+        }
         // A variable-size expression may finish with a scalar. Preserve
         // imported array metadata without inventing a live spill for A1#.
         if (imported) remember?.(result instanceof CellError ? null : undefined);

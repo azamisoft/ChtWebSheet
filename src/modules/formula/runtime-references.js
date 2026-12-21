@@ -1,6 +1,6 @@
 import { isExternalSheet, externalRectangle } from "../workbook/excel-external-links.js";
 import { validArraySize } from "./array-context.js";
-import { indexWindow, referenceProducer } from "./reference-compiler.js";
+import { indexWindow, lexicalCall, referenceProducer } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
@@ -145,7 +145,11 @@ export function selectedReference(plugin, ast, context, shape) {
     if (!index || grouped || shape === "address" || anchor.type !== ErrorType.VALUE) return anchor;
     anchor = null;
   }
-  if (!anchor && (!index || shape === "address")) return badRef();
+  if (!anchor && !index) {
+    const value = root && plugin.evaluateAst(root, context);
+    return value instanceof CellError ? value : new CellError(ErrorType.VALUE);
+  }
+  if (!anchor && shape === "address") return badRef();
   const args = [anchor ? { type: "NUMBER", value: 0 } : root];
   let metadata = plugin.metadata(name);
   // Numeric argument coercion would intersect a selector with the formula
@@ -174,11 +178,14 @@ export function selectedReference(plugin, ast, context, shape) {
 }
 
 export function computedPosition(node) {
-  return referenceProducer(unwrapArgument(node)?.procedureName);
+  const base = unwrapArgument(node);
+  return !!base?.boundPosition || referenceProducer(base?.procedureName) || lexicalCall(base?.procedureName);
 }
 
 export function referencePosition(plugin, node, context) {
   node = unwrapArgument(node);
+  if (node?.boundPosition) return node.boundPosition;
+  if (lexicalCall(node?.procedureName)) return plugin.lexicalResult(node, context, "address");
   if (node?.procedureName === "CWSEXTERNAL") return plugin.externalPosition(node);
   if (node?.procedureName === "CWSSPILL") return plugin.spillRange(node, context, "address");
   if (node?.procedureName === "XLOOKUP") return plugin.xlookup(node, context, "address");

@@ -10,6 +10,16 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## References passed through LET and LAMBDA
+
+Run `node --test scripts/tests/excel-lexical-references.test.mjs` after building. Each of 16 inputs passes through 10 direct, local, named and nested paths to 16 consumers. The 2,560 checks compare grid text and typed XML results, check Excel function spelling and reopen the file. They cover numeric cells, ranges, cross-sheet addresses, singletons, text, errors, blanks, logical values and calculated scalars.
+
+- Check that identity functions preserve the source of a reference. Arithmetic removes its address. Compare ISREF and ROW with the [published Excel for Mac samples](https://github.com/sheetmill/xlrecalc/blob/main/tests/captures/lambda_calls.tsv).
+- Check [OFFSET](https://support.microsoft.com/en-us/excel/functions/offset-function) separately for a non-reference base, an invalid input reference, a failed expression and a valid reference shifted beyond the grid.
+- Run 160 more single-error range cases. [ROWS](https://support.microsoft.com/en-us/excel/functions/rows-function) and COLUMNS report the range dimensions. A range containing an error can match its error text. An error used as a scalar criterion propagates. Calc independently recalculates 70 of the direct and computed checks after removing cached results.
+- Change an imported INDIRECT array from a three-cell range to one cell containing a division error, then to an invalid address and back. A failed formula retains its XLSX array master. ROW and COLUMN can still locate that master. ROWS and COLUMNS cannot read live spill dimensions until the address resolves again.
+- Replace a formula with its own numeric result, undo, redo, retarget INDIRECT across sheets and change an INDEX selector. Check spill ranges and their consumers after reopening. Block a spill, confirm its warning and missing cache, then clear the obstruction and save again.
+
 ## LAMBDA parameters and result types
 
 Run `node --test scripts/tests/excel-lambda-arguments.test.mjs` after building. The fixtures cover 64 direct expressions and 80 optional, named and nested cases. They compare the grid with the typed XLSX caches before and after reopening. Editing a named function's precedent must update calls through other names and through MAP. Undo and redo must update the same cells.

@@ -16,7 +16,10 @@ const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
 // Share the reference producers across call rewriting, range endpoints
 // and metadata consumers. Excel's # and ANCHORARRAY both lower to CWSSPILL.
 const producers = new Set(["CWSEXTERNAL", "CWSINDEX", "CWSOFFSET", "CWSRANGE", "CWSSPILL", "INDIRECT", "XLOOKUP"]);
-const referencePattern = "(?:" + [...producers].join("|") + ")\\s*\\(";
+// A scoped expression may return either an address or a calculated value.
+// Keep it out of producers until its result is known.
+export const lexicalCall = name => name === "LET" || name === "CWSINVOKE" || name === "CWSAPPLY";
+const referencePattern = "(?:" + [...producers, "CWSINVOKE", "LET"].join("|") + ")\\s*\\(";
 const referenceStart = new RegExp("^" + referencePattern, "i");
 const referenceAnywhere = new RegExp("\\b" + referencePattern, "i");
 export function containsReferenceCall(text) {
@@ -323,8 +326,10 @@ export function compileReferenceCall(name, args, context, tools) {
     // OFFSET in the engine has special address syntax. A deleted base
     // must propagate a reference error, not reach that syntax as a name.
     if (/^#REF!$/i.test(strip(base))) return "#REF!";
-    if (referenceStart.test(base) &&
-        tools.close(base, base.indexOf("(")) === base.length - 1)
+    // Local parameters and calls such as fn(x) resolve after parsing.
+    // HF otherwise insists on a literal OFFSET base and loses the formula.
+    if (name === "OFFSET" || /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(base) ||
+        (referenceStart.test(base) && tools.close(base, base.indexOf("(")) === base.length - 1))
       return "CWS" + name + "(" + [base, ...args.slice(1)].join(",") + ")";
     if (name === "INDEX" && (base.startsWith("{") || graphArrayCall("=" + base)))
       return "CWSINDEX(" + args.join(",") + ")";

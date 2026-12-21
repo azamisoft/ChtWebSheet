@@ -1,4 +1,6 @@
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
+import { graphRectangle, referencePosition } from "./runtime-references.js";
+import { lexicalCall, referenceProducer } from "./reference-compiler.js";
 import { branchResult } from "./conditional-arrays.js";
 import { validArraySize } from "./array-context.js";
 import { calculationError, unwrapArgument } from "./excel-values.js";
@@ -44,9 +46,42 @@ export function cellExpression(node) {
 // An explicit empty argument and a missing optional argument share a
 // marker. A supplied blank cell remains an ordinary EmptyValue.
 export const omittedArgument = Symbol("omitted LAMBDA argument");
-function argumentsForCall(nodes, evaluate) {
+// Keep addresses until the consumer decides whether it needs coordinates,
+// cell metadata or values. Never attach an address to a computed scalar.
+const referenceBinding = Symbol("lexical reference");
+export function lexicalValue(node, ctx, plugin, mode) {
+  const base = unwrapArgument(node);
+  if (mode && lexicalCall(base?.procedureName)) return plugin.lexicalResult(base, ctx, mode);
+  if (mode === "address") return referencePosition(plugin, base, ctx);
+  if (base?.procedureName === "LAMBDA") return base;
+  const direct = ["CELL_REFERENCE", "CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(base?.type);
+  if (mode === "binding") {
+    if (direct || base?.boundPosition) return { [referenceBinding]: base };
+    if (referenceProducer(base?.procedureName)) {
+      // Resolve a computed selector once per binding. A named local may be
+      // read repeatedly or captured by an inner function.
+      const at = referencePosition(plugin, base, ctx);
+      if (at && !(at instanceof CellError)) {
+        const { sheet, row, col, height = 1, width = 1, axis } = at;
+        const value = graphRectangle(plugin, ctx, { sheet, row, col }, height, width, undefined, axis);
+        return { [referenceBinding]: { type: "NUMBER", value, boundPosition: at } };
+      }
+    }
+  }
+  if (mode === "return" && base?.procedureName === "XLOOKUP")
+    return plugin.interpreter.evaluateAstWithoutPostprocessing(base, ctx);
+  const result = plugin.evaluateAst(node, ctx);
+  // Preserve reference coercion for reducers. HF unwraps single cells
+  // for ordinary arithmetic, but SUM and COUNT can request the raw result.
+  if (mode === "return" && !(result instanceof SimpleRangeValue) &&
+      (direct || base?.boundPosition || referenceProducer(base?.procedureName)))
+    return SimpleRangeValue.onlyValues([[result]]);
+  return result;
+}
+
+function argumentsForCall(nodes, ctx, plugin) {
   return nodes.map(node => node.type === "EMPTY" || unwrapArgument(node)?.omitted
-    ? omittedArgument : evaluate(node));
+    ? omittedArgument : lexicalValue(node, ctx, plugin, "binding"));
 }
 
 // Bind into fresh syntax nodes. Never mutate HF's shared parsed formula or
@@ -59,6 +94,7 @@ export function bindExpression(node, env) {
   if (Array.isArray(node)) return node.map((n) => bindExpression(n, env));
   if (node.type === "NAMED_EXPRESSION" && env.has(key(node.expressionName))) {
     const value = env.get(key(node.expressionName));
+    if (value?.[referenceBinding]) return value[referenceBinding];
     if (value === omittedArgument) return { type: "NUMBER", value: EmptyValue, omitted: true };
     if (value?.procedureName === "LAMBDA") return value;
     return { type: typeof value === "string" ? "STRING" : "NUMBER", value };
@@ -106,13 +142,15 @@ export function registerClosures(Plugin, api) {
       return condition ? get(1) : args.length === 3 ? get(2) : false;
     });
   });
-  register("CWSAPPLY", ({ args, closure }, ctx, plugin, evaluate) =>
-    api.webSheetFormulaApplyLambda(closure, argumentsForCall(args, evaluate), ctx, plugin),
-  );
-  register("CWSINVOKE", ({ args }, ctx, plugin, evaluate) => {
-    if (args[1]?.procedureName !== "LAMBDA") return api.valueError();
-    const lambda = { ...args[1], self: key(args[0].value) };
-    return api.webSheetFormulaApplyLambda(lambda, argumentsForCall(args.slice(2), evaluate), ctx, plugin);
-  });
+  Plugin.prototype.lexicalResult = function (node, ctx, mode) {
+    if (node.procedureName === "LET") return this.letFunction(node, ctx, mode);
+    const { args, closure } = node;
+    if (!closure && args[1]?.procedureName !== "LAMBDA") return api.valueError();
+    const lambda = closure ?? { ...args[1], self: key(args[0].value) };
+    const values = argumentsForCall(closure ? args : args.slice(2), ctx, this);
+    return api.webSheetFormulaApplyLambda(lambda, values, ctx, this, mode);
+  };
+  for (const fn of ["CWSAPPLY", "CWSINVOKE"])
+    register(fn, (node, ctx, plugin) => plugin.lexicalResult(node, ctx, "return"));
   return defs;
 }

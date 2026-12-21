@@ -6,7 +6,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
 import { fixedDigits, roundDecimal } from "./display-precision.js";
 import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
-import { acceptsArguments, bindExpression, omittedArgument } from "./lexical.js";
+import { acceptsArguments, bindExpression, lexicalValue, omittedArgument } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
@@ -262,10 +262,8 @@ function webSheetFormulaLetLogical(value) {
 
 
 
-function webSheetFormulaLetAstValue(ast, state, plugin, env) {
-  const bound = bindExpression(ast, env);
-  if (bound?.procedureName === "LAMBDA") return bound;
-  return plugin.evaluateAst(bound, state);
+function webSheetFormulaLetAstValue(ast, state, plugin, env, mode) {
+  return lexicalValue(bindExpression(ast, env), state, plugin, mode);
 }
 
 function webSheetFormulaLambdaSpec(lambdaAst) {
@@ -284,7 +282,7 @@ function webSheetFormulaLambdaSpec(lambdaAst) {
 
 
 
-function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
+function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin, mode) {
   if (lambdaAst?.error instanceof CellError) return lambdaAst.error;
   if(lambdaAst?.procedureName==="CWSNAMED")lambdaAst={...lambdaAst.args[1],self:lambdaAst.args[0].value};
   const spec = webSheetFormulaLambdaSpec(lambdaAst);
@@ -296,7 +294,7 @@ function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
   plugin.lambdaDepth = depth + 1;
   spec.names.forEach((name, index) => env.set(name, index < values.length ? values[index] : omittedArgument));
   try {
-    return webSheetFormulaLetAstValue(spec.body, state, plugin, env);
+    return webSheetFormulaLetAstValue(spec.body, state, plugin, env, mode);
   } finally {
     plugin.lambdaDepth = depth;
   }
