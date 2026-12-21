@@ -1,3 +1,4 @@
+import { arrayText, valueText } from "./text-results.js";
 import { explicitIntersection } from "./array-context.js";
 import { intersectValue } from "./runtime-references.js";
 import { integerBoundary } from "./excel-arithmetic.js";
@@ -58,26 +59,20 @@ export function registerExcelFunctions(Plugin, api) {
     const value = this.evaluateAst(ast.args[0], context);
     return value === EmptyValue ? 0 : value;
   };
-  function asText(value, strict) {
-    if (value instanceof CellError) return errorCode(value);
-    if (value === EmptyValue || value == null) return "";
-    if (typeof value === "string") return strict ? '"' + value.replaceAll('"', '""') + '"' : value;
-    if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
-    return String(value.val ?? value);
-  }
-  for (const name of ["VALUETOTEXT", "ARRAYTOTEXT"]) {
-    const method = "excel_" + name;
-    definitions[name] = { method, parameters: [A, zero], vectorizationForbidden: true };
-    Plugin.prototype[method] = function (ast, context) {
-      return this.runFunction(ast.args, context, this.metadata(name), (input, format) => {
-        if (format !== 0 && format !== 1) return valueError();
-        const data = input instanceof SimpleRangeValue ? input.data : [[input]];
-        if (name === "VALUETOTEXT") return asText(data[0][0], format);
-        const strings = data.map((row) => row.map((value) => asText(value, format)));
-        return format ? "{" + strings.map((row) => row.join(",")).join(";") + "}" : strings.flat().join(", ");
-      });
-    };
-  }
+  // SCALAR passes errors to the converter and vectorizes over ranges.
+  // ARRAYTOTEXT consumes its entire input, including a single error value.
+  definitions.VALUETOTEXT = { method: "valueText", parameters: [api.scalar, opt(N, 0)] };
+  Plugin.prototype.valueText = function (ast, context) {
+    return this.runFunction(ast.args, context, this.metadata("VALUETOTEXT"), valueText);
+  };
+  definitions.ARRAYTOTEXT = { method: "arrayText", parameters: [A, opt(N, 0)], vectorizationForbidden: true };
+  Plugin.prototype.arrayText = function (ast, context) {
+    if (!ast.args.length) return valueError();
+    const input = this.evaluateAst(ast.args[0], context);
+    const meta = this.metadata("ARRAYTOTEXT");
+    return this.runFunction(ast.args.slice(1), context, { ...meta, parameters: meta.parameters.slice(1) },
+      format => arrayText(input, format, api.referenceDimensions));
+  };
   const refAddress = (arg, context) =>
     (arg?.reference || arg?.start)?.toSimpleCellAddress(context.formulaAddress);
   definitions.GETPIVOTDATA = {

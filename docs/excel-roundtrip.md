@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Text formulas and typed results
+
+Run `node --test scripts/tests/excel-text-results.test.mjs` after building. The fixtures exercise row-major delimiter cycles, skipped and retained blanks, full columns, typed conversions, replacements, repetitions and the 32,767-character boundary. Overflow must be catchable inside a formula before saving. Size checks apply to generated text and leave the source cells intact.
+
+The suite checks the screen and saved XML separately. An error converted by VALUETOTEXT can have the same label as a live error while its type, IFERROR result and downstream joins differ. Tests also obstruct a spill, clear the obstruction, edit a source, and verify the array range and follower values after reopening. A fault injection checks that changing a text cache into an error triggers a cancellable save warning.
+
+Independent recalculation uses cells with shared behavior. Some Calc versions convert logical values to numbers during joining, accept longer strings or lack the Excel conversion functions. Check these separately against the Excel expectations in the fixtures.
+
 ## Logical values and manual calculation
 
 Run `node --test scripts/tests/excel-logical-values.test.mjs` after building. The fixtures distinguish logical TRUE and FALSE from text with the same spelling, including quoted input, text formatting, F2 confirmation and clipboard operations. The tests check visible labels and the saved cell type separately.

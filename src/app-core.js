@@ -13,6 +13,7 @@ import {
 } from "./modules/formula/autocomplete.js";
 import {
   warmWorkbookIoModules,
+  referenceDimensions,
   webSheetFormulaError,
   webSheetFormulaApplyLambda,
   webSheetFormulaLambdaSpec,
@@ -740,8 +741,8 @@ const WEBSHEET_FORMULA_SCALAR = { argumentType: FunctionArgumentType.SCALAR };
 
 WebSheetFormulaPlugin.implementedFunctions = {
   ...registerExcelFunctions(WebSheetFormulaPlugin, {
-    webSheetFormulaApplyLambda, webSheetFormulaLambdaSpec,
-    string: WEBSHEET_FORMULA_STRING, integer: WEBSHEET_FORMULA_INTEGER, any: WEBSHEET_FORMULA_ANY,
+    webSheetFormulaApplyLambda, webSheetFormulaLambdaSpec, referenceDimensions,
+    string: WEBSHEET_FORMULA_STRING, integer: WEBSHEET_FORMULA_INTEGER, any: WEBSHEET_FORMULA_ANY, scalar: WEBSHEET_FORMULA_SCALAR,
     number: WEBSHEET_FORMULA_NUMBER, bool: WEBSHEET_FORMULA_BOOLEAN, rangeType: WEBSHEET_FORMULA_RANGE,
     numericError: () => webSheetFormulaError(ErrorType.NUM),
     valueError: () => webSheetFormulaError(ErrorType.VALUE), referenceError: () => webSheetFormulaError(ErrorType.REF),
@@ -762,7 +763,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   TEXTJOIN: {
     method: "textjoin",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],
+    parameters: [WEBSHEET_FORMULA_ANY, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
   CONCAT: {
@@ -775,9 +776,13 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
+  SUBSTITUTE: {
+    method: "substituteText",
+    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true }],
+  },
   REPLACE: {
     method: "replaceText",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_STRING],
+    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_STRING],
   },
   PROPER: {
     method: "proper",
@@ -801,7 +806,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   REPT: {
     method: "rept",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_INTEGER],
+    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_NUMBER],
   },
   TEXTSPLIT: {
     method: "textsplit",

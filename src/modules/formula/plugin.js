@@ -1,3 +1,4 @@
+import { concatenatePair, joinText, repeatText, replaceText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
@@ -345,7 +346,15 @@ function createWebSheetFormulaPluginClass() {
   constructor(interpreter) {
     super(interpreter);
     configureArithmetic(this.arithmeticHelper);
+    // Keep both operands typed until the workbook's & operator runs.
+    interpreter.concatOp = concatenatePair;
   }
+  coerceToType(value, parameter, state) {
+    if (parameter.argumentType === FunctionArgumentType.STRING && typeof (value?.val ?? value) === "number")
+      return scalarText(value);
+    return super.coerceToType(value, parameter, state);
+  }
+
   // Apply reference semantics before HyperFormula can unwrap or propagate
   // a single-cell error. Rates, guesses and other scalar parameters keep
   // the engine's normal argument validation and coercion.
@@ -396,56 +405,26 @@ function createWebSheetFormulaPluginClass() {
   }
 
   textjoin(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTJOIN"), (delimiter, ignoreEmpty, ...items) => {
-      const parts = [];
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          if (ignoreEmpty && text === "") continue;
-          parts.push(text);
-        }
-      }
-      return parts.join(String(delimiter ?? ""));
-    });
+    return this.runFunction(ast.args, state, this.metadata("TEXTJOIN"), (delimiter, ignoreEmpty, ...items) =>
+      joinText(delimiter, ignoreEmpty, items, referenceDimensions));
   }
 
   concat(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CONCAT"), (...items) => {
-      let output = "";
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          output += text;
-        }
-      }
-      return output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CONCAT"), (...items) =>
+      joinText("", true, items, referenceDimensions));
   }
 
   concatenate(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CONCATENATE"), (...items) => {
-      let output = "";
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          output += text;
-        }
-      }
-      return output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CONCATENATE"), (...items) =>
+      joinText("", true, items, referenceDimensions));
+  }
+
+  substituteText(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("SUBSTITUTE"), substituteText);
   }
 
   replaceText(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("REPLACE"), (oldText, startNum, numChars, newText) => {
-      const source = String(oldText ?? "");
-      const start = Math.trunc(Number(startNum));
-      const count = Math.trunc(Number(numChars));
-      if (!Number.isFinite(start) || !Number.isFinite(count) || start < 1 || count < 0) return webSheetFormulaError(ErrorType.VALUE);
-      return `${source.slice(0, start - 1)}${String(newText ?? "")}${source.slice(start - 1 + count)}`;
-    });
+    return this.runFunction(ast.args, state, this.metadata("REPLACE"), replaceText);
   }
 
   proper(ast, state) {
@@ -479,12 +458,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   rept(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("REPT"), (text, numberTimes) => {
-      const count = Math.trunc(Number(numberTimes));
-      if (!Number.isFinite(count) || count < 0) return webSheetFormulaError(ErrorType.VALUE);
-      const output = String(text ?? "").repeat(count);
-      return output.length > 32767 ? webSheetFormulaError(ErrorType.VALUE) : output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("REPT"), repeatText);
   }
 
   textsplit(ast, state) {

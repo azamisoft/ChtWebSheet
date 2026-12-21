@@ -36,14 +36,14 @@ export function matrixFunction(name) {
   return matrices.has(name?.toUpperCase());
 }
 
-// A vector of lookup keys (including a name or a computed expression)
-// can spill even for an otherwise scalar lookup. Use runtime dimensions
-// without forcing scalar results to become one-cell Excel array masters.
-const lookupCall = /^(?:X?MATCH|[VHX]?LOOKUP)$/i;
+// Lookups and element-wise text functions can receive a scalar, a name
+// or a computed vector. Use the actual result dimensions without forcing
+// scalar results to become one-cell Excel array masters.
+const variableResultCall = /^(?:X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE)$/i;
 
 export function containsMatrixCall(text) {
   for (const [, name] of text.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(\w+)\s*\(/gi)) {
-    if (name && (lookupCall.test(name) || matrixFunction(name) || /^(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|GROUPBY|PIVOTBY|LET|MAP|ANCHORARRAY)$/i.test(name))) return true;
+    if (name && (variableResultCall.test(name) || matrixFunction(name) || /^(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|GROUPBY|PIVOTBY|LET|MAP|ANCHORARRAY)$/i.test(name))) return true;
   }
   return false;
 }
@@ -83,7 +83,7 @@ export function graphArrayCall(text) {
   if (/^=\s*(?:_xlfn\.)?(?:IF|IFNA|IFERROR|CHOOSE)\s*\(/i.test(text) &&
       /:|#|\{/.test(text.replace(/"(?:[^"]|"")*"/g, ""))) return true;
   const name = /^=\s*(?:_xlfn\.)?(?:_xlws\.)?([a-z]+)\s*\(/i.exec(text)?.[1];
-  return referenceCall(text) || lookupCall.test(name) || matrixFunction(name);
+  return referenceCall(text) || variableResultCall.test(name) || matrixFunction(name);
 }
 
 export function singleReference(text) {

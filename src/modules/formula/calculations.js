@@ -1,3 +1,4 @@
+import { scalarText as webSheetFormulaText } from "./text-results.js";
 import { lookupPattern, lookupVector } from "./lookup.js";
 import { annuityPayment, annuityValue, interestPayment, principalPayments, cumulativeInterest } from "./annuity.js";
 import { numericText, parseAmount } from "./numeric-text.js";
@@ -192,16 +193,6 @@ function webSheetFormulaScalar(value) {
   if (value instanceof SimpleRangeValue) return value.valuesFromTopLeftCorner()[0];
   if (Array.isArray(value)) return Array.isArray(value[0]) ? value[0][0] : value[0];
   return value;
-}
-
-
-
-function webSheetFormulaText(value) {
-  if (value instanceof CellError) return value;
-  const raw = webSheetFormulaRawValue(value);
-  if (webSheetFormulaIsEmptyValue(raw)) return "";
-  if (typeof raw === "boolean") return raw ? "TRUE" : "FALSE";
-  return String(raw);
 }
 
 
