@@ -108,8 +108,8 @@ export function compileFunctions(source, model, index, aliases) {
   // Dynamic dimensions are only known after the inner expression runs.
   if (
     graphArrayCall(result) ||
-    /^=\s*LET\s*\(/i.test(result) ||
-    (/^=\s*(?:CWSSPILL|CWSEXTERNAL|CWSINVOKE|IFERROR|IFNA)\s*\(/i.test(result) &&
+    /^=\s*(?:LET|LAMBDA|CWSINVOKE)\s*\(/i.test(result) ||
+    (/^=\s*(?:CWSSPILL|CWSEXTERNAL|IFERROR|IFNA)\s*\(/i.test(result) &&
       containsMatrixCall(result))
   )
     return "=CWSMATRIX(" + result.slice(1) + ")";

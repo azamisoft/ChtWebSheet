@@ -1,3 +1,4 @@
+import { acceptsArguments } from "./lexical.js";
 import { groupedMatrix } from "./grouping.js";
 
 // A bare function name in these argument positions is a reducer, not a
@@ -7,8 +8,8 @@ function operation(node, plugin, context, api) {
   if (node?.procedureName === "CWSNAMED") node = { ...node.args[1], self: node.args[0].value };
   const lambda = api.webSheetFormulaLambdaSpec(node);
   if (lambda) {
-    if (![1, 2].includes(lambda.names.length)) return null;
-    const binary = lambda.names.length === 2;
+    const binary = acceptsArguments(lambda, 2);
+    if (!binary && !acceptsArguments(lambda, 1)) return null;
     return {
       binary,
       label: "LAMBDA",

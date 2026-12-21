@@ -278,7 +278,7 @@ function hasUnknownCall(node, registered, scope) {
     const local = new Set(scope);
     for (let i = 0; i < args.length - 1; i += name === "LET" ? 2 : 1) {
       if (name === "LET" && hasUnknownCall(args[i + 1], registered, local)) return true;
-      local.add(args[i]?.expressionName?.toUpperCase());
+      local.add(args[i]?.expressionName?.toUpperCase().replace(/^_XLOP\./, ""));
     }
     return hasUnknownCall(args.at(-1), registered, local);
   }

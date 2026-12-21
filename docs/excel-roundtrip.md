@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## LAMBDA parameters and result types
+
+Run `node --test scripts/tests/excel-lambda-arguments.test.mjs` after building. The fixtures cover 64 direct expressions and 80 optional, named and nested cases. They compare the grid with the typed XLSX caches before and after reopening. Editing a named function's precedent must update calls through other names and through MAP. Undo and redo must update the same cells.
+
+- Compare omitted arguments, blank references, zero, empty strings, logical values and errors. Check both missing required arguments and explicit empty slots. See [ISOMITTED](https://support.microsoft.com/en-us/excel/functions/isomitted-function).
+- Inspect the XML directly. A declaration such as `[rate]` uses `_xlop.rate`. Its references use `_xlpm.rate`. Structured column names and quoted text must survive. See the [published Excel for Mac samples](https://github.com/sheetmill/xlrecalc/blob/main/tests/captures/lambda_calls.tsv).
+- Exercise scalar and array conditions, callbacks and spills. An uncalled [LAMBDA](https://support.microsoft.com/en-gb/excel/functions/lambda-function) returned to a cell produces `#CALC!`. Invalid argument counts produce `#VALUE!`.
+- After clearing the caches, use Calc to check the arithmetic controls for BYROW, MAP, REDUCE and explicitly converted comparisons. Calc builds without LAMBDA support cannot validate the original callbacks. Keep the uncoerced Boolean SUM as a separate CWS assertion.
+
 ## ROW and COLUMN across reference types
 
 After building, run `node --test scripts/tests/excel-axis-arrays.test.mjs`.

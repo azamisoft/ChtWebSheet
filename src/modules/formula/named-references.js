@@ -159,9 +159,12 @@ export function qualifyMovedNames(source, prefix, names) {
 // the OFFSET prefix and accepts ASCII names for LET and LAMBDA bindings.
 export function escapeLocalNames(source) {
   if (!/(?:LET|LAMBDA)\s*\(/i.test(source)) return source;
-  return rewriteNames(source, (token, qualifier, key, scope) => {
-    if (!scope || !/^(?:OFFSET.|CWSVAR_)|[^\x00-\x7f]/i.test(key)) return token;
-    return "CWSVAR_" + Array.from(key, c => c.codePointAt(0).toString(16)).join("_");
+  return rewriteNames(source, (token, qualifier, key, scope, call, offset, optional) => {
+    if (!scope) return token;
+    const escaped = /^(?:OFFSET.|CWSVAR_)|[^\x00-\x7f]/i.test(key)
+      ? "CWSVAR_" + Array.from(key, c => c.codePointAt(0).toString(16)).join("_")
+      : key;
+    return optional ? "_xlop." + escaped : escaped === key ? token : escaped;
   });
 }
 
@@ -169,12 +172,14 @@ export function escapeLocalNames(source) {
 // the outer name. A qualified name or quoted text is never a parameter.
 export function lexicalParameters(source, output, missing) {
   if (!/\b(?:_xlfn\.)?(?:LAMBDA|LET)\s*\(/i.test(source)) return source;
-  return rewriteNames(source, (token, qualifier, key, scope) => {
+  return rewriteNames(source, (token, qualifier, key, scope, call, offset, optional) => {
     if (!scope) return token;
-    const name = token.replace(/^(?:_xlpm\.)+/i, "");
-    if (!output) return name;
-    if (token !== "_xlpm." + name) missing?.(scope);
-    return "_xlpm." + name;
+    const name = (optional && token.startsWith("[") ? token.slice(1, -1) : token)
+      .replace(/^(?:_xl(?:pm|op)\.)+/i, "");
+    if (!output) return optional ? "[" + name + "]" : name;
+    const encoded = (optional ? "_xlop." : "_xlpm.") + name;
+    if (token !== encoded) missing?.(scope);
+    return encoded;
   });
 }
 
@@ -213,11 +218,15 @@ function rewriteNames(source, replace) {
         frame.pending = null;
       }
     }
-    const match = operand.exec(token);
+    // [arg] is a declaration only in a LAMBDA parameter slot. Table
+    // selectors, including the final expression [arg], stay opaque.
+    const rest = source.slice(offset + token.length);
+    const optional = frame?.name === "LAMBDA" && !source.slice(frame.start, offset).trim() &&
+      /^\s*[,;]/.test(rest) && (token.startsWith("[") || /^_xlop\./i.test(token));
+    const match = operand.exec(optional && token.startsWith("[") ? token.slice(1, -1) : token);
     if (!match) return token;
     const [, qualifier, name] = match;
-    const key = name.replace(/^(?:_xlpm\.)+/i, "").toUpperCase();
-    const rest = source.slice(offset + token.length);
+    const key = name.replace(/^(?:_xl(?:pm|op)\.)+/i, "").toUpperCase();
     const call = /^\s*\(/.test(rest);
     if (call) nextCall = key.replace(/^_XLFN\./, "");
     if (rest.startsWith("[") || source[offset - 1] === "]") return token;
@@ -230,7 +239,7 @@ function rewriteNames(source, replace) {
         /^\s*[,;]/.test(rest)
       ) {
         frame.pending = key;
-        return replace(token, qualifier, key, frame.name, call);
+        return replace(token, qualifier, key, frame.name, call, offset, optional);
       }
       for (let i = stack.length - 1; i >= 0; i--)
         if (stack[i].bound?.has(key)) return replace(token, qualifier, key, stack[i].name, call);

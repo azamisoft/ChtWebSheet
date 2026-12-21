@@ -6,7 +6,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
 import { fixedDigits, roundDecimal } from "./display-precision.js";
 import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
-import { bindExpression } from "./lexical.js";
+import { acceptsArguments, bindExpression, omittedArgument } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
@@ -274,9 +274,12 @@ function webSheetFormulaLambdaSpec(lambdaAst) {
   }
   const args = lambdaAst.args || [];
   if (!args.length) return null;
-  const names = args.slice(0, -1).map(webSheetFormulaLetName);
+  const parameters = args.slice(0, -1).map(webSheetFormulaLetName);
+  const optional = parameters.findIndex(name => name.startsWith("_XLOP."));
+  if (optional >= 0 && parameters.slice(optional).some(name => !name.startsWith("_XLOP."))) return null;
+  const names = parameters.map(name => name.replace(/^_XLOP\./, ""));
   if (new Set(names).size !== names.length || names.some((name) => !name)) return null;
-  return { names, body: args[args.length - 1] };
+  return { names, required: optional < 0 ? names.length : optional, body: args.at(-1) };
 }
 
 
@@ -285,13 +288,13 @@ function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
   if (lambdaAst?.error instanceof CellError) return lambdaAst.error;
   if(lambdaAst?.procedureName==="CWSNAMED")lambdaAst={...lambdaAst.args[1],self:lambdaAst.args[0].value};
   const spec = webSheetFormulaLambdaSpec(lambdaAst);
-  if (!spec || values.length !== spec.names.length) return webSheetFormulaError(ErrorType.VALUE);
+  if (!acceptsArguments(spec, values.length)) return webSheetFormulaError(ErrorType.VALUE);
   const env = new Map(lambdaAst.scope);
   if (lambdaAst.self) env.set(lambdaAst.self, lambdaAst);
   const depth = plugin.lambdaDepth || 0;
   if (depth >= 128) return webSheetFormulaError(ErrorType.NUM);
   plugin.lambdaDepth = depth + 1;
-  spec.names.forEach((name, index) => env.set(name, values[index]));
+  spec.names.forEach((name, index) => env.set(name, index < values.length ? values[index] : omittedArgument));
   try {
     return webSheetFormulaLetAstValue(spec.body, state, plugin, env);
   } finally {

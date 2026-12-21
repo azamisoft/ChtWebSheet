@@ -12,7 +12,7 @@ import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
 import { externalPosition, externalRectangle } from "../workbook/excel-external-links.js";
-import { registerClosures } from "./lexical.js";
+import { cellExpression, registerClosures } from "./lexical.js";
 import { pivotValue } from "./pivot-value.js";
 import { activeSpill } from "./excel-arrays.js";
 import { aggregate } from "./grouping.js";
@@ -76,6 +76,10 @@ export function registerExcelFunctions(Plugin, api) {
   definitions.CWSTRACK = registerTracking(Plugin, A);
   // Only coerce an empty reference at the result boundary. Consumers such
   // as AVERAGE and ISBLANK must receive the original empty argument.
+  const evaluateResult = (plugin, node, context) => {
+    const value = plugin.evaluateAst(cellExpression(node), context);
+    return value?.procedureName === "LAMBDA" ? calculationError() : value;
+  };
   definitions.CWSCELL = {
     method: "resultCell",
     sizeOfResultArrayMethod: "dynamicArraySize",
@@ -85,7 +89,7 @@ export function registerExcelFunctions(Plugin, api) {
   Plugin.prototype.resultCell = function (ast, context) {
     // A lazy branch can stop reading its previous reference.
     resetFormulaReads(this.dependencyGraph, context.formulaAddress);
-    const value = this.evaluateAst(ast.args[0], context);
+    const value = evaluateResult(this, ast.args[0], context);
     return value === EmptyValue ? 0 : value;
   };
   // SCALAR passes errors to the converter and vectorizes over ranges.
@@ -221,7 +225,7 @@ export function registerExcelFunctions(Plugin, api) {
         if (axis && master?.excelImplicitAxis) return this.referenceAxis(root, context, axis, "first");
         const result = axis
           ? this.referenceAxis(root, context, axis, "spill")
-          : this.evaluateAst(ast.args[0], context);
+          : evaluateResult(this, ast.args[0], context);
         if (axis && result?.materialize) return publish(result.height, result.width, result.materialize);
         if (result?.data) return finish(result.data);
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity

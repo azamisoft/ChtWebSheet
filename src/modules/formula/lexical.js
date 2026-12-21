@@ -1,6 +1,7 @@
-import { CellError, ErrorType, SimpleRangeValue } from "hyperformula";
+import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
+import { branchResult } from "./conditional-arrays.js";
 import { validArraySize } from "./array-context.js";
-import { calculationError } from "./excel-values.js";
+import { calculationError, unwrapArgument } from "./excel-values.js";
 
 // Helpers that populate one cell per invocation cannot store an inner
 // matrix as a cell. Stop before publishing any partial result. Ordinary
@@ -20,6 +21,34 @@ export function lambdaGrid(height, width, compute) {
   return SimpleRangeValue.onlyValues(rows);
 }
 
+export function acceptsArguments(spec, count) {
+  return !!spec && spec.required <= count && count <= spec.names.length;
+}
+
+// A function returned to a worksheet is not a displayable value. Only
+// follow result positions, never operands or callbacks consumed by MAP etc.
+export function cellExpression(node) {
+  const root = unwrapArgument(node);
+  const fn = root?.procedureName;
+  if (fn === "LAMBDA") return { ...root, procedureName: "CWSCALCERROR", args: [] };
+  if (!["IF", "IFERROR", "IFNA", "IFS", "SWITCH", "CHOOSE"].includes(fn)) return node;
+  const args = root.args.map((arg, i) => {
+    const result = fn === "IFS" ? i % 2 === 1
+      : fn === "SWITCH" ? i > 0 && (i % 2 === 0 || i === root.args.length - 1)
+      : fn === "IFERROR" || fn === "IFNA" || i > 0;
+    return result ? cellExpression(arg) : arg;
+  });
+  return args.every((arg, i) => arg === root.args[i]) ? node : { ...root, args };
+}
+
+// An explicit empty argument and a missing optional argument share a
+// marker. A supplied blank cell remains an ordinary EmptyValue.
+export const omittedArgument = Symbol("omitted LAMBDA argument");
+function argumentsForCall(nodes, evaluate) {
+  return nodes.map(node => node.type === "EMPTY" || unwrapArgument(node)?.omitted
+    ? omittedArgument : evaluate(node));
+}
+
 // Bind into fresh syntax nodes. Never mutate HF's shared parsed formula or
 // stringify values (which would lose errors, ranges and quoted strings).
 const key = (n) => n?.toUpperCase();
@@ -30,6 +59,7 @@ export function bindExpression(node, env) {
   if (Array.isArray(node)) return node.map((n) => bindExpression(n, env));
   if (node.type === "NAMED_EXPRESSION" && env.has(key(node.expressionName))) {
     const value = env.get(key(node.expressionName));
+    if (value === omittedArgument) return { type: "NUMBER", value: EmptyValue, omitted: true };
     if (value?.procedureName === "LAMBDA") return value;
     return { type: typeof value === "string" ? "STRING" : "NUMBER", value };
   }
@@ -59,25 +89,30 @@ export function registerClosures(Plugin, api) {
       return evaluate(ast, context, this, (node) => this.evaluateAst(node, context));
     };
   };
+  register("ISOMITTED", ({ args }) =>
+    args.length === 1 ? !!unwrapArgument(args[0])?.omitted : api.valueError());
   register("CWSBRANCH", ({ args, conditional }, ctx, plugin, evaluate) => {
-    if (conditional === "IF" && ![2, 3].includes(args.length)) return api.valueError();
-    for (let i = 0; i + 1 < args.length; i += 2) {
-      const test = evaluate(args[i]);
-      if (test?.type) return test;
-      if (test?.data)
-        return plugin.evaluateAst({ type: "FUNCTION_CALL", procedureName: conditional, args }, ctx);
-      if (test) return evaluate(args[i + 1]);
-      if (conditional === "IF") return args.length === 3 ? evaluate(args[2]) : false;
-    }
-    return api.notFound();
+    if (conditional === "IFS") return plugin.ifs({ args }, ctx);
+    if (args.length !== 2 && args.length !== 3) return api.valueError();
+    // Coerce the predicate exactly as the worksheet does. Evaluate only
+    // the selected arm for a scalar condition, including recursive calls.
+    const test = plugin.runFunction([args[0]], ctx, { parameters: [api.bool] }, value => value);
+    if (test instanceof CellError) return test;
+    const arm = i => args[i]?.procedureName === "LAMBDA" ? args[i] : evaluate(args[i]);
+    if (!(test instanceof SimpleRangeValue)) return test ? arm(1) : args.length === 3 ? arm(2) : false;
+    return branchResult(i => i === 0 ? test : arm(i), get => {
+      const condition = get(0);
+      if (condition instanceof CellError) return condition;
+      return condition ? get(1) : args.length === 3 ? get(2) : false;
+    });
   });
   register("CWSAPPLY", ({ args, closure }, ctx, plugin, evaluate) =>
-    api.webSheetFormulaApplyLambda(closure, args.map(evaluate), ctx, plugin),
+    api.webSheetFormulaApplyLambda(closure, argumentsForCall(args, evaluate), ctx, plugin),
   );
   register("CWSINVOKE", ({ args }, ctx, plugin, evaluate) => {
     if (args[1]?.procedureName !== "LAMBDA") return api.valueError();
     const lambda = { ...args[1], self: key(args[0].value) };
-    return api.webSheetFormulaApplyLambda(lambda, args.slice(2).map(evaluate), ctx, plugin);
+    return api.webSheetFormulaApplyLambda(lambda, argumentsForCall(args.slice(2), evaluate), ctx, plugin);
   });
   return defs;
 }

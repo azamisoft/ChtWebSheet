@@ -1,6 +1,6 @@
 import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "./array-records.js";
 import { reshapeArray, reshapeDimensions } from "./array-reshape.js";
-import { lambdaGrid } from "./lexical.js";
+import { acceptsArguments, lambdaGrid } from "./lexical.js";
 import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
@@ -2442,7 +2442,7 @@ function createWebSheetFormulaPluginClass() {
     if (ast.args.length !== 3) return webSheetFormulaError(ErrorType.VALUE);
     const [initial, input, lambda] = ast.args;
     const body = lambda.procedureName === "CWSNAMED" ? lambda.args[1] : lambda;
-    if (webSheetFormulaLambdaSpec(body)?.names.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    if (!acceptsArguments(webSheetFormulaLambdaSpec(body), 2)) return webSheetFormulaError(ErrorType.VALUE);
     // Omission consumes the first input as the seed. An explicit zero,
     // blank reference or empty string still participates in the first step.
     let unseeded = initial.type === "EMPTY";

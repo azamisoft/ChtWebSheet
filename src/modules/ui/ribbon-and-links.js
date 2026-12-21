@@ -3468,6 +3468,7 @@ function formulaAutocompleteExtraFunctionDefinitions() {
     item("DROP", "検索/行列", "DROP(array, rows, [columns])", "配列の先頭または末尾から指定した行/列を除外します。", 59),
     item("VSTACK", "検索/行列", "VSTACK(array1, [array2], ...)", "配列を縦方向に結合します。", 60),
     item("HSTACK", "検索/行列", "HSTACK(array1, [array2], ...)", "配列を横方向に結合します。", 61),
+    item("ISOMITTED", "論理", "ISOMITTED(argument)", "LAMBDA の引数が省略されたかどうかを判定します。", 62),
     item("LAMBDA", "論理", "LAMBDA(parameter1, [parameter2], ..., calculation)", "再利用できる計算式を定義します。", 62),
     item("MAKEARRAY", "検索/行列", "MAKEARRAY(rows, cols, lambda)", "指定した行数と列数の計算配列を返します。", 62),
     item("BYROW", "検索/行列", "BYROW(array, lambda)", "配列の各行に LAMBDA を適用します。", 62),
