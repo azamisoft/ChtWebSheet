@@ -1,3 +1,4 @@
+import { textDecorationWithToken } from "../rendering/grid-and-canvas.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -2676,6 +2677,7 @@ function normalizeCellRichText(richText, themeColors = DEFAULT_THEME_COLORS) {
       if (font.bold) css.fontWeight = "700";
       if (font.italic) css.fontStyle = "italic";
       if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+      if (font.strike) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
       if (font.size) css.fontSize = `${font.size}pt`;
       if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
       const color = colorToCss(font.color, themeColors);

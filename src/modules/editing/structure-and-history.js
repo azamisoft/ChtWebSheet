@@ -2177,6 +2177,7 @@ function cloneCellModel(cell) {
   return internCellModelStyles({
     row: cell.row,
     col: cell.col,
+    ...(cell.semantic ? { semantic: cloneJsonLikeValue(cell.semantic) } : {}),
     raw: cloneCellScalarValue(cell.raw),
     formula: cell.formula ?? null,
     cached: cloneCellScalarValue(cell.cached),
@@ -2719,6 +2720,7 @@ function compactCellModelForStorage(cell) {
   if (formula) compact.formula = formula;
   if (storedCached != null) compact.cached = storedCached;
   if (numFmt) compact.numFmt = numFmt;
+  if (cell.semantic) compact.semantic = cloneJsonLikeValue(cell.semantic);
 
   const display = cellDisplayForStorage(cell, storedRaw, formula, storedCached, numFmt);
   if (display && display !== implicitCellDisplayText({ raw: storedRaw, formula, cached: storedCached, numFmt })) compact.display = display;

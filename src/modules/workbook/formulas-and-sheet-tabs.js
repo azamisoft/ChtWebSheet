@@ -1,3 +1,4 @@
+import { textDecorationWithToken } from "../rendering/grid-and-canvas.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -196,6 +197,7 @@ function styleToCss(cell, themeColors = DEFAULT_THEME_COLORS) {
     if (font.bold) css.fontWeight = "700";
     if (font.italic) css.fontStyle = "italic";
     if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
+    if (font.strike) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
     if (font.size) css.fontSize = `${font.size}pt`;
     if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
     const fontColor = colorToCss(font.color, themeColors);

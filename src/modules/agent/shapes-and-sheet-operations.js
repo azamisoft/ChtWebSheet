@@ -273,6 +273,7 @@ function applyCwsAgentCreateTableOp(op) {
     id: uniqueWorksheetObjectId("table"),
     name: tableName,
     displayName: tableName,
+    semantic: { ...(op.semantic || { version: 1, kind: "table", role: "table", regionId: `table:${tableName}` }), hasHeaders: op.hasHeaders, source: "cws-agent", roles: { header: "header", records: "data" } },
     range: { ...range },
     showHeaderRow: true,
     showTotalsRow: false,
@@ -773,6 +774,7 @@ function applyCwsAgentAddShapeOp(op) {
     image.name = op.name;
   }
   if (op.layoutRole || op.componentId || op.parentShape) image.cwsLayout={role:op.layoutRole,componentId:op.componentId,parentShape:op.parentShape,componentLabelShape:op.componentLabelShape};
+  if (op.semantic) image.semantic = { ...op.semantic, source: "cws-agent" };
 
   state.selected = null;
   state.selectionRange = null;

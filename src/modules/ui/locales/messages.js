@@ -9,6 +9,7 @@ export function localeMessages() {
 数式|Formulas|公式
 データ|Data|数据
 表示|View|视图
+ツール|Tools|工具
 ヘルプ|Help|帮助
 言語|Language|语言
 保存|Save|保存
@@ -18,6 +19,8 @@ export function localeMessages() {
 新しいブック|New workbook|新建工作簿
 新規作成|Create new|新建
 名前を付けて保存|Save as|另存为
+RAG データをエクスポート|Export RAG Data|导出 RAG 数据
+RAG データを一括エクスポート|Batch Export RAG Data|批量导出RAG数据
 ファイルを選択|Choose file|选择文件
 Excel ファイルを選択してください。|Choose an Excel file.|请选择 Excel 文件。
 Cht WebSheet を読み込み中...|Loading Cht WebSheet…|正在加载 Cht WebSheet…

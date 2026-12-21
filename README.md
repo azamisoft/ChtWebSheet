@@ -9,6 +9,26 @@ separately.
 
 The project is developed by CHT Co., Ltd. (株式会社CHT).
 
+## CWS Agent
+
+**Progress update — November 17, 2026:** CWS Agent is now available for initial
+use, bringing AI-assisted design and diagram creation into CWS.
+
+Current workflows include:
+
+- Creating and refining design documents and worksheet layouts.
+- Creating flowcharts with process steps, decisions, and connections.
+- Creating sequence diagrams to describe interactions between participants.
+- Using screenshots as references to create editable page and UI designs
+  inside a CWS workbook.
+
+The generated content can be reviewed and edited in CWS, refined with further
+instructions, and saved as a CWS HTML workbook.
+
+Start with [CWS online](https://chtec.co.jp/cws/) and see the
+[CWS Agent progress report](docs/cws-agent-progress.md) for the current
+capabilities, example requests, and workflow.
+
 ## W3C Community Group
 
 CWS HTML 1.0 Draft is being incubated through the
@@ -32,6 +52,10 @@ without rewriting every saved workbook.
 - Import from `.xlsx` and `.xlsm` workbooks.
 - Save as CWS HTML; Save As also exposes Excel-family export choices where
   supported, including `.xlsx`, `.xlsm`, and `.xls`.
+- [Export RAG Data](docs/rag-export.md) as a ZIP containing JSONL retrieval units
+  and Markdown, with Japanese/Chinese/English dialogs and local processing.
+  Tools → Batch Export RAG Data accepts a folder or multiple CWS HTML / Excel
+  files and writes one ZIP per source into a selected output folder.
 - Multi-sheet workbooks with sheet tabs, sheet insertion, sheet context menus,
   tab colors, hidden sheets, and sheet selection.
 - Excel-like ribbon UI, formula bar, name box, status bar, zoom controls,
@@ -202,6 +226,8 @@ for the saved evidence, recovery steps and criteria for reporting completion.
 - `src/main.js`: workbook model, import/export, rendering, editing, dialogs,
   menus, data tools, drawing tools, and runtime behavior.
 - `src/styles.css`: application UI and worksheet styling.
+- `docs/cws-agent-progress.md`: CWS Agent implementation progress, supported
+  design workflows, and example requests.
 - `docs/cws-html-1.0-draft.md`: draft CWS HTML profile specification for
   AI-readable and AI-editable workbook files.
 - `docs/cws-html-application-index.md`: index of standardization application

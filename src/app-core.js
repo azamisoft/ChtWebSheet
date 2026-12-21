@@ -4697,7 +4697,7 @@ const RIBBON_PANEL_FOCUSABLE_SELECTOR = [
 
 
 
-const WORKBOOK_OPTIONAL_RIBBON_COMMANDS = new Set(["open", "open-web-version", "new-workbook", "help", "version"]);
+const WORKBOOK_OPTIONAL_RIBBON_COMMANDS = new Set(["open", "open-web-version", "new-workbook", "help", "version", "rag-batch-export"]);
 
 
 

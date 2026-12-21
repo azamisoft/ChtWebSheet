@@ -20,7 +20,7 @@ test("distant and full-column Excel validation stays usable and survives a save 
   const server = await preview({ logLevel: "error", preview: { host: "127.0.0.1", port: 0 },
     build: { outDir: process.env.CWS_DIST_DIR || "dist" } });
   t.after(() => server.close());
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
   t.after(() => browser.close());
   const page = await browser.newPage();
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;

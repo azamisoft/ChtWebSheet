@@ -1,3 +1,4 @@
+import { initRagExportMenu } from "../../rag-export/dialog.js";
 import { imageBoxToPixels } from '../editing/selection-and-cell-text.js';
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1619,6 +1620,7 @@ function applyCwsAgentUnmergeCellsOp(op) {
 
 
 function init() {
+  initRagExportMenu();
   state.isStandalone = Boolean(window.__WEBSHEET_STANDALONE__);
   state.statusBarItems = loadStatusBarItems();
   loadRibbonDisplayPreferences();

@@ -289,10 +289,11 @@ test("replacing the workbook drops the Agent's preview before the new model is i
   assert.equal(state.model, next);
   assert.deepEqual(seen, [[null, null]], "The preview and its snapshot must be gone when the new model is assigned");
   assert.equal(state.cwsAgentPreview, null); assert.equal(state.cwsAgentPersistenceSnapshot, null);
-  // Opening a file builds its model in another place. There the same two
-  // statements stand right before the assignment.
-  const assigned = importSource.indexOf("state.model = workbookToModel(");
-  assert.ok(assigned >= 0 && importSource.indexOf("state.model = workbookToModel(", assigned + 1) < 0, "one place builds the model of an opened file");
+  // Opening a file puts the model it has read in place in another function.
+  // There the same two statements stand right before the assignment.
+  const assignment = "\n    state.model = model;\n";
+  const assigned = importSource.indexOf(assignment) + 1;
+  assert.ok(assigned > 0 && importSource.indexOf(assignment, assigned) < 0, "one place puts the model of an opened file in place");
   const before = importSource.slice(Math.max(0, assigned - 400), assigned);
   assert.match(before, /state\.cwsAgentPreview = null;\s*state\.cwsAgentPersistenceSnapshot = null;\s*$/);
 });

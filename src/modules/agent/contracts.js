@@ -1,3 +1,4 @@
+import { normalizeSemantic } from "../../rag-export/recognition.js";
 import { declaredTableRanges, withDeclaredTableRanges } from "./declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -563,7 +564,12 @@ function cwsAgentKeepForeignWorkbookRevision(revisionSnapshot) {
 
 function normalizeCwsAgentOpsBatch(ops = [], options = {}) {
   const indexOffset = Math.max(0, Math.floor(Number(options.indexOffset) || 0));
-  const normalizedOps = ops.map((op, index) => normalizeCwsAgentOp(op, indexOffset + index));
+  const normalizedOps = ops.map((op, index) => {
+    const normalized = normalizeCwsAgentOp(op, indexOffset + index);
+    const semantic = normalizeSemantic(op.semantic);
+    if (semantic && ["addShape", "setCell", "setRange", "setBorders", "createTable"].includes(normalized.type)) normalized.semantic = semantic;
+    return normalized;
+  });
   if (cwsAgentOpsMayChangeSheetStructure(ops)) {
     normalizedOps.forEach((op, index) => {
       if (!cwsAgentOpsMayChangeSheetStructure([ops[index]])) {

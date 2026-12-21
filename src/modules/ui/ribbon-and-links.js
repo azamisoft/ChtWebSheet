@@ -1,3 +1,8 @@
+import { openRagBatchDialog } from "../../rag-export/batch-dialog.js";
+import { readWorkbookModelForRag } from "../workbook/import-model.js";
+import { saveBlobToUser } from "../workbook/saving-and-export.js";
+import { openRagExportDialog } from "../../rag-export/dialog.js";
+import { saveAsBaseFileName } from "../workbook/saving-and-export.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $fileSideMenu,
@@ -1441,7 +1446,7 @@ function minimumSheetExtent(sheet) {
 function isPersistentCell(cell) {
   if (!cell) return false;
   return Boolean(
-    cell.raw != null ||
+    cell.semantic || cell.raw != null ||
       cell.formula ||
       cell.display ||
       cell.hyperlink ||
@@ -2299,6 +2304,12 @@ async function handleRibbonCommand(command, trigger = null, event = null) {
       break;
     case "save-as":
       openSaveAsDialog();
+      break;
+    case "rag-batch-export":
+      openRagBatchDialog({ readModel: readWorkbookModelForRag, saveBlob: saveBlobToUser, beforeOpen: closeDataDialog });
+      break;
+    case "rag-export":
+      openRagExportDialog({ getModel: () => state.model, baseName: saveAsBaseFileName(), saveBlob: saveBlobToUser, beforeOpen: closeDataDialog });
       break;
     case "print":
       openPrintDialog();

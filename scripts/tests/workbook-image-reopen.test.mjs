@@ -12,7 +12,7 @@ test("saved HTML and refreshed browser storage render compressed and legacy pict
   });
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route(/^https?:/, (route) =>

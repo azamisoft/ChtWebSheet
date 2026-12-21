@@ -2272,6 +2272,7 @@ function applyCwsAgentOp(op) {
 
 
 function applyCwsAgentSetCellOp(op) {
+  if (op.semantic) return { ...applyCwsAgentSetRangeOp({ ...op, top: op.row, bottom: op.row, left: op.col, right: op.col, values: [[op.value]] }), type: "setCell", row: op.row, col: op.col };
   if (state.activeSheetIndex !== op.sheetIndex) {
     setActiveSheet(op.sheetIndex);
   }
@@ -2351,6 +2352,7 @@ function applyCwsAgentSetRangeOp(op) {
     }
     writeCellContent(sheet, sheetId, item.row, item.col, item.content, { preserveWhitespace: true });
   });
+  applyCwsAgentCellSemantic(sheet, range, op.semantic);
   internCellsInRange(sheet, range);
   refreshWorkbookChartsAfterSourceEdit(op.sheetIndex, range);
   commitDataOperationForSheet(
@@ -2742,6 +2744,7 @@ function applyCwsAgentSetBordersOp(op) {
   ensureSheetSize(sheet, range.bottom, range.right);
   const before = captureCellsForHistory(sheet, range);
   applyBorderPresetToSheetRange(sheet, range, op.preset);
+  applyCwsAgentCellSemantic(sheet, range, op.semantic);
   internCellsInRange(sheet, range);
   const after = captureCellsForHistory(sheet, range);
   state.selected = { sheetIndex: op.sheetIndex, row: range.top, col: range.left };
@@ -3623,3 +3626,11 @@ export {
   cwsAgentUniqueTableName,
   cwsAgentZoomScaleValue,
 };
+
+
+function applyCwsAgentCellSemantic(sheet, range, semantic) {
+  if (!semantic) return;
+  const cell = ensureCellModel(sheet, range.top, range.left);
+  cell.semantic = { ...semantic, rowSpan: range.bottom - range.top + 1, colSpan: range.right - range.left + 1, source: "cws-agent" };
+  storeCellModelForSheet(sheet, cellKey(range.top, range.left), cell);
+}

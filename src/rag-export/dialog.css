@@ -1,0 +1,17 @@
+.excel-mini-dialog.rag-export-dialog { width: min(860px, calc(100vw - 32px)); }
+.rag-export-dialog .rag-export-language { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.rag-export-language select { max-width: 160px; }
+.rag-export-files { border: 1px solid #b9c3d0; background: #fff; min-height: 108px; padding: 8px; }
+.rag-export-files strong { display: block; margin-bottom: 8px; }
+.rag-export-files [data-rag-files] > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 5px 0; }
+.rag-export-files span { overflow-wrap: anywhere; }
+.rag-export-files small { color: #526173; }
+.rag-export-status { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 20px; line-height: 1.5; }
+.rag-export-dialog .save-as-note { margin-left: 0; white-space: normal; line-height: 1.5; }
+.rag-export-dialog button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 640px) {
+  .rag-export-dialog .save-as-body { grid-template-columns: minmax(0, 1fr); }
+  .rag-export-dialog .save-as-places { min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rag-export-dialog .save-as-location-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .rag-export-dialog .save-as-location-row label { grid-column: 1 / -1; }
+}
