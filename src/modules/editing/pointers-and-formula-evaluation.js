@@ -11,7 +11,7 @@ import { graphArrayCall, singleReference, spillOperand } from "../formula/refere
 import { calendarLiteral, parseClock, parseDuration } from "../formula/calendar.js";
 import { storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
-import { spillFor, arrayCell, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
+import { spillFor, arrayCell, blockedMaster, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -180,7 +180,6 @@ import {
   dateDetectionFormat,
   dateToExcelSerial,
   workbookUses1904DateSystem,
-  decodeRange,
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
@@ -268,6 +267,7 @@ import {
 } from "../workbook/saving-and-export.js";
 import {
   applyTableEditBehaviors,
+  decodeExcelRangeReference,
   tableHeaderForCell,
   parseFormulaFunctionCall,
   splitFormulaArguments,
@@ -3323,7 +3323,7 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
     if (data) return { supported: true, data };
     // A scalar or blocked result has no spill followers. Do not parse the
     // arguments a second time and draw a phantom array over neighbouring cells.
-    if (state.hf && !state.formulaEngineFallback && graphArrayCall(formula))
+    if (state.hf && !state.formulaEngineFallback && (graphArrayCall(formula) || blockedMaster(sheet, anchor.cell || anchor)))
       return { supported: false, data: [] };
   }
   const expression = String(formula || "").trim().replace(/^=/, "").trim();
@@ -3481,7 +3481,7 @@ function decodeFormulaRangeForSheet(value, baseSheet, baseSheetIndex = state.act
   const text = source.replace(/\$/g, "");
   const match = text.match(/^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(.+)$/);
   if (!match) return null;
-  const range = decodeRange(match[3] || "");
+  const range = decodeExcelRangeReference(match[3] || "", base);
   if (!range) return null;
   const sheetName = match[1]?.replace(/''/g, "'") || match[2] || "";
   const sheetIndex = sheetName ? state.model?.sheets?.findIndex((candidate) => candidate.name === sheetName) : baseSheetIndex;

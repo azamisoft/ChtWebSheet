@@ -4,7 +4,7 @@ import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
-import { compileReferenceCall, dynamicRanges, engineLiterals, referenceCall, singleReference } from "../formula/reference-compiler.js";
+import { compileReferenceCall, dynamicRanges, engineLiterals, graphArrayCall, referenceCall, singleReference } from "../formula/reference-compiler.js";
 import { precisionInput } from "../formula/display-precision.js";
 import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
@@ -1665,7 +1665,10 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   if (singleReference(body)) return "=CWSREFERENCE(" + engineLiterals(body) + ")";
   // A bare range in the scalar evaluator becomes #VALUE!. Keep the range
   // in the same matrix pipeline used by FILTER and other spill producers.
-  if (referenceCall(formula) && !/^CWSMATRIX\(/i.test(body)) {
+  // Only here do names, structured references and computed endpoints
+  // have their final geometry. Keep scalar consumers such as SUM scalar.
+  if (!/^CWSMATRIX\(/i.test(body) &&
+      (referenceCall(formula) || (normalized !== rewritten && graphArrayCall(rewritten)))) {
     return "=CWSMATRIX(" + engineLiterals(body) + ")";
   }
   if (/^=\s*(?:IF|IFNA|IFERROR|CHOOSE|XLOOKUP|VLOOKUP|HLOOKUP)\s*\(/i.test(rewritten))

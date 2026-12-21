@@ -28,7 +28,9 @@ export function referenceCall(text) {
 // recognizing cached followers in an Excel file. The runtime dimensions
 // need not match the shape inferred from literal arguments.
 const matrices = new Set([
-  "MAP", "BYROW", "BYCOL", "MAKEARRAY", "SCAN",
+  // A calculated colon range remains a range even when both endpoints
+  // refer to the same cell. Its readers must still be able to use A1#.
+  "CWSRANGE", "MAP", "BYROW", "BYCOL", "MAKEARRAY", "SCAN",
   "FILTER", "TAKE", "DROP", "UNIQUE", "SORT", "SORTBY", "TRANSPOSE", "SEQUENCE",
   "VSTACK", "HSTACK", "CHOOSEROWS", "CHOOSECOLS", "TOROW", "TOCOL", "TEXTSPLIT",
   "WRAPROWS", "WRAPCOLS", "EXPAND", "STOCKHISTORY", "CWSSTOCKHISTORY",
@@ -90,8 +92,10 @@ function rangeOperand(text, spillOnly = false) {
       if (!depth) {
         axis = /^(?:ROW|COLUMN)\s*\($/i.test(token);
         if (!spillOnly) {
+          // A colon with a calculated endpoint has already become a
+          // reference-producing call by the final graph compilation pass.
           const name = token.slice(0, -1).trim().toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "");
-          if (mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
+          if (name === "CWSRANGE" || mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
         }
       }
       depth++;

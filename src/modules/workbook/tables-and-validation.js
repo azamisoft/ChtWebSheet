@@ -10,8 +10,6 @@ import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "./typed-values.js";
 import { nativeDecoration } from "./excel-style-state.js";
 import { storedFormula } from "./cell-content.js";
-import { containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
-import { dynamicCall } from "../formula/excel-arrays.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -618,6 +616,7 @@ function worksheetToModel(
   sheetViewDetails = null,
   outlineDetails = null,
   workbookProperties = {},
+  arrayMasters = [],
 ) {
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:start`);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:merges:start`);
@@ -673,7 +672,6 @@ function worksheetToModel(
   const pageLayout = worksheetPageLayoutToModel(worksheet, { rowCount, colCount }, sheetViewDetails);
   const headerFooter = excelHeaderFooterToModel(worksheet.headerFooter, pageLayout);
 
-  const arrayRanges = [];
   const defaultColWidth = worksheet.properties?.defaultColWidth || 8.43;
   const defaultColumnWidthPixels = columnWidthToPixels(defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
   const columns = [];
@@ -741,15 +739,11 @@ function worksheetToModel(
           Object.keys(cell.style||{}).length) cellModel.protection={locked:true,hidden:false};
       // ExcelJS exposes the master's value through every merged follower.
       // Only the cell that owns a formula can declare its array footprint.
-      if (cellModel.formula && cell.value?.shareType === "array" &&
-          (graphArrayCall(cellModel.formula) || dynamicCall.test(cellModel.formula) ||
-           containsMatrixCall(cellModel.formula) || cellModel.formula.includes("#"))) {
-        const bounds = decodeRange((cell.value.ref || "").replaceAll("$",""));
-        if (bounds?.top === rowNumber && bounds.left === colNumber) {
-          arrayRanges.push(bounds);
-          if (bounds.bottom > rowNumber || bounds.right > colNumber ||
-              referenceCall(cellModel.formula) || spillOperand(cellModel.formula))
-            cellModel.excelArray = { formula: cellModel.formula, ref: cell.value.ref };
+      if (cellModel.formula && cell.value?.shareType === "array") {
+        const bounds = decodeRange((cell.value.ref || "").replaceAll("$", ""));
+        if (bounds?.top === rowNumber && bounds.left === colNumber &&
+            bounds.bottom <= EXCEL_MAX_ROWS && bounds.right <= EXCEL_MAX_COLS) {
+          arrayMasters.push({ cell: cellModel, bounds, ref: cell.value.ref });
         }
       }
       const reading = phoneticsByCell[cellKey(rowNumber, colNumber)];
@@ -797,17 +791,6 @@ function worksheetToModel(
   }
   const protection = worksheetProtectionToModel(worksheet);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:sheet-model:start`);
-  // Dynamic arrays store cached follower values as normal cells in OOXML.
-  // Retain each cell's style, notes and validation without treating the old
-  // result as user input that would block recalculation.
-  if (arrayRanges.length) {
-    for (const entry of Object.values(cells)) {
-      if (entry.formula || !arrayRanges.some(r => entry.row >= r.top && entry.row <= r.bottom &&
-          entry.col >= r.left && entry.col <= r.right)) continue;
-      entry.raw = entry.cached = null;
-      entry.display = "";
-    }
-  }
   const sheetModel = {
     name: worksheet.name,
     excelDefaultSizes: { width: worksheet.properties?.defaultColWidth, height: worksheet.properties?.defaultRowHeight,
@@ -2965,11 +2948,15 @@ function validationQualifiedRange(text, baseSheet) {
 function decodeExcelRangeReference(rangeText, sheet = activeSheet()) {
   const text = String(rangeText || "").trim();
   const cellRange = decodeRange(text);
-  if (cellRange) return cellRange;
-  const columnMatch = text.match(/^([A-Z]+):([A-Z]+)$/i);
+  if (cellRange) return cellRange.top >= 1 && cellRange.bottom <= EXCEL_MAX_ROWS &&
+    cellRange.right <= EXCEL_MAX_COLS ? cellRange : null;
+  // An identifier pair such as First:Last is a pair of names, not
+  // millions of columns. Fall through to name resolution outside the grid.
+  const columnMatch = text.match(/^([A-Z]{1,3}):([A-Z]{1,3})$/i);
   if (columnMatch) {
     const left = columnNumber(columnMatch[1]);
     const right = columnNumber(columnMatch[2]);
+    if (left > EXCEL_MAX_COLS || right > EXCEL_MAX_COLS) return null;
     return {
       top: 1,
       left: Math.min(left, right),
@@ -2981,6 +2968,7 @@ function decodeExcelRangeReference(rangeText, sheet = activeSheet()) {
   if (rowMatch) {
     const top = Number(rowMatch[1]);
     const bottom = Number(rowMatch[2]);
+    if (top > EXCEL_MAX_ROWS || bottom > EXCEL_MAX_ROWS) return null;
     return {
       top: Math.min(top, bottom),
       left: 1,

@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Resolved names, table fields and range endpoints
+
+After building, run `node --test scripts/tests/excel-{resolved-arrays,named-finance,table-references,spill-boundaries}.test.mjs`.
+
+- Ten groups compare 100 expressions and 300 readers. Each expression has a spill sum, a fixed-range sum and a spill row count. Check the grid, formula spelling, cache types, array bounds and reopened values. Cover direct addresses, names, table data, computed endpoints on either side of a colon, operators and scalar controls.
+- Use different values for local cells, a name on another sheet and a table on that sheet. Change the local source after a save and reopen. Verify both subsequent values and the independence of the other sources. Include horizontal ranges, typed errors and the name pair `First:Last`, which must never be expanded as whole columns.
+- Resize ten calculated ranges through 3, 1, 5, 2, 1 and 3 rows. Check undo, redo and every XLSX round trip. Test blocked targets with saved literal values, cancel a save, confirm the warning on another save, reopen and clear the blockers. Check that ordinary scalar results still reject the spill operator.
+- For the independent check, remove cached formula results and all array followers, then recalculate eight three-row formulas and their combined total in LibreOffice. This check uses the original Excel names, table column and calculated endpoints. Spill-operator consumers are checked separately in CWS.
+
 ## Spill obstructions and recovery
 
 After building, run `node --test scripts/tests/excel-{spill-boundaries,spill-references,table-intent}.test.mjs`.

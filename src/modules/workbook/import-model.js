@@ -1,3 +1,5 @@
+import { containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
+import { dynamicCall } from "../formula/excel-arrays.js";
 import { restoreFontSizes } from "./excel-font-sizes.js";
 import {rememberBinary} from "./excel-binary.js";
 import {readPackage,releasePackage} from "./excel-package-reader.js";
@@ -167,6 +169,8 @@ import {
   rgbToHex,
   sheetHfDataDimensions,
   verticalAlignToFlex,
+  formulaEngineDefinedNameAliases,
+  translateFormulaForFormulaEngine,
   workbookTabSelectedSheetIndexes,
 } from "./formulas-and-sheet-tabs.js";
 import {
@@ -3258,7 +3262,8 @@ function workbookToModel(
     ...(workbookMetadata?.calcProperties || {}),
   });
   debugWorkbookLoadTrace("workbook-to-model:properties:done");
-  const sheets = workbook.worksheets.map((worksheet) => {
+  const arrayMasters = workbook.worksheets.map(() => []);
+  const sheets = workbook.worksheets.map((worksheet, sheetIndex) => {
     debugWorkbookLoadTrace(`workbook-to-model:sheet:${worksheet.name}:start`);
     const sheetModel = worksheetToModel(
       worksheet,
@@ -3272,6 +3277,7 @@ function workbookToModel(
       workbookSheetViewDetails[worksheet.name] || null,
       workbookOutlineDetails[worksheet.name] || null,
       workbookProperties,
+      arrayMasters[sheetIndex],
     );
     debugWorkbookLoadTrace(`workbook-to-model:sheet:${worksheet.name}:done`);
     return sheetModel;
@@ -3308,6 +3314,7 @@ function workbookToModel(
     activeSheetIndex,
     sheets,
   };
+  restoreArrayFollowers(model, arrayMasters);
   debugWorkbookLoadTrace("workbook-to-model:print-settings:start");
   applyDefinedNamePrintSettingsToModel(model);
   debugWorkbookLoadTrace("workbook-to-model:print-settings:done");
@@ -3315,6 +3322,37 @@ function workbookToModel(
   internWorkbookCellStyles(model);
   debugWorkbookLoadTrace("workbook-to-model:intern:done");
   return model;
+}
+
+// Excel stores followers as ordinary values. Resolve the master only
+// after every sheet, table and scoped name is available. A legacy array
+// we cannot evaluate must retain its original values.
+function restoreArrayFollowers(model, masters) {
+  let aliases;
+  masters.forEach((entries, sheetIndex) => {
+    const ranges = [];
+    for (const { cell, ref, bounds } of entries) {
+      const { formula, row, col } = cell;
+      if (!graphArrayCall(formula) && !dynamicCall.test(formula) &&
+          !containsMatrixCall(formula) && !formula.includes("#")) {
+        aliases ??= formulaEngineDefinedNameAliases(model);
+        const compiled = translateFormulaForFormulaEngine(formula, {
+          model, sheetIndex, row, col, definedNameAliases: aliases,
+        });
+        if (!/^=CWSMATRIX\(/i.test(compiled)) continue;
+      }
+      if (bounds.bottom > row || bounds.right > col) ranges.push(bounds);
+      else if (!referenceCall(formula) && !spillOperand(formula)) continue;
+      cell.excelArray = { formula, ref };
+    }
+    if (!ranges.length) return;
+    for (const entry of Object.values(model.sheets[sheetIndex].cells)) {
+      if (entry.formula || !ranges.some(r => entry.row >= r.top && entry.row <= r.bottom &&
+          entry.col >= r.left && entry.col <= r.right)) continue;
+      entry.raw = entry.cached = null;
+      entry.display = "";
+    }
+  });
 }
 
 
