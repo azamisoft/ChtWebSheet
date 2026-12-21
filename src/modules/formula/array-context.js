@@ -56,36 +56,69 @@ const scalar =
 // or a lookup fallback belongs to the call and cannot make its parent a
 // vector operation. Only operators applied to its returned range count.
 const rangeCalls = /^(?:ANCHORARRAY|OFFSET|INDIRECT|INDEX|[XHV]?LOOKUP|RANDARRAY)$/;
-const newFrame = name => ({ name, vector: false, operation: false });
+// A list of criteria or lookup positions drives multiple calculations.
+// The range searched by the same function does not. Match argument slots
+// before reducing the call to its result so SUM keeps Excel array evaluation.
+export function selectorSlot(name, index) {
+  switch (name) {
+    case "INDEX": case "CWSINDEX": return index === 1 || index === 2;
+    case "MATCH": case "XMATCH": case "IFS": case "SWITCH": return index === 0;
+    case "COUNTIF": case "SUMIF": case "AVERAGEIF": return index === 1;
+    case "COUNTIFS": return index % 2 === 1;
+    case "SUMIFS": case "AVERAGEIFS": case "MAXIFS": case "MINIFS":
+      return index > 0 && index % 2 === 0;
+    default: return false;
+  }
+}
+
+const newFrame = name => ({ name, vector: false, operation: false, index: 0, array: false, selected: false });
+function finishArgument(frame) {
+  if (frame.array && selectorSlot(frame.name, frame.index)) frame.selected = true;
+  frame.index++;
+  frame.array = false;
+}
+
 export function scalarArrayFormula(text) {
   if (typeof text !== "string" || !reductionCall.test(text)) return false;
   const stack = [];
-  let frame = newFrame(""),
+  let literal = false, frame = newFrame(""),
     prev = "";
   for (const token of explicitIntersection(text).match(pieces)) {
     if (/^\s/.test(token)) continue;
+    if (literal) {
+      if (token === "}") literal = false;
+      continue;
+    }
     if (token === "(") {
       stack.push(frame);
       frame = newFrame(/^[a-z_]/i.test(prev) ? prev.toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "") : "");
     } else if (token === ")") {
       if (!stack.length) return false;
-      const { name, vector, operation } = frame;
+      finishArgument(frame);
+      const { name, vector, operation, selected } = frame;
       frame = stack.pop();
       if (reductions.test(name)) {
         if (vector && operation) return true;
+      } else if (selected) {
+        frame.array = frame.vector = frame.operation = true;
       } else if (rangeCalls.test(name) || matrixFunction(name)) {
         frame.vector = true;
+        frame.array ||= name === "ANCHORARRAY" || matrixFunction(name);
       } else if (!scalar.test(name)) {
+        frame.array ||= vector;
         frame.vector ||= vector;
         frame.operation ||= name ? vector : operation;
       }
     } else if (token === "," || token === ";") {
+      finishArgument(frame);
       if (reductions.test(frame.name)) {
         if (frame.vector && frame.operation) return true;
         frame.vector = frame.operation = false;
       }
-    } else if ([":", "#", "{"].includes(token)) frame.vector = true;
-    else if (/^[-+*/^&%=<>]$/.test(token)) frame.operation = true;
+    } else if ([":", "#", "{"].includes(token)) {
+      frame.vector = frame.array = true;
+      literal = token === "{";
+    } else if (/^[-+*/^&%=<>]$/.test(token)) frame.operation = true;
     prev = token;
   }
   return false;

@@ -1,6 +1,6 @@
 import { characterOperation } from "./character-positions.js";
 import { arrayText, valueText } from "./text-results.js";
-import { explicitIntersection, validArraySize } from "./array-context.js";
+import { explicitIntersection, selectorSlot, validArraySize } from "./array-context.js";
 import { intersectValue } from "./runtime-references.js";
 import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
@@ -31,6 +31,9 @@ function mappedArray(node, input = false) {
   if (/^TEXT(?:BEFORE|AFTER)$/.test(name))
     return arg.args.some((child, i) => i !== 1 && i < 5 && mappedArray(child, true));
   if (matrixFunction(name)) return true;
+  // TAKE and spill inputs can shrink to one position. Only the criteria
+  // or selector arguments give the resulting cell a live spill identity.
+  if (name && arg.args?.some((child, i) => selectorSlot(name, i) && mappedArray(child, true))) return true;
   return input && (name === "CWSSPILL" ||
     ["ARRAY", "CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(arg?.type));
 }

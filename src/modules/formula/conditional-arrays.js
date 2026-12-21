@@ -1,0 +1,68 @@
+import { CellError, ErrorType, FunctionArgumentType, SimpleRangeValue } from "hyperformula";
+import { validArraySize } from "./array-context.js";
+
+// Repeat singleton axes only. A missing position in a multi-cell argument
+// is an error, not an omitted criterion or a match against a blank cell.
+function at(value, row, col) {
+  if (!(value instanceof SimpleRangeValue)) return value;
+  return value.data[value.height() === 1 ? 0 : row]?.[value.width() === 1 ? 0 : col] ?? new CellError(ErrorType.NA);
+}
+
+// Preserve whole data ranges, including sparse axes and computed anchors.
+// Only parameters declared as scalar criteria determine the output grid.
+export function conditionalResult(plugin, nodes, state, name, compute) {
+  const meta = plugin.metadata(name);
+  if (!state.arraysFlag) return plugin.runFunction(nodes, state, meta, compute);
+  const params = plugin.buildMetadataForEachArgumentValue(nodes.length, meta);
+  if (!plugin.isNumberOfArgumentValuesValid(params, nodes.length)) return new CellError(ErrorType.NA);
+  const args = plugin.evaluateArguments(nodes, state, meta);
+  const flags = args.map(([, ignore]) => ignore);
+  const values = args.map(([value]) => value);
+  const criteria = values.map((value, i) =>
+    params[i].argumentType === FunctionArgumentType.SCALAR && value instanceof SimpleRangeValue);
+  const [height, width] = plugin.calculateSizeOfVectorizedResultArray(values, params);
+  if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
+  function element(row, col) {
+    const inputs = values.map((v, i) => criteria[i] ? at(v, row, col) : v);
+    return plugin.calculateSingleCellOfResultArray(state, inputs, params, flags, compute, meta.returnNumberType);
+  }
+  if (height === 1 && width === 1) return element(0, 0);
+  return SimpleRangeValue.onlyValues(
+    Array.from({ length: height }, (_, r) => Array.from({ length: width }, (_, c) => element(r, c))),
+  );
+}
+
+// A selected result or later predicate can add a second axis to IFS or
+// SWITCH. Discover it on demand, without evaluating unused branches.
+// Each argument is evaluated at most once. Widen earlier rows only when
+// a later row selected a previously unseen, wider branch.
+export function branchResult(evaluate, choose) {
+  const cache = new Map();
+  const rows = [];
+  let height = 1, width = 1;
+  function element(row, col) {
+    return choose(i => {
+      if (!cache.has(i)) {
+        const value = evaluate(i);
+        if (value instanceof SimpleRangeValue) {
+          height = Math.max(height, value.height());
+          width = Math.max(width, value.width());
+          if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
+        }
+        cache.set(i, value);
+      }
+      return at(cache.get(i), row, col);
+    });
+  }
+  do {
+    for (let r = 0; r < height; r++) {
+      const row = rows[r] ??= [];
+      while (row.length < width) {
+        const value = element(r, row.length);
+        if (!validArraySize(height, width)) return new CellError(ErrorType.SPILL);
+        row.push(value);
+      }
+    }
+  } while (rows.some(row => row.length < width));
+  return height === 1 && width === 1 ? rows[0][0] : SimpleRangeValue.onlyValues(rows);
+}

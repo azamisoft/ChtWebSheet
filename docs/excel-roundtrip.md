@@ -10,13 +10,22 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Conditional arrays and scalar totals
+
+After building, run `node --test scripts/tests/excel-{conditional-arrays,index-arrays,array-context}.test.mjs`. The fixtures check native formulas and typed results on screen, in worksheet XML and on reopen.
+
+- In [SUMIFS](https://support.microsoft.com/en-us/excel/functions/sumifs-function) and related functions, keep every data range intact. Only the criteria determine the result dimensions. Pair aligned criteria and repeat singleton axes. Check for missing pairs, different data-range sizes and empty matches separately.
+- [IFS](https://support.microsoft.com/en-us/excel/functions/ifs-function) and [SWITCH](https://support.microsoft.com/en-us/excel/functions/switch-function) select individual results. Later matches can widen prior rows. Check unselected errors, occupied cells and the combined output size before accepting an expansion.
+- Shrink the result to one position, reopen, then expand it on each axis. A one-cell spill still supports `D1#`. A scalar criterion leaves no spill. A reduction such as `SUM(INDEX(B1:B5,XMATCH({15;11;14},A1:A5)))` must retain array evaluation in the Excel file without reserving neighboring cells.
+- The permanent Calc checks remove cached results from disposable copies and verify 53 conditional and lookup results independently. Check `_xlfn.ANCHORARRAY` and error codes for unequal criterion lengths separately in Microsoft 365. Substituting a fixed range can help diagnose engine differences but cannot verify subsequent spill resizing.
+
 ## INDEX with multiple row and column positions
 
 After building, run `node --test scripts/tests/excel-index-arrays.test.mjs`. Check the displayed rectangle, native formula, typed caches, array bounds and reopened results together.
 
 - Keep the [INDEX source](https://support.microsoft.com/en-us/excel/functions/index-function) intact. Scalar zero can select a whole axis. Pair selectors along matching axes and expand singleton axes, including [multiple XMATCH positions](https://exceljet.net/formulas/index-and-match-with-variable-columns). For [zero alongside an array of positions](https://learn.microsoft.com/en-us/answers/questions/5176603/index-function-with-zero-row-or-column-reference), the test expects one value per position.
 - Change a key, a selected amount and the requested dimensions. Check repeated keys, invalid positions, stale followers, undo, redo, occupied destinations and recovery. Damaging the selector or a follower cache must prevent export.
-- The independent Calc checks strip formula caches and remove spill followers from disposable copies of four fixtures. Recompute all 85 values. Verify spill references, nested aggregation and unequal selector lengths separately in Microsoft 365. In particular, check `Sales!D14` in the keys fixture (aggregate all three amounts) and `Sales!F9` in the faults fixture (unmatched selector position).
+- The independent Calc checks strip formula caches and remove spill followers from disposable copies of four fixtures. Recompute all 85 values. The conditional array controls also force a recalculation of the nested aggregate from the keys fixture. Verify spill references and unmatched selector positions such as `Sales!F9` in the faults fixture separately in Microsoft 365.
 
 ## Sorting, filtering and deduplicating arrays
 

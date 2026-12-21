@@ -5,6 +5,7 @@ import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
 import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
+import { branchResult, conditionalResult } from "./conditional-arrays.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
 import { observeFormulaIdentity, observeReference, referenceOwner } from "./calculation-state.js";
@@ -513,35 +514,17 @@ function createWebSheetFormulaPluginClass() {
     const args = ast.args;
     if (!args.length || args.length % 2) return webSheetFormulaError(ErrorType.NA);
     const predicate = { parameters: [this.metadata("IFS").parameters[0]] };
-    const scalar = (v, r, c) =>
-      v instanceof SimpleRangeValue
-        ? (v.data[v.height() === 1 ? 0 : r]?.[v.width() === 1 ? 0 : c] ?? webSheetFormulaError(ErrorType.NA))
-        : v;
-    // A condition may be an array. Resolve each element's first match and
-    // share evaluated predicates and selected arms across the whole array.
-    const values = new Map();
-    const evaluate = (i) => {
-      if (!values.has(i))
-        values.set(
-          i,
-          i % 2
-            ? this.evaluateAst(args[i], state)
-            : this.runFunction([args[i]], state, predicate, (value) => value),
-        );
-      return values.get(i);
-    };
-    const choose = (start, r, c) => {
-      for (let i = start; i < args.length; i += 2) {
-        const test = evaluate(i);
-        if (r === undefined && test instanceof SimpleRangeValue)
-          return SimpleRangeValue.onlyValues(test.data.map((row, y) => row.map((_, x) => choose(i, y, x))));
-        const match = scalar(test, r, c);
+    const evaluate = i => i % 2
+      ? this.evaluateAst(args[i], state)
+      : this.runFunction([args[i]], state, predicate, value => value);
+    return branchResult(evaluate, get => {
+      for (let i = 0; i < args.length; i += 2) {
+        const match = get(i);
         if (match instanceof CellError) return match;
-        if (match) return r === undefined ? evaluate(i + 1) : scalar(evaluate(i + 1), r, c);
+        if (match) return get(i + 1);
       }
       return webSheetFormulaError(ErrorType.NA);
-    };
-    return choose(0);
+    });
   }
 
   switchFunction(ast, state) {
@@ -549,32 +532,16 @@ function createWebSheetFormulaPluginClass() {
     if (args.length < 3) return webSheetFormulaError(ErrorType.NA);
     const hasDefault = args.length % 2 === 0;
     const end = hasDefault ? args.length - 1 : args.length;
-    const evaluated = new Map();
-    const get = (index) => {
-      if (!evaluated.has(index)) evaluated.set(index, this.evaluateAst(args[index], state));
-      return evaluated.get(index);
-    };
-    const item = (value, row, col) => value instanceof SimpleRangeValue
-      ? value.data[value.height() === 1 ? 0 : row]?.[value.width() === 1 ? 0 : col] ?? webSheetFormulaError(ErrorType.NA)
-      : value;
-    const choose = (row, col) => {
-      const expression = item(get(0), row, col);
+    return branchResult(i => this.evaluateAst(args[i], state), get => {
+      const expression = get(0);
       if (expression instanceof CellError) return expression;
       for (let i = 1; i < end; i += 2) {
-        const candidate = get(i);
-        if (row == null && candidate instanceof SimpleRangeValue)
-          return SimpleRangeValue.onlyValues(candidate.data.map((line, r) => line.map((_, c) => choose(r, c))));
-        const match = webSheetFormulaExactMatch(expression, item(candidate, row, col));
+        const match = webSheetFormulaExactMatch(expression, get(i));
         if (match instanceof CellError) return match;
-        if (match) return row == null ? get(i + 1) : item(get(i + 1), row, col);
+        if (match) return get(i + 1);
       }
-      if (!hasDefault) return webSheetFormulaError(ErrorType.NA);
-      return row == null ? get(end) : item(get(end), row, col);
-    };
-    const input = get(0);
-    return input instanceof SimpleRangeValue
-      ? SimpleRangeValue.onlyValues(input.data.map((row, y) => row.map((_, x) => choose(y, x))))
-      : choose();
+      return hasDefault ? get(end) : webSheetFormulaError(ErrorType.NA);
+    });
   }
 
   xor(ast, state) {
@@ -620,13 +587,13 @@ function createWebSheetFormulaPluginClass() {
   }
 
   countif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTIF"), (range, criteria) => {
+    return conditionalResult(this, ast.args, state, "COUNTIF", (range, criteria) => {
       return webSheetFormulaConditionalValues(range, [range, criteria], { countOnly: true });
     });
   }
 
   countifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTIFS"), (...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "COUNTIFS", (...criteriaArgs) => {
       const firstRange = criteriaArgs[0];
       return webSheetFormulaConditionalValues(firstRange, criteriaArgs, { countOnly: true });
     });
@@ -638,7 +605,7 @@ function createWebSheetFormulaPluginClass() {
     const anchor = !multiple && ast.args.length === 3 ? ast.args[2] : null;
     const computed = computedPosition(anchor);
     const nodes = computed ? ast.args.slice(0, 2) : ast.args;
-    return this.runFunction(nodes, state, this.metadata(name), (range, ...args) => {
+    return conditionalResult(this, nodes, state, name, (range, ...args) => {
       if (multiple) return webSheetFormulaConditionalAggregate(range, args, average);
       const [criteria, amount] = args;
       let target = amount === WEBSHEET_FORMULA_NA_SENTINEL ? range : amount;
@@ -1556,14 +1523,14 @@ function createWebSheetFormulaPluginClass() {
   }
 
   maxifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MAXIFS"), (maxRange, ...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "MAXIFS", (maxRange, ...criteriaArgs) => {
       const matched = webSheetFormulaConditionalValues(maxRange, criteriaArgs);
       return matched instanceof CellError ? matched : matched.length ? Math.max(...matched) : 0;
     });
   }
 
   minifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MINIFS"), (minRange, ...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "MINIFS", (minRange, ...criteriaArgs) => {
       const matched = webSheetFormulaConditionalValues(minRange, criteriaArgs);
       return matched instanceof CellError ? matched : matched.length ? Math.min(...matched) : 0;
     });

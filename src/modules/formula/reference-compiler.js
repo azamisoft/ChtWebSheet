@@ -37,10 +37,10 @@ export function matrixFunction(name) {
   return matrices.has(name?.toUpperCase());
 }
 
-// REDUCE, lookups and text functions can receive a scalar, a name
+// Conditional results, REDUCE, lookups and text functions can receive a scalar, a name
 // or a computed vector. Use the actual result dimensions without forcing
 // scalar results to become one-cell Excel array masters.
-const variableResultCall = /^(?:REDUCE|X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE|LEN|LEFT|RIGHT|MID|FIND|SEARCH|TEXTBEFORE|TEXTAFTER)$/i;
+const variableResultCall = /^(?:IFS|SWITCH|COUNTIFS?|SUMIFS?|AVERAGEIFS?|M(?:AX|IN)IFS|REDUCE|X?MATCH|[VHX]?LOOKUP|VALUETOTEXT|REPT|SUBSTITUTE|REPLACE|LEN|LEFT|RIGHT|MID|FIND|SEARCH|TEXTBEFORE|TEXTAFTER)$/i;
 
 export function containsMatrixCall(text) {
   for (const [, name] of text.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(\w+)\s*\(/gi)) {

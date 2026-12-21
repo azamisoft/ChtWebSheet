@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Excel from "exceljs";
-import { openEditor, press, saved } from "./helpers/excel-editor.mjs";
-import { recalculate } from "./helpers/excel-recalculate.mjs";
+import { openEditor, press } from "./helpers/excel-editor.mjs";
+import { sample, verify, verifyRecalculation } from "./helpers/excel-array-results.mjs";
 const rows = [
   [11, 210, 3],
   [12, 50, 7],
@@ -188,7 +188,7 @@ const expected = {
     ],
     G9: 572,
     H9: 760,
-    D14: 750,
+    D14: [750],
   },
   faults: {
     D1: [210, REF, 130, REF],
@@ -301,7 +301,7 @@ const expected = {
     ],
     F11: [7, 1, 7],
     G11: [131, 211, 161],
-    H11: 599,
+    H11: [599],
   },
 };
 const forms = {
@@ -414,49 +414,6 @@ const steps = [
 function motion(values, sum) {
   return sample(forms, { D1: values, D6: sum, F1: values.length, F2: values[0].length, F3: values[0][0] });
 }
-function sample(formulas, results) {
-  const want = {},
-    refs = [];
-  for (const [address, value] of Object.entries(results)) {
-    assert.ok(formulas[address], address);
-    if (!Array.isArray(value)) {
-      want[address] = value;
-      continue;
-    }
-    const grid = Array.isArray(value[0]) ? value : value.map((v) => [v]);
-    const pos = (i, j) => String.fromCharCode(address.charCodeAt(0) + j) + (Number(address.slice(1)) + i);
-    refs.push(address + ":" + pos(grid.length - 1, grid[0].length - 1));
-    grid.forEach((row, i) =>
-      row.forEach((v, j) => {
-        assert.ok(!(pos(i, j) in want));
-        want[pos(i, j)] = v;
-      }),
-    );
-  }
-  for (const key in formulas) assert.ok(key in want, key);
-  return { forms: formulas, want, refs };
-}
-function verify(cells, { forms, want, refs }) {
-  for (const [key, v] of Object.entries(want)) {
-    const formula = Object.hasOwn(forms, key);
-    saved(cells, key, v, formula);
-    if (formula) {
-      assert.doesNotMatch(cells[key].f, /CWSMATRIX|CWSSPILL|CWSINDEX/);
-      const source = cells[key].f
-        .replaceAll("_xlfn.", "")
-        .replaceAll("_xlws.", "")
-        .replace(/ANCHORARRAY\(([A-Z]\d+)\)/g, "$1#");
-      assert.equal(source, forms[key], key);
-    }
-  }
-  assert.deepEqual(
-    Object.values(cells)
-      .map((c) => c.ref)
-      .filter(Boolean)
-      .sort(),
-    [...refs].sort(),
-  );
-}
 for (const [name, formulas] of Object.entries(cases)) {
   test("Excel INDEX selectors / " + name, async (t) => {
     const e = await openEditor(t, () => make(formulas, {}, name), "index-" + name);
@@ -466,26 +423,7 @@ for (const [name, formulas] of Object.entries(cases)) {
       // A clean Calc run must not inherit even one non-formula spill value.
       // Use cases without ANCHORARRAY, which Calc does not recalculate reliably.
       if (!["control", "inline", "zero", "edges"].includes(name)) return;
-      const sheet = await xml("worksheets/sheet1");
-      const values = {},
-        followers = {};
-      for (const [a, value] of Object.entries(data.want)) {
-        if (a in formulas) values[a] = value;
-        else {
-          followers[a] = value;
-          sheet.querySelector('c[r="' + a + '"]').remove();
-        }
-      }
-      zip.file("xl/worksheets/sheet1.xml", sheet.documentElement.outerHTML);
-      await recalculate([
-        {
-          zip,
-          values,
-          verify(recomputed) {
-            for (const [a, value] of Object.entries(followers)) saved(recomputed, a, value, false);
-          },
-        },
-      ]);
+      await verifyRecalculation({ zip, xml }, data);
     });
   });
 }
