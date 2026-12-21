@@ -1861,10 +1861,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   ISEVEN: {
+    requiresArrayValues: true,
     method: "iseven",
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   ISODD: {
+    requiresArrayValues: true,
     method: "isodd",
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
@@ -2206,10 +2208,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   EDATE: {
+    requiresArrayValues: true,
     method: "edate",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_INTEGER],
   },
   EOMONTH: {
+    requiresArrayValues: true,
     method: "eomonth",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_INTEGER],
   },

@@ -1,3 +1,4 @@
+import { FunctionArgumentType, HyperFormula } from "hyperformula";
 import { normalizedNumber } from "./excel-arithmetic.js";
 import { engineError } from "../workbook/cell-content.js";
 
@@ -49,6 +50,26 @@ export function containsMatrixCall(text) {
   return false;
 }
 
+// HyperFormula maps scalar parameters over an array, even when the outer
+// function has no array-specific implementation. Use the same declaration
+// for spill discovery and for a result that shrinks to one position.
+function mappedMetadata(name) {
+  const meta = HyperFormula.getFunctionPlugin(name)?.implementedFunctions?.[name];
+  return meta && !meta.ownsSpill && !meta.vectorizationForbidden && !meta.expandRanges ? meta : undefined;
+}
+
+function mappedParameter(param) {
+  return param && param.argumentType !== FunctionArgumentType.RANGE && param.argumentType !== FunctionArgumentType.ANY;
+}
+
+export function mapsArgument(name, i) {
+  const meta = mappedMetadata(name);
+  if (!meta?.parameters) return false;
+  const n = meta.parameters.length;
+  if (i >= n && meta.repeatLastArgs) i = n - meta.repeatLastArgs + (i - n) % meta.repeatLastArgs;
+  return !!mappedParameter(meta.parameters[i]);
+}
+
 // Ranges used as values (rather than aggregate arguments) can spill even
 // when there is no named array function. Do not scan quoted literals.
 const expressionOperand = new RegExp(
@@ -58,7 +79,7 @@ const expressionOperand = new RegExp(
 const spillCall = /^(?:_xlfn\.)?(?:CWSSPILL|ANCHORARRAY)\s*\($/i;
 
 function rangeOperand(text, spillOnly = false) {
-  if (!text?.startsWith("=") || !/[:{#]|(?:CWSSPILL|ANCHORARRAY)\s*\(/i.test(text)) return false;
+  if (!text?.startsWith("=") || !(spillOnly ? /#|(?:CWSSPILL|ANCHORARRAY)\s*\(/i : /[:{#(]/).test(text)) return false;
   // A bare range on either side of a binary operator is array-valued.
   // Keep grouping transparent, but don't make SUM(B4#) an array master.
   let depth = 0, axis = false;
@@ -66,7 +87,13 @@ function rangeOperand(text, spillOnly = false) {
     if (/^["'\[]/.test(token)) continue;
     if ((!depth || (axis && depth === 1)) && (token.endsWith("#") || spillCall.test(token))) return true;
     if (token.endsWith("(") && (depth || token.length > 1)) {
-      if (!depth) axis = /^(?:ROW|COLUMN)\s*\($/i.test(token);
+      if (!depth) {
+        axis = /^(?:ROW|COLUMN)\s*\($/i.test(token);
+        if (!spillOnly) {
+          const name = token.slice(0, -1).trim().toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "");
+          if (mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
+        }
+      }
       depth++;
     } else if (depth) {
       if (token === ")") depth--;

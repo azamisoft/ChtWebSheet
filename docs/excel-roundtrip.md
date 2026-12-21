@@ -10,6 +10,16 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Elementwise formulas and spill visibility
+
+After building, run `node --test scripts/tests/excel-{p1,mapped-arrays,array-context,conditional-arrays,index-arrays}.test.mjs`. Verify the displayed cells, native formula text, array bounds, typed caches and reopened results independently. A correct total can hide missing followers.
+
+- Use the registered scalar parameter types to detect [elementwise evaluation](https://exceljet.net/glossary/lifting), including date parts, rounding, type predicates and text transformations. Range consumers and non-vectorized arguments keep their declared behavior.
+- Keep functions that already publish their own results, such as REGEXEXTRACT, out of the generic result wrapper. Run the mixed worksheet through two save and reopen cycles and check the captured groups alongside ordinary formula results.
+- Exercise unary and binary expressions, one-cell results, occupied destinations and [explicit intersection](https://support.microsoft.com/en-us/office/implicit-intersection-operator-ce3be07b-0101-4450-a24e-c1c999be2b34). Check that an actual spill can shrink and grow without losing its readers. A scalar calculation must not acquire a spill range.
+- Check direct ranges separately from materialized values for EDATE, EOMONTH, ISEVEN and ISODD. The test expectations follow [examples of legacy Excel range behavior](https://exceljet.net/articles/why-some-excel-functions-wont-spill). The same range preceded by unary plus supplies values. Keep the original expression in the file.
+- Two permanent independent recalculation fixtures remove all cached results and check 50 positions. Confirm dynamic references, boolean types and the legacy range cases in Microsoft 365 separately. Fixed-range comparisons do not verify [spill resizing](https://support.microsoft.com/en-us/excel/dynamic-array-formulas-and-spilled-array-behavior).
+
 ## Conditional arrays and scalar totals
 
 After building, run `node --test scripts/tests/excel-{conditional-arrays,index-arrays,array-context}.test.mjs`. The fixtures check native formulas and typed results on screen, in worksheet XML and on reopen.

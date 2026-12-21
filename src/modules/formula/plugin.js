@@ -348,6 +348,14 @@ function createWebSheetFormulaPluginClass() {
   // a single-cell error. Rates, guesses and other scalar parameters keep
   // the engine's normal argument validation and coercion.
   evaluateArguments(args, state, metadata) {
+    // Some legacy Excel functions map arrays of values but reject a
+    // multi-cell reference. Unary +, for example, materializes its values.
+    if (metadata.requiresArrayValues) {
+      return super.evaluateArguments(args, state, metadata).map(([value, ignored]) =>
+        value instanceof SimpleRangeValue && value.range && (value.height() > 1 || value.width() > 1)
+          ? [webSheetFormulaError(ErrorType.VALUE), ignored]
+          : [value, ignored]);
+    }
     const start = metadata.referenceStart;
     const lookup = metadata.method === "xlookup";
     if (start == null && !lookup &&

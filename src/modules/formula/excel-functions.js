@@ -6,7 +6,7 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking, resetFormulaReads } from "./calculation-state.js";
-import { matrixFunction, referenceCall, spillOperand } from "./reference-compiler.js";
+import { mapsArgument, matrixFunction, referenceCall, spillOperand } from "./reference-compiler.js";
 import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
@@ -28,12 +28,19 @@ import { functionSpelling } from "./function-spelling.js";
 function mappedArray(node, input = false) {
   const arg = unwrapArgument(node);
   const name = arg?.procedureName;
+  // Arithmetic, comparisons and concatenation preserve the mapped axes.
+  // A reduction below the operator still consumes its own ranges.
+  if (arg?.type?.endsWith("_OP"))
+    return arg.left
+      ? mappedArray(arg.left, true) || mappedArray(arg.right, true)
+      : mappedArray(arg.value, true);
   if (/^TEXT(?:BEFORE|AFTER)$/.test(name))
     return arg.args.some((child, i) => i !== 1 && i < 5 && mappedArray(child, true));
   if (matrixFunction(name)) return true;
-  // TAKE and spill inputs can shrink to one position. Only the criteria
-  // or selector arguments give the resulting cell a live spill identity.
-  if (name && arg.args?.some((child, i) => selectorSlot(name, i) && mappedArray(child, true))) return true;
+  // Mapped arguments can shrink to one position. Search ranges and other
+  // whole-range inputs do not give a scalar result a spill identity.
+  if (name && arg.args?.some((child, i) =>
+    (selectorSlot(name, i) || mapsArgument(name, i)) && mappedArray(child, true))) return true;
   return input && (name === "CWSSPILL" ||
     ["ARRAY", "CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(arg?.type));
 }
@@ -162,17 +169,17 @@ export function registerExcelFunctions(Plugin, api) {
   };
   function add(name, parameters, evaluator, options = {}) {
     const method = "excel_" + name;
+    // These functions publish their own spill. The outer formula compiler
+    // must not install a second owner that clears their followers on reopen.
+    const ownsSpill = ["REGEXEXTRACT", "TRIMRANGE", "GROUPBY", "PIVOTBY", "RANDARRAY", "CWSMATRIX"].includes(name);
     Plugin.prototype[method] = function (ast, context) {
-      const dynamic = ["REGEXEXTRACT", "TRIMRANGE", "GROUPBY", "PIVOTBY", "RANDARRAY", "CWSMATRIX"].includes(
-        name,
-      );
       const address = context.formulaAddress;
       const sheet =
-        dynamic &&
+        ownsSpill &&
         model()?.sheets?.find(
           (s) => s.name === this.dependencyGraph.sheetMapping.getSheetName(address.sheet),
         );
-      const remember = dynamic && arrayTarget(sheet, address, name);
+      const remember = ownsSpill && arrayTarget(sheet, address, name);
       if (remember?.reuse) return remember.reuse[0][0];
       const finish = (value) => {
         if (!Array.isArray(value)) return value;
@@ -228,7 +235,7 @@ export function registerExcelFunctions(Plugin, api) {
         return finish(evaluateGroup(this, ast, context, api, name === "PIVOTBY"));
       return this.runFunction(ast.args, context, this.metadata(name), (...args) => finish(evaluator(args)));
     };
-    definitions[name] = { method, parameters, ...options };
+    definitions[name] = { method, parameters, ownsSpill, ...options };
   }
   registerDataFunctions(add, api);
   add("CWSCALCERROR", [], calculationError);
