@@ -50,7 +50,7 @@ export function explicitIntersection(text) {
 const reductionNames =
   "SUM|PRODUCT|AVERAGEA?|MINA?|MAXA?|COUNTA?|MEDIAN|(?:STDEV|VAR)(?:[AP]+|\\.[PS])?|GEOMEAN|HARMEAN|DEVSQ|AVEDEV|SUMSQ";
 const reductions = new RegExp("^(?:" + reductionNames + ")$");
-const reductionCall = new RegExp("\\b(?:" + reductionNames + ")\\s*\\(", "i");
+const arrayConsumer = new RegExp("\\b(?:" + reductionNames + "|(?:CWS)?INDEX|ROWS|COLUMNS|SUMPRODUCT)\\s*\\(", "i");
 const scalar =
   /^(?:SINGLE|ROWS|COLUMNS|AREAS|ISREF|CELL|SHEET|SHEETS|FORMULATEXT|SUMPRODUCT|MATCH|XMATCH|COUNTIFS?|SUMIFS?|AVERAGEIFS?|MAXIFS|MINIFS)$/;
 // Reference producers consume complete ranges themselves. A negative offset
@@ -72,11 +72,31 @@ export function selectorSlot(name, index) {
   }
 }
 
-const newFrame = name => ({ name, vector: false, operation: false, index: 0, array: false, selected: false });
+// INDEX and dimension functions can read the array returned by a native
+// function directly. Element-wise branches, bindings and operators need
+// array evaluation while producing that input, before the consumer runs.
+const vectorBranches = /^(?:IF|IFS|IFERROR|IFNA|SWITCH|CHOOSE|LET|LAMBDA|CWSINVOKE)$/;
+const newFrame = name => ({
+  name, vector: false, operation: false, computed: false, index: 0, array: false, selected: false, scoped: false,
+});
+
+// Decide at argument boundaries. INDEX accepts a complete range, but a
+// computed source must retain its array evaluation before the selection.
+// Arithmetic in the row or column number is independent of that source.
 function finishArgument(frame) {
-  if (frame.array && selectorSlot(frame.name, frame.index)) frame.selected = true;
+  const { name, index, vector, operation } = frame;
+  if (frame.array && selectorSlot(name, index)) frame.selected = true;
   frame.index++;
   frame.array = false;
+  if (reductions.test(name)) {
+    frame.vector = frame.operation = frame.computed = false;
+    return vector && operation;
+  }
+  // SUMPRODUCT already evaluates plain arithmetic over arrays. A scoped
+  // expression can still be intersected before SUMPRODUCT receives it.
+  if (name === "SUMPRODUCT") return frame.scoped;
+  return index === 0 && vector && frame.computed &&
+    (name === "INDEX" || name === "CWSINDEX" || name === "ROWS" || name === "COLUMNS");
 }
 
 // Only the shape is needed by the token scanner below. Treat a whole
@@ -96,7 +116,7 @@ function reductionTokens(text) {
 }
 
 export function scalarArrayFormula(text, resolve) {
-  if (typeof text !== "string" || !reductionCall.test(text)) return false;
+  if (typeof text !== "string" || !arrayConsumer.test(text)) return false;
   if (resolve) text = resolve(text);
   const stack = [];
   let literal = false, frame = newFrame(""),
@@ -112,34 +132,34 @@ export function scalarArrayFormula(text, resolve) {
       frame = newFrame(/^[a-z_]/i.test(prev) ? prev.toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "") : "");
     } else if (token === ")") {
       if (!stack.length) return false;
-      finishArgument(frame);
-      const { name, vector, operation, selected } = frame;
+      if (finishArgument(frame)) return true;
+      const { name, vector, operation, computed, selected, scoped } = frame;
       frame = stack.pop();
       if (reductions.test(name)) {
-        if (vector && operation) return true;
-      } else if (selected || ((name === "ROW" || name === "COLUMN") &&
+        prev = token;
+        continue;
+      }
+      if (selected || ((name === "ROW" || name === "COLUMN") &&
           /^[\p{L}_\\]/u.test(prev) && !singleReference(prev))) {
         // A defined name can denote an entire axis without
         // a visible colon. Excel must evaluate it before the reduction.
-        frame.array = frame.vector = frame.operation = true;
+        frame.array = frame.vector = frame.operation = frame.computed = true;
       } else if (rangeCalls.test(name) || matrixFunction(name)) {
         frame.vector = true;
         frame.array ||= name === "ANCHORARRAY" || name === "CWSSPILL" || matrixFunction(name);
       } else if (!scalar.test(name)) {
+        frame.scoped ||= scoped || (name === "LET" && vector);
         frame.array ||= vector;
         frame.vector ||= vector;
         frame.operation ||= name ? vector : operation;
+        frame.computed ||= name ? vector && (computed || vectorBranches.test(name)) : computed;
       }
     } else if (token === "," || token === ";") {
-      finishArgument(frame);
-      if (reductions.test(frame.name)) {
-        if (frame.vector && frame.operation) return true;
-        frame.vector = frame.operation = false;
-      }
+      if (finishArgument(frame)) return true;
     } else if ([":", "#", "{"].includes(token)) {
       frame.vector = frame.array = true;
       literal = token === "{";
-    } else if (/^[-+*/^&%=<>]$/.test(token)) frame.operation = true;
+    } else if (/^[-+*/^&%=<>]$/.test(token)) frame.operation = frame.computed = true;
     prev = token;
   }
   return false;

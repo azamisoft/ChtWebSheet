@@ -288,12 +288,83 @@ test("Array context / token boundaries, quoted text, table rows and separate sca
     assert.equal(scalarArrayFormula("=" + f), false, f);
 });
 
+test("Scalar array evaluation / preserve the source operation separately from selector arithmetic", () => {
+  for (const f of [
+    "SUM(INDEX(B2:B5+0,3,1))",
+    "INDEX(IFERROR(INDIRECT(A1),0),3)",
+    "SUM(INDEX(INDEX(IFNA(B2:B5,0),0),2))",
+    "ROWS(IFERROR(OFFSET(B2,0,0,D1),0))",
+    "COLUMNS(IFNA(Prices[Qty],-1))",
+    'ROWS(TEXTAFTER(A1:A4,"-")+0)',
+    'SUM(TEXTAFTER(A1:A4,"-"))',
+    "INDEX(ABS(A1:A4*2),2)",
+    "SUMPRODUCT(--ISNA(_xlfn.LET(_xlpm.z,B2:B5,_xlpm.z)))",
+    "SUMPRODUCT(IFERROR(LET(z,B2:B5,z),0),{1;2;3;4})",
+  ]) assert.equal(scalarArrayFormula("=" + f), true, f);
+  for (const f of [
+    "INDEX(B2:B5,D1-1)",
+    "INDEX(B2:B5,MATCH(2,A2:A5,0)+1)",
+    "INDEX(SUM(B2:B5),1)",
+    "ROWS(OFFSET(B2,-1,0,4))",
+    "COLUMNS(@B2:B5)",
+    "ROWS(IFERROR(B2,0))",
+    'ROWS(TEXTAFTER(A1:A4,"-"))',
+    'COLUMNS(_xlfn.TEXTBEFORE(A1:D1,"-"))',
+    'INDEX(TEXTAFTER(A1:A4,"-"),2)',
+    "ROWS(FILTER(A1:A4,B1:B4>0))",
+    'SUMPRODUCT(LET(v,5,v+1),2)',
+    'SUMPRODUCT("LET(z,A1:A2,z)",B2:B5)',
+    "SUMPRODUCT(A1:A5*B1:B5)",
+    "SUM(INDEX(B2:B5,2),3*4)",
+  ]) assert.equal(scalarArrayFormula("=" + f), false, f);
+});
+
+test("Scalar array evaluation / resize computed inputs without inventing spill followers", async t => {
+  const book = new Excel.Workbook(), sheet = book.addWorksheet("Sales");
+  sheet.getCell("A1").value = "B2:B5";
+  sheet.getCell("A2").value = 2;
+  for (const [k, v] of Object.entries({ B2: 10, B4: 30, B5: 40 })) sheet.getCell(k).value = v;
+  populate(sheet, {
+    B3: "NA()",
+    D1: "SUM(INDEX(IFERROR(INDIRECT(A1),0),0,1))",
+    D2: "ROWS(IFERROR(INDIRECT(A1),0))",
+    D3: "COLUMNS(IFERROR(INDIRECT(A1),0))",
+    D4: "SUMPRODUCT(IFERROR(LET(data,INDIRECT(A1),data),0))",
+    D5: "INDEX(IFERROR(INDIRECT(A1),0),A2,1)",
+    E1: "INDEX(B2:B5,A2+1)",
+    E2: "ROWS(B2:B5)",
+    E3: "SUMPRODUCT(B4:B5*2)",
+  });
+  const e = await openEditor(t, () => book.xlsx.writeBuffer(), "array-inputs");
+  const checks = [];
+  for (const [input, sum, rows, second] of [
+    [null, 80, 4, 0],
+    ["B3:B4", 30, 2, 30],
+    ["B2:B5", 80, 4, 0],
+  ]) {
+    if (input) await e.edit("A1", input);
+    const values = { ...column("D", [sum, rows, 1, sum, second]), E1: 30, E2: 4, E3: 140 };
+    await e.cycle(values, async (cells, { zip, xml }) => {
+      const sheet = await xml("worksheets/sheet1");
+      for (const [a, v] of Object.entries(values)) {
+        saved(cells, a, v);
+        const marked = a[0] === "D";
+        assert.equal(cells[a].ref, marked ? a + ":" + a : null, a);
+        assert.equal(sheet.querySelector('c[r="' + a + '"]').getAttribute("cm"), marked ? "1" : null, a);
+      }
+      checks.push({ zip, values });
+    });
+  }
+  await recalculate(checks);
+});
+
 test("Array evaluation / a lost array marker blocks download on cancel and preserves the sheet", async t => {
   const book = new Excel.Workbook(),
     sheet = book.addWorksheet("Sales");
   sheet.getCell("A1").value = 4;
   sheet.getCell("A2").value = 5;
   sheet.getCell("B1").value = { formula: "SUM(A1:A2*2)" };
+  sheet.getCell("B2").value = { formula: "SUM(INDEX(IFERROR(A1:A2,0),0))" };
   const e = await openEditor(t, () => book.xlsx.writeBuffer(), "array-warning");
   await e.p.evaluate(() => {
     const original = DOMParser.prototype.parseFromString;
@@ -303,14 +374,19 @@ test("Array evaluation / a lost array marker blocks download on cancel and prese
     DOMParser.prototype.parseFromString = function (text, type) {
       const result = original.call(this, text, type);
       result.querySelector('c[r="B1"] f[ref="B1:B1"]')?.removeAttribute("t");
+      result.querySelector('c[r="B2"] f[ref="B2:B2"]')?.removeAttribute("ref");
       return result;
     };
   });
   await e.save("xlsx", false);
   assert.equal(e.downloads.length, 0);
-  assert.match(e.prompts.shift(), /Sales!B1.*array B1:B1/);
+  const warning = e.prompts.shift();
+  assert.match(warning, /Sales!B1.*array B1:B1/);
+  assert.match(warning, /Sales!B2.*array B2:B2/);
   await e.p.evaluate(() => window.undoFault());
-  await e.cycle({ B1: 18 }, cells => {
+  await e.cycle({ B1: 18, B2: 9 }, cells => {
+    saved(cells, "B2", 9);
+    assert.equal(cells.B2.ref, "B2:B2");
     saved(cells, "B1", 18);
     assert.equal(cells.B1.ref, "B1:B1");
   });

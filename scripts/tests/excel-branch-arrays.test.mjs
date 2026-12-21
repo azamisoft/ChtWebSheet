@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import Excel from "exceljs";
-import { openEditor, saved, press, inspect } from "./helpers/excel-editor.mjs";
+import JSZip from "jszip";
+import { doc, openEditor, saved, press, inspect } from "./helpers/excel-editor.mjs";
 import { recalculate } from "./helpers/excel-recalculate.mjs";
 import { functionSpelling, invalidFunctionSpelling } from "../../src/modules/formula/function-spelling.js";
 
@@ -264,8 +265,76 @@ function columnChecks(values) {
     weighted,
   ];
 }
-// Each column exercises the same formula with a different range source.
-// The independent controls avoid unsupported spill syntax in Calc.
+// Keep the native formulas for all scalar readers. For spill readers only,
+// compare to the anchor's checked range in a disposable Calc copy. Clear
+// every follower so a saved value cannot hide a failed array calculation.
+async function checkRecalculation(zip, forms, cells, want, roots) {
+  if (roots.length) {
+    const path = "xl/worksheets/sheet1.xml";
+    const xml = doc(await zip.file(path).async("text"));
+    for (const c of roots) {
+      for (let i = 2; i <= 4; i++) xml.querySelector('c[r="' + c + i + '"]').remove();
+    }
+    let count = 0;
+    for (const f of xml.querySelectorAll("sheetData c f")) {
+      if (!f.textContent.includes("ANCHORARRAY(")) continue;
+      f.textContent = f.textContent.replace(/_xlfn\.ANCHORARRAY\(([A-Z]+\d+)\)/g, (_, ref) => {
+        assert.ok(cells[ref]?.ref, ref);
+        count++;
+        return cells[ref].ref;
+      });
+    }
+    assert.equal(count, roots.length * 5);
+    zip.file(path, xml.documentElement.outerHTML);
+  }
+
+  // For a SUM over both source errors, Calc can choose either error.
+  // Check the individual error paths strictly by replacing one input
+  // at a time in two more workbooks. Keep singleton selectors exact.
+  const values = {},
+    mixed = [];
+  for (const a of Object.keys(forms)) {
+    const row = Number(a.slice(1));
+    const whole = roots.length ? row === 14 : row === 1 || row === 15;
+    if (whole && want[a] === unavailable) mixed.push(a);
+    else values[a] = want[a];
+  }
+  const cases = [
+    {
+      zip,
+      values,
+      verify(result) {
+        for (const a of mixed) {
+          assert.equal(result[a].t, "e", a);
+          assert.ok([div, unavailable].includes(result[a].v), a + " " + result[a].v);
+        }
+        for (const c of roots) {
+          for (let i = 2; i <= 4; i++) saved(result, c + i, want[c + i], false);
+        }
+      },
+    },
+  ];
+  if (mixed.length) {
+    const source = await zip.generateAsync({ type: "nodebuffer" });
+    for (const [position, error] of [
+      ["B3", div],
+      ["B5", unavailable],
+    ]) {
+      const copy = await JSZip.loadAsync(source);
+      for (const part of copy.file(/^xl\/worksheets\/sheet\d+\.xml$/)) {
+        const xml = doc(await part.async("text"));
+        const c = xml.querySelector('c[r="' + position + '"]');
+        c.removeAttribute("t");
+        c.querySelector("f").remove();
+        c.querySelector("v").textContent = "5";
+        copy.file(part.name, xml.documentElement.outerHTML);
+      }
+      cases.push({ zip: copy, values: Object.fromEntries(mixed.map((a) => [a, error])) });
+    }
+  }
+  await recalculate(cases);
+}
+
 for (const [name, [template, values]] of Object.entries({ ...reductions, ...outputs, ...computed })) {
   test("Conditional array / " + name, async (t) => {
     const forms = {},
@@ -299,15 +368,7 @@ for (const [name, [template, values]] of Object.entries({ ...reductions, ...outp
     await e.cycle(want, async (cells, { zip }) => {
       verify(cells, forms, want);
       for (const c of roots) assert.equal(cells[c + 1].ref, c + "1:" + c + "4", c);
-      // A direct range, parentheses, another sheet, OFFSET and INDIRECT.
-      if (name in reductions) {
-        const controls = Object.fromEntries(
-          Object.entries(want).filter(
-            ([k]) => /^[E-HJ]/.test(k) && [2, 3, 4, 5, 8, 9, 10, 11, 12, 16].includes(+k.slice(1)),
-          ),
-        );
-        await recalculate([{ zip, values: controls }]);
-      }
+      await checkRecalculation(zip, forms, cells, want, roots);
     });
   });
 }
