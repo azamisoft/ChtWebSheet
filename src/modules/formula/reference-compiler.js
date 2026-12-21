@@ -11,7 +11,7 @@ const single = new RegExp("^\\s*(?:" + qualifier + ")?" + cell + "\\s*$", "iu");
 
 // Share the reference producers across call rewriting, range endpoints
 // and metadata consumers. Excel's # and ANCHORARRAY both lower to CWSSPILL.
-const producers = new Set(["CWSINDEX", "CWSOFFSET", "CWSRANGE", "CWSSPILL", "INDIRECT", "XLOOKUP"]);
+const producers = new Set(["CWSEXTERNAL", "CWSINDEX", "CWSOFFSET", "CWSRANGE", "CWSSPILL", "INDIRECT", "XLOOKUP"]);
 const referencePattern = "(?:" + [...producers].join("|") + ")\\s*\\(";
 const referenceStart = new RegExp("^" + referencePattern, "i");
 const referenceAnywhere = new RegExp("\\b" + referencePattern, "i");

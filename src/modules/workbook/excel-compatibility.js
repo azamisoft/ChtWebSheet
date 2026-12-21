@@ -11,7 +11,7 @@ import { errorCode } from "../formula/excel-values.js";
 import { precisionInput, roundDisplayed } from "../formula/display-precision.js";
 import { readPrivateXml } from "./excel-private-xml.js";
 import { readBookMetadata, readSheetMetadata, restoreMetadata } from "./excel-metadata.js";
-import { readExternalBooks,writeExternalBooks } from "./excel-external-links.js";
+import { readExternalBooks, writeExternalBooks, verifyExternalBooks } from "./excel-external-links.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { readModelManifest, writeModelManifest } from "./pivot-model.js";
 import {readOriginals,restoreAndCheck} from "./excel-original-parts.js";
@@ -362,6 +362,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts || originals.length) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
   if (report) {
+    await verifyExternalBooks(zip, model, report);
     await verifyNativeProperties(zip, originals, report);
     const mac = workbookUses1904DateSystem(model);
     await verifyValueSemantics(zip, model, report, {

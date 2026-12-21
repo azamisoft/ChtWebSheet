@@ -1,3 +1,4 @@
+import { isExternalSheet, externalRectangle } from "../workbook/excel-external-links.js";
 import { indexWindow, referenceProducer } from "./reference-compiler.js";
 import { unwrapArgument } from "./excel-values.js";
 import { observeReference, referenceOwner } from "./calculation-state.js";
@@ -35,6 +36,7 @@ export function graphRectangle(plugin, context, start, height, width, shape, axi
     }
     return position;
   }
+  if (isExternalSheet(start.sheet)) return externalRectangle(start, height, width, !!shape);
   const origin = referenceOwner(plugin.dependencyGraph, context.formulaAddress);
   if (
     origin.sheet === start.sheet &&
@@ -136,6 +138,7 @@ export function computedPosition(node) {
 
 export function referencePosition(plugin, node, context) {
   node = unwrapArgument(node);
+  if (node?.procedureName === "CWSEXTERNAL") return plugin.externalPosition(node);
   if (node?.procedureName === "CWSSPILL") return plugin.spillRange(node, context, "address");
   if (node?.procedureName === "XLOOKUP") return plugin.xlookup(node, context, "address");
   if (node?.procedureName === "CWSRANGE") return betweenReferences(plugin, node, context, "address");

@@ -1,3 +1,4 @@
+import { isExternalSheet, externalRectangle } from "../workbook/excel-external-links.js";
 import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
@@ -1887,11 +1888,14 @@ function createWebSheetFormulaPluginClass() {
 
   // Metadata consumers need the identity of the selected reference,
   // including when it points to a blank or an error, not its value.
-  referenceInfo(node, state) {
+  referenceInfo(node, state, position) {
     const direct = webSheetFormulaReferenceFromAstArg(node, state.formulaAddress);
     if (direct || !computedPosition(node)) return direct;
-    const at = referencePosition(this, node, state);
+    const at = position ?? referencePosition(this, node, state);
     if (!at || at instanceof CellError) return at;
+    // Local metadata (formula text, protection and format) is unavailable
+    // in an external cache. Never resolve its coordinates on a local sheet.
+    if (isExternalSheet(at.sheet)) return webSheetFormulaError(ErrorType.REF);
     return {
       sheetIndex: webSheetFormulaSheetIndexFromFormulaSheetId(at.sheet),
       top: at.row + 1, left: at.col + 1,
@@ -1958,8 +1962,16 @@ function createWebSheetFormulaPluginClass() {
     if (args.length < 1 || args.length > 2) return webSheetFormulaError(ErrorType.NA);
     const infoType = webSheetFormulaText(this.evaluateAst(args[0], state));
     if (infoType instanceof CellError) return infoType;
+    const key = String(infoType || "").trim().toLocaleLowerCase();
+    const at = computedPosition(args[1]) && referencePosition(this, args[1], state);
+    if (isExternalSheet(at?.sheet)) {
+      if (key === "row") return at.row + 1;
+      if (key === "col") return at.col + 1;
+      if (key === "contents") return externalRectangle(at, 1, 1);
+      return webSheetFormulaError(ErrorType.REF);
+    }
     const refRange = args[1]
-      ? this.referenceInfo(args[1], state)
+      ? this.referenceInfo(args[1], state, at)
       : {
           sheetIndex: webSheetFormulaSheetIndexFromFormulaSheetId(state.formulaAddress?.sheet),
           top: Number(state.formulaAddress?.row || 0) + 1,
@@ -1970,7 +1982,6 @@ function createWebSheetFormulaPluginClass() {
     if (refRange instanceof CellError) return refRange;
     const ref = webSheetFormulaReferenceCell(refRange);
     if (!ref) return webSheetFormulaError(ErrorType.REF);
-    const key = String(infoType || "").trim().toLocaleLowerCase();
     const sheetId = getSheetId(ref.sheet.name);
     if (key === "address") return `$${columnName(ref.col)}$${ref.row}`;
     if (key === "col") return ref.col;
@@ -2037,18 +2048,26 @@ function createWebSheetFormulaPluginClass() {
     });
   }
 
+  dimension(ast, state, name, axis) {
+    // A cached error has an address, even if its value cannot be read.
+    const arg = unwrapArgument(ast.args[0]);
+    let base = arg;
+    while (["CWSINDEX", "CWSOFFSET", "CWSRANGE"].includes(base?.procedureName))
+      base = unwrapArgument(base.args[0]);
+    if (ast.args.length === 1 && base?.procedureName === "CWSEXTERNAL") {
+      const at = referencePosition(this, arg, state);
+      return at instanceof CellError ? at : at[axis];
+    }
+    return this.runFunction(ast.args, state, this.metadata(name), array =>
+      Math.max(1, referenceDimensions(array)[axis]));
+  }
+
   rows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("ROWS"), (array) => {
-      const { height } = referenceDimensions(array);
-      return Math.max(1, height);
-    });
+    return this.dimension(ast, state, "ROWS", "height");
   }
 
   columns(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COLUMNS"), (array) => {
-      const { width } = referenceDimensions(array);
-      return Math.max(1, width);
-    });
+    return this.dimension(ast, state, "COLUMNS", "width");
   }
 
   hyperlink(ast, state) {

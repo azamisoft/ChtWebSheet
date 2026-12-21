@@ -13,10 +13,13 @@ const unquote = (name) => name.replace(/^'|'$/g, "").replaceAll("''", "'");
 const quote = (name) => "'" + name.replaceAll("'", "''") + "'";
 const text = (s) => '"' + s.replaceAll('"', '""') + '"';
 const qualifier = "(?:\\[[^\\]]+\\]" + word + "|'\\[[^\\]]+\\](?:[^']|'')+')";
+// Consume the whole address before validation, including out-of-grid
+// coordinates. A prefix such as A1 in A1Total must never resolve to A1.
+const externalCell = String.raw`\$?[A-Z]+\$?\d+`;
 const tokens = new RegExp(
   [
     literal,
-    "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + area + ")#?",
+    "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + externalCell + "(?::" + externalCell + ")?)#?(?![\\p{L}\\p{N}_.#])",
     "(?<![\\p{L}\\p{N}_.!])(" +
       sheet +
       ":" +

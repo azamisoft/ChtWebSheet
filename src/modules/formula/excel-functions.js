@@ -8,7 +8,7 @@ import { matrixFunction, referenceCall, spillOperand } from "./reference-compile
 import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
-import { externalValue } from "../workbook/excel-external-links.js";
+import { externalPosition, externalRectangle } from "../workbook/excel-external-links.js";
 import { registerClosures } from "./lexical.js";
 import { pivotValue } from "./pivot-value.js";
 import { activeSpill } from "./excel-arrays.js";
@@ -119,7 +119,12 @@ export function registerExcelFunctions(Plugin, api) {
     vectorizationForbidden: true,
     isVolatile: true,
   };
-  add("CWSEXTERNAL", [S, S], ([book, ref]) => externalValue(model(), book, ref, api), {
+  Plugin.prototype.externalPosition = function (ast) {
+    const [book, area] = ast.args;
+    if (ast.args.length !== 2 || book?.type !== "STRING" || area?.type !== "STRING") return referenceError();
+    return externalPosition(model(), book.value, area.value);
+  };
+  add("CWSEXTERNAL", [S, S], ([book, ref]) => externalRectangle(externalPosition(model(), book, ref)), {
     vectorizationForbidden: true,
   });
   // A spill occupies the cells of its current output sheet. The source

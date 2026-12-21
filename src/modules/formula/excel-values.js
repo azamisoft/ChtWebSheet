@@ -57,6 +57,16 @@ export function registerReferenceAggregates(engine) {
   const preserveReferences = new Set(["SUM", "SUMSQ", "MIN", "MAX", "COUNT", "COUNTA", "AVERAGE", "PRODUCT"]);
   class VirtualAggregates extends Numeric {}
   class ReferenceAggregates extends Numeric {
+    // Preserve the difference between no numeric operands and a genuine
+    // product of one. Keep the engine's scalar coercion and range cache.
+    doProduct(args, context) {
+      return this.reduce(args, context, null, "CWS_PRODUCT",
+        (a, b) => a === null ? b : b === null ? a : a * b,
+        value => value.val ?? value,
+        value => value instanceof CellError || typeof (value?.val ?? value) === "number" ? value : undefined,
+      ) ?? 0;
+    }
+
     evaluateAst(node, context) {
       const base = unwrapArgument(node);
       // The lookup returns a one-cell range only for a reference hit.

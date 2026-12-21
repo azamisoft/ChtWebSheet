@@ -14,6 +14,15 @@ The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.
 
+## Cached external workbook references
+
+After building, run `node --test scripts/tests/excel-external-references.test.mjs`. The fixtures use synthetic link parts and local files. CWS never opens their target URLs.
+
+- Check numeric text, logical values, numbers and errors in direct references, aggregates and references returned by INDEX and OFFSET. Check the grid, saved formula, typed cache and reopened grid. Verify that a product with no numeric operands differs from a product of one.
+- Keep workbook order independent of relationship names. Use two files with the same basename, a local sheet with the same name, mixed case addresses and an escaped apostrophe. Ambiguous names, stale caches and unavailable values must never borrow local data. A valid address still has coordinates when the value is unavailable.
+- Select a replacement file with an uncached formula after several valid cells. Check that refresh fails atomically. Then refresh with a valid file, undo, redo, save and reopen. Exercise cancellation on link reordering and missing content types. Check for cache and target changes even when worksheet formula text is intact.
+- The independent Calc run clears worksheet formula caches and keeps the embedded external source data. It asserts 52 typed results across text and numeric cases and compares three CELL contents by value. Calc can import external logical values as numbers and serialize numeric CELL contents as text. Keep the CWS type checks for all of these cases. Desktop Excel remains a separate verification step.
+
 ## Spill ranges as references
 
 After building, run `node --test scripts/tests/excel-spill-references.test.mjs`. Four workbooks cover 692 formula checks across 16 states. Additional tests cover blocked output, cancelled saves, undo and redo, quoting and closed external workbooks.
