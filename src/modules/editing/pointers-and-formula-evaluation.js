@@ -1,10 +1,11 @@
+import { matrixFormula } from "../formula/array-context.js";
 import { textSplitFormulaMatrix } from "../formula/text-delimiters.js";
 import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
 import { enteredAmount, parseAmount, enteredPercentFormat } from "../formula/numeric-text.js";
 import { modelLiteral } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
-import { graphArrayCall, singleReference } from "../formula/reference-compiler.js";
+import { graphArrayCall, singleReference, spillOperand } from "../formula/reference-compiler.js";
 import { calendarLiteral, parseClock, parseDuration } from "../formula/calendar.js";
 import { storedScalar } from "../workbook/cell-content.js";
 import { assertWritable } from "../workbook/write-policy.js";
@@ -3353,10 +3354,14 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
     };
   }
   if (name === "TEXTSPLIT") {
+    const source = args[0]?.trim();
+    const input = source ? formulaArgumentMatrix(source, sheet, sheetIndex) : [[undefined]];
+    const scalar = input.length === 1 && input[0].length === 1 &&
+      !source?.startsWith("{") && !matrixFormula("=" + source) && !spillOperand("=" + source);
     return {
       supported: true,
       data: textSplitFormulaMatrix(
-        formulaArgumentScalarValue(args[0], sheet, sheetIndex),
+        scalar ? input[0][0] : input,
         args[1]?.trim() ? formulaArgumentMatrix(args[1], sheet, sheetIndex) : undefined,
         args[2]?.trim() ? formulaArgumentMatrix(args[2], sheet, sheetIndex) : undefined,
         formulaArgumentScalarValue(args[3], sheet, sheetIndex),

@@ -164,23 +164,37 @@ export function textSplitFormulaMatrix(
   matchMode = 0,
   padWith = missing(),
 ) {
-  const source = scalarText(scalar(text));
-  if (source instanceof CellError) return [[source]];
+  if (text instanceof CellError) return [[text]];
   const columns = delimiters(colDelimiter, true),
     lines = delimiters(rowDelimiter, true);
   const skip = flag(ignoreEmpty, true),
     insensitive = flag(matchMode);
   for (const arg of [columns, lines, skip, insensitive]) if (arg instanceof CellError) return [[arg]];
   if (!columns.length && !lines.length) return [[invalid()]];
-  if (!source) return [[calculationError()]];
-  const parts = lines.length ? source.split(pattern(lines, insensitive)) : [source];
+  const line = lines.length ? pattern(lines, insensitive) : undefined;
   const separator = columns.length ? pattern(columns, insensitive) : undefined;
+  // Excel cannot nest a separate spill inside each array element. Keep
+  // the input axes and take the first retained field of each record.
+  // Validate bounds before forcing a lazy range to materialize.
+  const range = text instanceof SimpleRangeValue;
+  if (range || Array.isArray(text)) {
+    const h = range ? text.height() : text.length;
+    const w = range ? text.width() : text[0]?.length;
+    if (!validArraySize(h, w)) return [[new CellError(ErrorType.SPILL)]];
+    const first = (value) => {
+      const source = scalarText(value);
+      if (source instanceof CellError) return source;
+      if (!source) return calculationError();
+      for (const fields of splitRows(source, line, separator, skip, true)) return fields[0];
+      return calculationError();
+    };
+    return (range ? text.data : text).map((row) => row.map(first));
+  }
+  const source = scalarText(text);
+  if (!source) return [[calculationError()]];
   const rows = [];
   let width = 0;
-  for (const part of parts) {
-    const fields = separator ? part.split(separator) : [part];
-    const cells = skip ? fields.filter((x) => x.length) : fields;
-    if (!cells.length) continue;
+  for (const cells of splitRows(source, line, separator, skip, false)) {
     width = Math.max(width, cells.length);
     rows.push(cells);
   }
@@ -191,4 +205,16 @@ export function textSplitFormulaMatrix(
   const fill = scalar(padWith);
   for (const row of rows) while (row.length < width) row.push(fill);
   return rows;
+}
+
+// Row separators take precedence over field separators. When blanks
+// are ignored even the first usable field can occur on a later line.
+function* splitRows(text, line, separator, skip, firstOnly) {
+  const limit = firstOnly && !skip ? 1 : undefined;
+  const parts = line ? text.split(line, limit) : [text];
+  for (const part of parts) {
+    const fields = separator ? part.split(separator, limit) : [part];
+    const cells = skip ? fields.filter((x) => x.length) : fields;
+    if (cells.length) yield cells;
+  }
 }

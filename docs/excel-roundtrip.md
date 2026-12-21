@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Splitting a range of records
+
+Run `node --test scripts/tests/excel-split-arrays.test.mjs` after building. Keep [single-text splitting](https://support.microsoft.com/en-us/excel/functions/textsplit-function) distinct from [splitting a range](https://exceljet.net/functions/textsplit-function). A scalar can spill all fields, including a padded rectangular result. For an array, keep the input dimensions and return each element's first retained field. Cover [a one-element array from CHOOSECOLS](https://stackoverflow.com/questions/75467794/textsplit-inside-choosecols-inside-another-textsplt-isnt-working-as-expected) alongside a scalar from INDEX.
+
+- The browser fixtures verify 199 positions across source ranges, matrices, error cases and scalar controls. Another 100 positions cover resize, failure and recovery. Check the displayed result, the saved cell type, formula, spill extent and the reopened grid.
+- Exercise edits, undo, redo, downstream spills and occupied destinations. Remove a complete result cell from a serialized worksheet. Independently corrupt the master range and a cached value during export, then cancel and verify a clean save.
+- The 33-position control file includes 12 independent row formulas. Clear every formula cache and all derived fields before the Calc pass. Assert the row controls and single-text spills. Some Calc builds repeat the first result down a range, so retain the original array formula for separate desktop Excel verification.
+
 ## Text extraction from arrays
 
 Run `node --test scripts/tests/excel-text-vectors.test.mjs` after building. The fixtures check 84 list results, 49 mixed range and dependency results and 72 scalar type checks before and after saving. Compare the grid, master coordinates, typed XML values and reopened grid.

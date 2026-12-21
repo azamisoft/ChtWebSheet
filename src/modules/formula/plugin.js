@@ -10,7 +10,7 @@ import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
 import { validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
-import { indirectArea } from "./reference-compiler.js";
+import { indirectArea, matrixFunction } from "./reference-compiler.js";
 import { calculationError, referenceArgument, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -454,7 +454,17 @@ function createWebSheetFormulaPluginClass() {
 
   textsplit(ast, state) {
     if (ast.args.length < 2 || ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
-    const args = ast.args.map(node => node.type === "EMPTY" ? undefined : this.evaluateAst(node, state));
+    const args = ast.args.map((node, index) => {
+      if (node.type === "EMPTY") return undefined;
+      // Preserve even a 1x1 array from TAKE, CHOOSECOLS or a spill.
+      // A plain cell or an INDEX scalar still splits into every field.
+      const arg = unwrapArgument(node);
+      if (
+        index === 0 &&
+        (arg.type === "ARRAY" || matrixFunction(arg.procedureName) || arg.procedureName === "CWSSPILL")
+      ) return this.interpreter.evaluateAstWithoutPostprocessing(arg, state);
+      return this.evaluateAst(node, state);
+    });
     const matrix = textSplitFormulaMatrix(...args);
     // A failed split is a scalar error. ROWS and COLUMNS must not see
     // a successful single-cell array and silently return 1.
@@ -464,6 +474,8 @@ function createWebSheetFormulaPluginClass() {
   }
 
   textsplitArraySize(ast, state) {
+    const source = unwrapArgument(ast.args?.[0]);
+    if (source?.type === "ARRAY") return new ArraySize(source.args[0].length, source.args.length);
     const text = webSheetFormulaAstStringLiteral(ast.args?.[0]);
     const colDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[1]) ?? undefined;
     const rowDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[2]) ?? undefined;
