@@ -21,7 +21,7 @@ const tokens = new RegExp(
   [
     literal,
     "(?<![\\p{L}\\p{N}_.])(" + qualifier + ")!(" + externalCell + "(?::" + externalCell + ")?)#?(?![\\p{L}\\p{N}_.#])",
-    "(?<![\\p{L}\\p{N}_.!])(" +
+    "(?<![\\p{L}\\p{N}_.!$])(" +
       sheet +
       ":" +
       sheet +
@@ -34,13 +34,26 @@ const tokens = new RegExp(
   "giu",
 );
 
+// In A1:Sales!B2 and LocalStart:Sales!B2 the colon belongs to the
+// range. Only Sales is a sheet qualifier. Keep quoted spans and actual
+// sheet pairs intact, even if a sheet also looks like an address.
+const point = new RegExp("^" + cell + "$", "i");
+function rangePrefixLength(token, model) {
+  const colon = token.indexOf(":");
+  if (colon < 0 || token.startsWith("'")) return 0;
+  const name = token.slice(0, colon).toUpperCase();
+  if (model?.sheets?.some(sheet => sheet.name.toUpperCase() === name)) return 0;
+  return point.test(name) || model?.definedNames?.some(d => !d.hidden && d.name?.toUpperCase() === name)
+    ? colon + 1 : 0;
+}
+
 export function expandReferences(formula, model) {
   if (!/[!#]/.test(formula)) return formula;
   return formula.replace(tokens, (match, book, ref, span, address, anchor) => {
     if (anchor) return "CWSSPILL(" + anchor + ")";
     if (book && match.endsWith("#")) return "#REF!";
     if (book) return "CWSEXTERNAL(" + text(unquote(book)) + "," + text(ref.replaceAll("$", "")) + ")";
-    if (!span) return match;
+    if (!span || rangePrefixLength(span, model)) return match;
     const ids = span
       .split(":")
       .map((name) => model.sheets.findIndex((s) => s.name.toUpperCase() === unquote(name).toUpperCase()));
@@ -132,7 +145,7 @@ export function exportSpillReferences(source) {
 }
 
 const localQualifier = new RegExp(
-  literal + "|" + qualifier + "!|(?<![\\p{L}\\p{N}_.!])(" + sheet + "(?::" + sheet + ")?)!|\\[[^\\]]*\\]",
+  literal + "|" + qualifier + "!|(?<![\\p{L}\\p{N}_.!$])(" + sheet + "(?::" + sheet + ")?)!|\\[[^\\]]*\\]",
   "gu",
 );
 // Bind every qualifier in one pass. Removing only the sheet prefix could
@@ -140,16 +153,17 @@ const localQualifier = new RegExp(
 const referenceAfterBang = new RegExp(
   "(?:" + spanArea + ")(?![\\p{L}\\p{N}_.])#?|#REF!|[\\p{L}\\p{M}\\p{N}_.\\\\]+", "iuy",
 );
-export function mapFormulaSheets(source, resolve) {
+export function mapFormulaSheets(source, resolve, model) {
   if (typeof source !== "string" || !source.includes("!")) return source;
   const tokens = new RegExp(localQualifier);
   let match, last = 0, out = "";
   while ((match = tokens.exec(source))) {
     if (!match[1] || source[match.index - 1] === "#") continue;
-    const names = match[1].split(":").map(unquote);
+    const prefix = rangePrefixLength(match[1], model);
+    const names = match[1].slice(prefix).split(":").map(unquote);
     const mapped = resolve(names);
     if (mapped === undefined) continue;
-    out += source.slice(last, match.index);
+    out += source.slice(last, match.index + prefix);
     if (mapped?.length) {
       out += quote(mapped.join(":")) + "!";
     } else {

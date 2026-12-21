@@ -1,3 +1,4 @@
+import { transformReferences } from "../formula/reference-transform.js";
 import { compileDefinedNames, indexNamedAddresses, namedArea } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
@@ -87,6 +88,7 @@ import {
   formulaEditorSelectionOffsets,
   formulaEditorText,
   formulaReferenceEditorSheetIndex,
+  formulaReferenceTokensInText,
   isFunctionArgumentReferenceEditor,
   updateFormulaReferenceUi,
 } from "../formula/dialogs-and-names.js";
@@ -1063,35 +1065,11 @@ function qualifySheetLocalDefinedNameExpression(expression, model, sheetIndex) {
   const sheetName = model?.sheets?.[Number(sheetIndex)]?.name;
   if (!sheetName || typeof expression !== "string" || !expression.startsWith("=")) return expression;
   const qualifier = `${quoteSheetNameForFormula(sheetName)}!`;
-  let output = "";
-  let index = 0;
-  while (index < expression.length) {
-    const char = expression[index];
-    if (char === '"') {
-      const end = consumeFormulaDoubleQuotedText(expression, index);
-      output += expression.slice(index, end);
-      index = end;
-      continue;
-    }
-    if (char === "'") {
-      const end = consumeFormulaSingleQuotedSheetName(expression, index);
-      output += expression.slice(index, end);
-      index = end;
-      continue;
-    }
-    const ref = expression.slice(index).match(/^\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}/)?.[0];
-    if (ref && isCellReference(ref) && isFormulaReferenceBoundary(expression, index, ref.length) && expression[index - 1] !== "!") {
-      output += `${qualifier}${ref}`;
-      index += ref.length;
-      continue;
-    }
-    output += char;
-    index += 1;
-  }
-  return output;
+  // The sheet prefix of a rectangular reference applies to both
+  // endpoints. Process complete tokens, including absolute ranges.
+  return transformReferences(expression, formulaReferenceTokensInText(expression),
+    token => token.sheetToken ? token.text : qualifier + token.body);
 }
-
-
 
 function isFormulaReferenceBoundary(formula, start, length) {
   return !isFormulaReferenceTokenChar(formula[start - 1]) && !isFormulaReferenceTokenChar(formula[start + length]);

@@ -568,7 +568,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
-  if (!prepareCutPaste(clipboard, targetRange)) return;
+  if (!prepareCutPaste(clipboard, targetRange, null, entries)) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
   const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const appliesDimensions = options.applyDimensions === true && !pasteSize.repeating && clipboardHasDimensions(clipboard);

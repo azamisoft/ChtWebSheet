@@ -11,7 +11,7 @@ import { tableKey as key, transformTableReferences, uniqueTableIdentifier } from
 
 // Formulas have two namespaces. A sheet qualifier binds by sheet, whereas a
 // structured reference can bind to a workbook table without any qualifier.
-function referenceMapper(previous, sheets, tables) {
+function referenceMapper(previous, sheets, tables, definitions) {
   const resolve = (names) => {
     if (!names.some((n) => sheets.has(key(n)))) return;
     const updated = names.map((n) => (sheets.has(key(n)) ? sheets.get(key(n)) : n));
@@ -36,7 +36,7 @@ function referenceMapper(previous, sheets, tables) {
           return binding.name ? binding.name + spec : "#REF!";
         })
       : source;
-    return mapFormulaSheets(bound, resolve);
+    return mapFormulaSheets(bound, resolve, { sheets: previous, definedNames: definitions });
   };
 }
 
@@ -140,7 +140,7 @@ export function changeSheetOrder(model, order, { copies = new Map(), rename, cap
   if (rename) names.set(key(rename.sheet.name), rename.name);
   const definitions = model.definedNames || [];
   const tables = targets.size ? bindTables(previous, targets, definitions) : new Map();
-  const rewrite = referenceMapper(previous, names, tables);
+  const rewrite = referenceMapper(previous, names, tables, definitions);
   const affected = new Set();
   const sheetsBefore = [];
   const touch = (sheet) => {

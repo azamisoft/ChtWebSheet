@@ -2298,7 +2298,9 @@ function cycleFormulaReferenceInText(text, selectionStart, selectionEnd) {
 
 
 function formulaReferenceTokenRegex() {
-  return new RegExp(`(?:${FORMULA_REFERENCE_SHEET_TOKEN_SOURCE})?(?:${FORMULA_REFERENCE_BODY_TOKEN_SOURCE})`, "gi");
+  // If a quoted sheet qualifies a name instead of an A1 operand, consume
+  // the whole qualifier. Its text can itself contain addresses like Q1.
+  return new RegExp(`(?:${FORMULA_REFERENCE_SHEET_TOKEN_SOURCE})?(?:${FORMULA_REFERENCE_BODY_TOKEN_SOURCE})|'(?:[^']|'')*'`, "gi");
 }
 
 
@@ -2310,6 +2312,7 @@ function formulaReferenceTokensInText(text) {
   const tokens = [];
   let match;
   while ((match = regex.exec(masked))) {
+    if (match[0].endsWith("'")) continue;
     const tokenStart = match.index;
     const tokenEnd = tokenStart + match[0].length;
     if (!isFormulaReferenceTokenBoundary(source, tokenStart, tokenEnd)) continue;

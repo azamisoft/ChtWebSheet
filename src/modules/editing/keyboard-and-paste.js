@@ -1,3 +1,4 @@
+import { planMovedNames } from "../formula/named-references.js";
 import { planTableMove } from "./table-move.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 import { setFilterHidden } from "../data/row-visibility.js";
@@ -3468,7 +3469,7 @@ function rememberCutSource(clipboard, sheet) {
   cutSources.set(clipboard, { sheet, snapshot: cutSnapshot(sheet, clipboard.sourceRange) });
 }
 
-function prepareCutPaste(clipboard, targetRange, special) {
+function prepareCutPaste(clipboard, targetRange, special, cells) {
   if (clipboard.mode !== "cut") return true;
   const source = cutSources.get(clipboard);
   const sheet = state.model.sheets[clipboard.sourceSheetIndex];
@@ -3490,6 +3491,21 @@ function prepareCutPaste(clipboard, targetRange, special) {
   }
   if (!ensureEditableRangeForProtection(sheet, range, "切り取り")) return false;
   const destination = activeSheet();
+  const names = pasteSpecialModeWritesFormula(special?.mode ?? "all")
+    ? planMovedNames(state.model.definedNames, clipboard.sourceSheetIndex, state.activeSheetIndex, cells ?? clipboardCellEntries(clipboard))
+    : {};
+  if (names.conflict) {
+    const name = names.conflict;
+    const lang = document.documentElement.lang;
+    showMessageBox(lang.startsWith("zh")
+      ? `未移动单元格。目标工作表的局部名称“${name}”会覆盖同名的工作簿名称。请先重命名目标表中的局部名称。`
+      : lang.startsWith("en")
+        ? `Cells were not moved. Rename the local name “${name}” on the destination sheet first. It would override the workbook name used by the formula.`
+        : `セルを移動できません。移動先のシートの名前「${name}」が数式で使うブックの名前より優先されます。先に移動先のシートでこの名前を変更してください。`,
+      { title: "Cht WebSheet" });
+    return false;
+  }
+  source.localNames = names.locals;
   const plan = planTableMove(sheet, destination, range, targetRange, special, table =>
     isDeclaredTableRange(clipboard.sourceSheetIndex, table) ||
     (sheet !== destination && state.model.sheets.some(s => s.tables?.some(t =>
@@ -3530,7 +3546,7 @@ function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetInd
   const sourceSheet = state.model.sheets[sourceSheetIndex];
   const sourceRange = clipboard.sourceRange;
   const sameSheet = sourceSheetIndex === Number(targetSheetIndex);
-  const plan = cutSources.get(clipboard)?.plan;
+  const { plan, localNames } = cutSources.get(clipboard) || {};
   const restoreLocks = retainRangeLocks(sourceSheet, sourceRange);
 
   sourceSheet.merges = (sourceSheet.merges || []).filter((merge) => {
@@ -3553,6 +3569,7 @@ function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetInd
     targetSheetIndex: sourceSheetIndex,
     move: {
       tables: plan?.names,
+      localNames,
       from: { ...sourceRange, sheetIndex: sourceSheetIndex },
       to: { ...targetRange, sheetIndex: targetSheetIndex },
       sourceName: sourceSheet.name,
@@ -3675,7 +3692,7 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
     assumeNonEmpty: pasteSpecialModeWritesContent(special.mode),
     assumeFormula: pasteSpecialModeWritesFormula(special.mode) && clipboardHasFormula(clipboard),
   });
-  if (!prepareCutPaste(clipboard, targetRange, special)) return;
+  if (!prepareCutPaste(clipboard, targetRange, special, entriesByOffset.values())) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
   const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || special.mode === "columnWidths" || cutSheetIndexes.length;

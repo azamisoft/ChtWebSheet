@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Moving local names across worksheets
+
+After building, run `node --test scripts/tests/excel-moved-names.test.mjs`.
+
+- Cut formulas, their inputs, or both between sheets that define the same names with different values. Check edits, undo, redo, worksheet copies, renames, deletion and recreation in the grid and in exported and reopened workbooks.
+- An unqualified name bound to the source sheet must keep its original binding when its formula moves. If a destination name would shadow a workbook name, stop before clearing either range. Exercise parameters, quoted strings, explicit qualifiers and text passed to INDIRECT separately.
+- Compare fifteen endpoint expressions before and after a rename. Distinguish two explicitly qualified endpoints from a true 3D span, including absolute addresses and sheet names containing apostrophes.
+- Run independent cache-free Calc checks for moving formulas, editing inputs, moving inputs, moving both, copying and renaming. Check LET parameter shadowing and textual sheet-qualified INDIRECT in CWS and OOXML separately because Calc resolves those expressions differently.
+
 ## Deleted references in computed names and range expressions
 
 After building, run `node --test scripts/tests/excel-deleted-references.test.mjs`.

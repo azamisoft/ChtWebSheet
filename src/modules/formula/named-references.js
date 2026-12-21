@@ -76,6 +76,45 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
   });
 }
 
+// Classify only actual uses at the source. A sheet-local binding can
+// travel with a sheet qualifier. A bare workbook name shadowed by the
+// destination would require a file qualifier that cannot survive Save As.
+export function planMovedNames(definitions, from, to, cells) {
+  if (from === to || !definitions?.length) return {};
+  const locals = new Set();
+  const target = new Set();
+  const workbook = new Set();
+  for (const definition of definitions) {
+    if (!definition?.name || definition.hidden) continue;
+    const key = definition.name.toUpperCase();
+    if (definition.scope !== "sheet") workbook.add(key);
+    else if (definition.sheetIndex === from) locals.add(key);
+    else if (definition.sheetIndex === to) target.add(key);
+  }
+  const conflicts = new Set([...target].filter(key => workbook.has(key) && !locals.has(key)));
+  if (conflicts.size) {
+    for (const cell of cells) {
+      if (!cell?.formula) continue;
+      let conflict;
+      rewriteNames(cell.formula, (token, qualifier, key, scope, call) => {
+        if (!qualifier && !scope && !call && conflicts.has(key)) conflict ??= token;
+        return token;
+      });
+      if (conflict) return { conflict };
+    }
+  }
+  return { locals };
+}
+
+// A cut carries the referring sheet's local name, even when the target
+// has a definition with the same spelling. Do not qualify LET parameters,
+// function calls, strings, external qualifiers or structured fields.
+export function qualifyMovedNames(source, prefix, names) {
+  if (!names?.size || !source) return source;
+  return rewriteNames(source, (token, qualifier, key, scope, call) =>
+    !qualifier && !scope && !call && names.has(key) ? prefix + token : token);
+}
+
 // HF reserves the OFFSET prefix. Escape only lexical bindings, after
 // function expansion, so workbook and sheet names still resolve by name.
 export function escapeLocalNames(source) {

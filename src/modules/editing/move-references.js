@@ -1,3 +1,4 @@
+import { qualifyMovedNames } from "../formula/named-references.js";
 import { transformReferences } from "../formula/reference-transform.js";
 import { formulaReferenceTokensInText } from "../formula/dialogs-and-names.js";
 import { columnName, columnNumber } from "../ui/help-and-utilities.js";
@@ -26,7 +27,7 @@ function movedArea(body, { from, to, transpose }) {
 export function moveFormulaReferences(formula, move, owner, carried = false) {
   const { from, to, sourceName, targetName } = move;
   const originalOwner = carried ? from.sheetIndex : owner;
-  return transformReferences(formula, formulaReferenceTokensInText(formula), (token) => {
+  const result = transformReferences(formula, formulaReferenceTokensInText(formula), (token) => {
     const local = !token.sheetToken;
     const source = local
       ? originalOwner === from.sheetIndex
@@ -41,4 +42,7 @@ export function moveFormulaReferences(formula, move, owner, carried = false) {
         : quoteSheetNameForFormula(moved ? targetName : sourceName) + "!";
     return prefix + (moved || token.body);
   });
+  return carried && owner !== originalOwner
+    ? qualifyMovedNames(result, quoteSheetNameForFormula(sourceName) + "!", move.localNames)
+    : result;
 }
