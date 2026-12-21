@@ -1018,6 +1018,9 @@ function daysIgnoringYears(start, end) {
 
 function cellDisplayText(cell) {
   if (!cell) return "";
+  // A persisted display string may be the JS spelling of a logical value.
+  const scalar = cell.formula ? cell.cached : cell.raw;
+  if (typeof scalar === "boolean") return displayValue(scalar, cell.numFmt);
   // An explicit text cell is never a serial or a number, even with a date mask.
   if (!cell.formula && typeof cell.raw === "string" && cell.numFmt && cell.numFmt !== ";;;") return cell.raw;
   // ExcelJS cell.text is a stringification, not the formatted Excel value.

@@ -12,6 +12,7 @@ import {
   relsPath,
   relation,
   contentType,
+  xmlBoolean,
   xmlNumber,
   stringValue,
 } from "./excel-xml.js";
@@ -47,7 +48,7 @@ function cacheValue(c) {
   if (type === "str") return raw;
   const value = raw.trim();
   if (type === "e" && value) return { error: value };
-  if (type === "b" && /^(?:0|1|false|true)$/.test(value)) return value === "1" || value === "true";
+  if (type === "b") return xmlBoolean(value);
   if (type === "n") return xmlNumber(value);
 }
 

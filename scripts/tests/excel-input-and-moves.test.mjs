@@ -87,7 +87,7 @@ for (const mode of ["general", "external", "explicitText", "escaped"])
       const values = typed ? [...input.slice(0, 5), 1e10, -0.002, 42, 45292, 0.5, "ABC", 123, true] : input;
       const types = typed ? [16, 16, 16, 16, 16, 1, 1, 1, 1, 1, 2, 1, 4] : input.map(() => 2);
       const grid = typed
-        ? [...input.slice(0, 5), 1e10, -0.002, 42, "2024-01-01", "12:00", "ABC", 123, "true"]
+        ? [...input.slice(0, 5), 1e10, -0.002, 42, "2024-01-01", "12:00", "ABC", 123, true]
         : input;
       const result = {
         ...column("B", types),

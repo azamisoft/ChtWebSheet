@@ -36,6 +36,12 @@ export async function recalculate(cases) {
         const xml = await part.async("text");
         zip.file(part.name, xml.replace(/(<\/f>\s*)<v\b[^>]*>[^<]*<\/v>/g, "$1"));
       }
+      // With manual calculation, Calc can write zeroes for every missing
+      // result. Only the disposable copy should recalculate on opening.
+      const workbook = await zip.file("xl/workbook.xml").async("text");
+      zip.file("xl/workbook.xml", workbook.replace(
+        /(<(?:[\w.-]+:)?calcPr\b[^>]*?\bcalcMode\s*=\s*)["']manual["']/g, '$1"auto"',
+      ));
       const bytes = await zip.generateAsync({ type: "nodebuffer" });
       const { cells } = await inspect(bytes);
       for (const a of Object.keys(values)) {

@@ -772,7 +772,7 @@ function normalizeFormulaEngineFunctionName(name) {
 
 
 function cachedFormulaEngineValueForCell(cell) {
-  if (cell?.cached != null) return formulaEngineValueForCell(cell, cell.cached);
+  if (cell?.cached != null) return cell.formula ? cell.cached : formulaEngineValueForCell(cell, cell.cached);
   if (cell?.display != null) return formulaEngineValueForCell(cell, cell.display);
   return null;
 }

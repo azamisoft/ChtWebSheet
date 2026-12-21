@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Logical values and manual calculation
+
+Run `node --test scripts/tests/excel-logical-values.test.mjs` after building. The fixtures distinguish logical TRUE and FALSE from text with the same spelling, including quoted input, text formatting, F2 confirmation and clipboard operations. The tests check visible labels and the saved cell type separately.
+
+The manual calculation fixtures retain the old result across an edit and a save with `calcOnSave="0"`. Explicit calculation updates it. They cover both date systems, date styles on nonnumeric results, empty strings, errors, and fractional days below millisecond precision. A fault injection changes a saved logical result to a number and checks that cancelling the warning prevents the download.
+
+The independent Calc run clears formula caches and switches manual calculation to automatic in a temporary copy. It checks shared behavior only. Calc can treat a logical reference as a number depending on its format, so the browser and the exported XML have separate assertions for those cells.
+
 ## General format in narrow columns
 
 Run `node --test scripts/tests/excel-number-width.test.mjs` after building. Check the painted text, frozen cells and print preview with the actual font and column width. Narrow columns reduce displayed precision or use scientific notation. A column too narrow for a meaningful result shows hashes. Numeric text, explicit formats, wrapped cells and shrink-to-fit retain their own display rules. Verify that widening the column restores precision and that export and reopen preserve the underlying values and formulas.

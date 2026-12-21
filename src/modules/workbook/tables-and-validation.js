@@ -2590,7 +2590,8 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
       ...base,
       raw,
       cached: raw,
-      display: typeof raw === "number" && cell.numFmt ? displayValue(raw, cell.numFmt) : text || String(value),
+      display: typeof raw === "boolean" || (typeof raw === "number" && cell.numFmt)
+        ? displayValue(raw, cell.numFmt) : text || String(value),
     };
   }
 
@@ -2604,7 +2605,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
       raw: normalizedFormula,
       formula: normalizedFormula,
       cached,
-      display: text || displayValue(cached, cell.numFmt),
+      display: typeof cached === "boolean" ? displayValue(cached, cell.numFmt) : text || displayValue(cached, cell.numFmt),
     };
   }
 

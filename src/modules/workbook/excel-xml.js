@@ -32,6 +32,12 @@ export function stringValue(si) {
   );
 }
 
+export function xmlBoolean(value) {
+  const text = value?.trim();
+  if (text === "1" || text === "true") return true;
+  if (text === "0" || text === "false") return false;
+}
+
 // XML doubles do not accept JS-only literals such as 0x10, empty
 // strings or Infinity, even when Number() yields the expected result.
 export function xmlNumber(value) {

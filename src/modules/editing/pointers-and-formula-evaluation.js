@@ -2809,7 +2809,7 @@ function updateCellModel(sheet, row, col, content, options = {}) {
 
 
 function initialCellDisplayText(cell, content, isFormula) {
-  if (isFormula || content == null) return "";
+  if (isFormula || content == null || typeof content === "boolean") return "";
   if (cell?.numFmt && cellCanRecomputeDisplayText({ raw: content, cached: content, formula: null })) return "";
   return String(content);
 }
@@ -3073,6 +3073,7 @@ function getCellRawInput(sheet, row, col) {
   if (!cell) return "";
   if (cell.dataTableFormula) return cell.dataTableFormula;
   if (cell.formula) return cell.formula;
+  if (typeof cell.raw === "boolean") return displayValue(cell.raw);
   return cell.raw == null ? "" : String(formulaEngineValueForCell(cell, cell.raw));
 }
 
@@ -3082,7 +3083,7 @@ function getCellEditInput(sheet, row, col) {
   if (hiddenFormula(sheet,row,col)) return "";
   const rawInput = getCellRawInput(sheet, row, col);
   const cell = sheet?.cells?.[cellKey(row, col)];
-  if (!cell || typeof cell.raw === "string" || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
+  if (!cell || typeof cell.raw === "string" || typeof cell.raw === "boolean" || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
   const serial = dateSerialFromPersistedValue(cell.raw, cell.numFmt)
     ?? dateSerialFromPersistedValue(cell.cached, cell.numFmt);
   return serial == null ? rawInput : displayValue(serial, cell.numFmt);
@@ -3142,7 +3143,7 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
   if (state.model?.calcProperties?.calcMode === "manual" && cell.cached != null) {
-    return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayValue(cell.cached, cell.numFmt);
+    return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayCalculatedValue(cell.cached, cell.numFmt);
   }
   try {
     if (state.hf && sheetId != null && !trustedCalculation(state.hf, {sheet:sheetId,row:row-1,col:col-1}, state.model))

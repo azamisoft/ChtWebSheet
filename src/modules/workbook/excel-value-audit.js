@@ -4,7 +4,7 @@ import { invalidFunctionSpelling, functionSpelling } from "../formula/function-s
 import { editDifference, editIntent } from "./edit-intent.js";
 import { numericText } from "../formula/numeric-text.js";
 import { storedScalar } from "./cell-content.js";
-import { child, children, descendants, stringValue, xml, xmlNumber } from "./excel-xml.js";
+import { child, children, descendants, stringValue, xml, xmlBoolean, xmlNumber } from "./excel-xml.js";
 
 // Read only cells we care about. Source sheetData can contain millions of
 // unrelated numeric cells, and workbook metadata is already parsed separately.
@@ -17,24 +17,45 @@ function visitCells(source, wanted, visit, other) {
   }
 }
 
-export function rememberSerials(sheet, source, columnName, dateFormat, mac, toModel) {
-  const dates = new Map();
+// ExcelJS parses booleans with parseInt and may convert a formula result
+// to Date solely because of its style. Read the declared scalar before
+// creating the engine. A formula cache is always in the workbook's epoch.
+export function restoreWorksheetScalars(sheet, source, columnName, dateFormat, mac, toModel, warnings) {
+  const wanted = new Map();
   for (const cell of Object.values(sheet.cells || {})) {
-    if (!cell.formula && typeof cell.raw === "number" && dateFormat(cell.numFmt))
-      dates.set(columnName(cell.col) + cell.row, cell);
+    const value = cell.formula ? cell.cached : cell.raw;
+    if (typeof value === "boolean" || (cell.formula && value == null) ||
+        ((cell.formula || typeof value === "number") && dateFormat(cell.numFmt)))
+      wanted.set(columnName(cell.col) + cell.row, cell);
   }
-  if (!dates.size) return;
-  visitCells(source, dates, (key, attrs, body) => {
-    if (/\bt\s*=\s*["'](?!n["'])/.test(attrs)) return;
-    const v = /<(?:[\w.-]+:)?v\b[^>]*>([^<]+)</.exec(body)?.[1];
-    if (!v?.trim() || !Number.isFinite(+v)) return;
-    const cell = dates.get(key);
-    // ExcelJS has already passed the value through a JS Date. Restore the
-    // original fractional day before display, filtering and clipboard reads.
-    const raw = toModel(+v, cell.numFmt, mac);
-    if (cell.cached === cell.raw) cell.cached = raw;
-    cell.raw = raw;
-    cell.excelSerial = { value: +v, raw, format: cell.numFmt, mac };
+  if (!wanted.size) return;
+  visitCells(source, wanted, (key, attrs, body) => {
+    const cell = wanted.get(key);
+    const type = /\bt\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1] || "n";
+    const match = /<(?:[\w.-]+:)?v\b[^>]*?(?:\/>|>([^<]*)<)/.exec(body);
+    if (!match) return;
+    const text = match[1] ?? "";
+    const v = text.includes("&") ? xml("<v>" + text + "</v>").textContent : text;
+    let value;
+    if (type === "b") value = xmlBoolean(v);
+    else if (cell.formula && type === "str") value = v;
+    else if (cell.formula && type === "e" && v.trim()) value = { error: v.trim() };
+    else if (type === "n" && v.trim()) value = xmlNumber(v);
+    else return;
+    if (value === undefined) {
+      warnings.push("loss");
+      value = cell.formula ? null : { error: "#VALUE!" };
+    }
+    if (!cell.formula) {
+      if (typeof value === "number") {
+        const raw = toModel(value, cell.numFmt, mac);
+        cell.excelSerial = { value, raw, format: cell.numFmt, mac };
+        value = raw;
+      }
+      cell.raw = value?.error ?? value;
+    }
+    cell.cached = value;
+    cell.display = "";
   });
 }
 
@@ -93,7 +114,7 @@ function valueMatches(node, expected, strings) {
   const type = node.getAttribute("t") || "n";
   const value = child(node, "v")?.textContent;
   if (typeof expected === "number") return type === "n" && xmlNumber(value) === expected;
-  if (typeof expected === "boolean") return type === "b" && value === (expected ? "1" : "0");
+  if (typeof expected === "boolean") return type === "b" && xmlBoolean(value) === expected;
   if (typeof expected === "string") {
     if (type === "s" || type === "inlineStr") {
       const si = type === "s" ? (/^\d+$/.test(value) && strings[+value]) : child(node, "is");

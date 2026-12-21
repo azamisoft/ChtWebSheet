@@ -2,7 +2,7 @@ import { modelLiteral } from "./typed-values.js";
 import { excelWorksheetDataValidationsXml } from "./export-model-and-measurement.js";
 import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
 import { spillFor } from "../formula/excel-arrays.js";
-import { rememberSerials, verifyValueSemantics } from "./excel-value-audit.js";
+import { restoreWorksheetScalars, verifyValueSemantics } from "./excel-value-audit.js";
 import {verifyExportedStyles} from "./excel-style-audit.js";
 import { explicitTableData } from "./table-identity.js";
 import { excelFunctionNames } from "../formula/excel-functions.js";
@@ -151,7 +151,7 @@ export async function captureExcelParts(buffer, model, theme) {
       readPermissions(sheet,root);
       sheet.excelMetadata = readSheetMetadata(root, fonts);
       captureProperties(sheet, text);
-      rememberSerials(sheet, text, columnName, isDateFormat, workbookUses1904DateSystem(model), modelLiteral);
+      restoreWorksheetScalars(sheet, text, columnName, isDateFormat, workbookUses1904DateSystem(model), modelLiteral, warnings);
       // ExcelJS reads a link's target but discards its tooltip.
       for (const link of children(child(root,"hyperlinks"),"hyperlink")) {
         if (!link.hasAttribute("tooltip")) continue;
@@ -389,7 +389,9 @@ export async function writeExcelParts(zip, model, report, newPivots) {
       },
       expectedCache(sheet, cell) {
         // Manual calculation may intentionally retain an older result.
-        if (model.calcProperties?.calcMode === "manual" || cell.dataTableFormula) return;
+        if (cell.dataTableFormula) return;
+        if (model.calcProperties?.calcMode === "manual" && model.calcProperties.calcOnSave === false)
+          return cell.cached ?? undefined;
         return liveFormulaResult(sheet, getSheetId(sheet.name), cell, {});
       },
       expectedSerial(cell) {
