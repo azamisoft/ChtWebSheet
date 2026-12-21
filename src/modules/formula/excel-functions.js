@@ -6,7 +6,8 @@ import { integerBoundary } from "./excel-arithmetic.js";
 import { registerDataFunctions } from "./excel-data-functions.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import { registerTracking, resetFormulaReads } from "./calculation-state.js";
-import { mapsArgument, matrixFunction, referenceCall, spillOperand } from "./reference-compiler.js";
+import { namedOperand } from "./named-references.js";
+import { mapsArgument, matrixFunction, referenceCall, referenceProducer, spillOperand } from "./reference-compiler.js";
 import { calculationError, errorCode, unwrapArgument } from "./excel-values.js";
 import { roundDecimal } from "./display-precision.js";
 import { exportSpillReferences } from "./excel-references.js";
@@ -41,7 +42,11 @@ function mappedArray(node, input = false) {
   // whole-range inputs do not give a scalar result a spill identity.
   if (name && arg.args?.some((child, i) =>
     (selectorSlot(name, i) || mapsArgument(name, i)) && mappedArray(child, true))) return true;
+  // An explicitly sized OFFSET or computed address can collapse to one
+  // element under arithmetic. Reductions stop the walk above this point.
   return input && (name === "CWSSPILL" ||
+    (name === "CWSOFFSET" && arg.args.length > 3) ||
+    (name === "INDIRECT" && unwrapArgument(arg.args[0])?.type !== "STRING") ||
     ["ARRAY", "CELL_RANGE", "ROW_RANGE", "COLUMN_RANGE"].includes(arg?.type));
 }
 
@@ -203,7 +208,9 @@ export function registerExcelFunctions(Plugin, api) {
         if (result?.data) return finish(result.data);
         // HyperFormula unwraps a 1x1 range. Preserve the spill identity
         // after a resize, without turning scalar references into arrays.
-        if (mappedArray(ast.args[0])) {
+        const master = sheet?.cells?.[address.row + 1 + ":" + (address.col + 1)];
+        const namedRange = namedOperand(master?.formula) && referenceProducer(unwrapArgument(ast.args[0])?.procedureName);
+        if (namedRange || mappedArray(ast.args[0])) {
           if (!(result instanceof CellError)) return finish([[result]]);
           // Keep an error master for export, but no live range for A1#.
           remember?.(null);
@@ -212,7 +219,6 @@ export function registerExcelFunctions(Plugin, api) {
         // An imported reference array may temporarily collapse to one
         // cell (including an error). Keep its master, never its old tail.
         // Ordinary scalar formulas and blocked spills keep their own rules.
-        const master = sheet?.cells?.[address.row + 1 + ":" + (address.col + 1)];
         const imported = master?.excelArray && master.excelArray.formula === master.formula;
         if (spillOperand(master?.formula) && (imported || !(result instanceof CellError))) return finish([[result]]);
         if (imported && referenceCall(master.formula)) return finish([[result]]);

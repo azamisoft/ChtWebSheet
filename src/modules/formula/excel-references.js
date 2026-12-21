@@ -1,3 +1,4 @@
+import { escapeLocalNames } from "./named-references.js";
 import { structuredReferenceTokenAt } from "../workbook/table-identity.js";
 import { boundService } from "./excel-data-functions.js";
 import { graphArrayCall, containsMatrixCall } from "./reference-compiler.js";
@@ -101,8 +102,6 @@ export function compileFunctions(source, model, index) {
             (/^\s*\)/.test(formula.slice(offset + token.length)) ? "" : ",")
           );
         }
-        if (/^OFFSET./i.test(name) && !paren && formula[offset + token.length] !== "!")
-          return "CWSVAR_" + name + (paren || "");
         const binding = paren && boundService(key, model);
         if (binding) return binding;
         if (paren && key === "ANCHORARRAY") return "CWSSPILL(";
@@ -111,7 +110,7 @@ export function compileFunctions(source, model, index) {
       },
     );
   };
-  const expanded = expand(source, new Set());
+  const expanded = escapeLocalNames(expand(source, new Set()));
   const result = /LAMBDA/i.test(expanded) ? immediateCalls(expanded) : expanded;
   // Dynamic dimensions are only known after the inner expression runs.
   if (

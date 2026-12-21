@@ -34,6 +34,8 @@ export function referenceOwner(graph, at) {
 }
 
 export function observeReference(graph, at, start, h, w) {
+  // A scalar named expression has no editable worksheet address.
+  if (at.sheet < 0) return false;
   const tracker = run(graph),
     key = id(at);
   let entry = tracker.pending.get(key);
@@ -55,14 +57,44 @@ export function observeReference(graph, at, start, h, w) {
   entry.refs.add(prefix + label(start.row, start.col) + end);
 }
 
+// The cell supplies only the *name*. A compiled workbook definition can
+// depend on selector cells as well as its current rectangle. Install that
+// expression as a graph argument and resolve its address on the next pass.
+// Never parse formula text supplied by an INDIRECT argument.
+export function observeNamedReference(graph, at, expression, resolve) {
+  if (at.sheet < 0) return;
+  const tracker = run(graph), key = id(at);
+  let entry = tracker.pending.get(key);
+  if (!entry) tracker.pending.set(key, (entry = { at, refs: new Set() }));
+  entry.names ??= new Set();
+  entry.names.add(expression);
+  const binding = tracker.bound.get(key);
+  const index = binding?.names?.get(expression);
+  const node = binding?.args?.[index];
+  if (!node || binding.resolving.has(expression)) return;
+  binding.resolving.add(expression);
+  try {
+    return resolve(node);
+  } finally {
+    binding.resolving.delete(expression);
+  }
+}
+
 export function registerTracking(Plugin, any) {
   Plugin.prototype.tracked = function (ast, context) {
     const at = context.formulaAddress,
       tracker = run(this.dependencyGraph);
     tracker.pending.set(id(at), { at, refs: new Set() });
-    // The remaining arguments are graph edges only. Evaluating those
-    // arguments as data would read error cells in otherwise unused branches.
-    return this.evaluateAst(ast.args[0], context);
+    // Expose only the requested reference AST for this evaluation.
+    // Evaluating unused arguments as data would also read unused errors.
+    const binding = tracker.bound.get(id(at));
+    if (!binding?.names) return this.evaluateAst(ast.args[0], context);
+    binding.args = ast.args;
+    try {
+      return this.evaluateAst(ast.args[0], context);
+    } finally {
+      delete binding.args;
+    }
   };
   return {
     method: "tracked",
@@ -197,9 +229,11 @@ export function settleReferences(hf) {
     const pending = tracker.pending;
     tracker.pending = new Map();
     const changes = [];
-    for (const [key, { at, refs }] of pending) {
+    for (const [key, { at, refs, names }] of pending) {
       const previous = tracker.bound.get(key);
-      const signature = [...refs].sort().join(",");
+      const ordered = [...refs].sort();
+      const expressions = names ? [...names].sort() : [];
+      const signature = ordered.concat(expressions).join(",");
       if ((previous?.signature ?? "") === signature) continue;
       const source = previous?.source ?? hf.getCellFormula(at);
       if (!source) continue;
@@ -209,7 +243,13 @@ export function settleReferences(hf) {
         continue;
       }
       seen.get(key).add(signature);
-      tracker.bound.set(key, { source, signature, at, refs });
+      const binding = { source, signature, at, refs };
+      if (expressions.length) {
+        // Argument zero is the original formula, followed by range edges.
+        binding.names = new Map(expressions.map((ref, i) => [ref, ordered.length + i + 1]));
+        binding.resolving = new Set();
+      }
+      tracker.bound.set(key, binding);
       changes.push([at, signature ? "=CWSTRACK(" + source.slice(1) + "," + signature + ")" : source]);
     }
     if (!changes.length) break;

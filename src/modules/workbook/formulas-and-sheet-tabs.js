@@ -1,10 +1,10 @@
-import { compileDefinedNames, indexNamedAddresses } from "../formula/named-references.js";
+import { compileDefinedNames, indexNamedAddresses, namedArea } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
 import { tableKey, transformTableReferences, structuredReferenceTokenAt } from "./table-identity.js";
 import { workbookLiteral } from "./typed-values.js";
 import {compileReferenceSets} from "../formula/reference-sets.js";
 import { configureRounding } from "../formula/excel-arithmetic.js";
-import { compileReferenceCall, dynamicRanges, engineLiterals, graphArrayCall, referenceCall, singleReference } from "../formula/reference-compiler.js";
+import { compileReferenceCall, containsReferenceCall, dynamicRanges, engineLiterals, graphArrayCall, referenceCall, referenceProducer, singleReference } from "../formula/reference-compiler.js";
 import { precisionInput } from "../formula/display-precision.js";
 import { storedFormula, storedScalar, engineLiteral } from "./cell-content.js";
 import { workbookStructureLocked } from "../workbook/write-policy.js";
@@ -944,6 +944,9 @@ function applyDefinedNamesToFormulaEngine(hf, model, definedNameAliases = formul
   (model.definedNames || []).forEach((definition) => {
     if (!definition?.name || definition.hidden || /^=?\s*(?:_xlfn\.)?LAMBDA\s*\(/i.test(definition.refersTo)) return;
     const engineName = definedNameAliases.byKey.get(definedNameEngineKey(definition)) || definition.name;
+    // Reference names are compiled in the consuming worksheet. Registering
+    // them again would evaluate dynamic reads on HF's virtual name sheet.
+    if (definedNameAliases.expressions.has(engineName.toUpperCase())) return;
     const expression = definedNameExpressionForFormulaEngine(definition.refersTo, definedNameAliases, definition.sheetIndex, model);
     if (!expression) return;
     const scope = undefined;
@@ -998,7 +1001,20 @@ function formulaEngineDefinedNameAliases(model) {
       aliases.byName.set(key, engineName);
     }
   });
-  aliases.addresses = indexNamedAddresses(aliases);
+  aliases.addresses = indexNamedAddresses(aliases, (raw, index, expand) => {
+    const source = formulaEngineStripOuterParentheses(raw);
+    if (/^(?:_xlfn\.)?LAMBDA\s*\(/i.test(source)) return null;
+    const refs = expandReferences(excelFunctionNames("=" + source), model);
+    const structured = translateStructuredReferencesForFormulaEngine(refs, model, index);
+    const body = compileFunctions(expand(structured.slice(1)), model, index);
+    const result = resolveFormulaReferences("=" + body, model, index, aliases, {}).slice(1);
+    const call = /^([a-z]+)\s*\(/i.exec(result);
+    if (call && referenceProducer(call[1].toUpperCase()) &&
+        formulaEngineFindClosingParen(result, call[0].length - 1) === result.length - 1)
+      return result;
+    if (namedArea(result)) return result;
+    return containsReferenceCall(result) ? { expression: result } : null;
+  });
   return aliases;
 }
 
@@ -1012,7 +1028,7 @@ function definedNameEngineKey(definition) {
 
 function hyperFormulaSafeDefinedName(name, index, usedGeneratedAliases) {
   const text = String(name || "");
-  if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(text) && !isCellReference(text)) return text;
+  if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(text) && !isCellReference(text) && !/^OFFSET/i.test(text)) return text;
   return generatedFormulaEngineDefinedName(index, usedGeneratedAliases);
 }
 
@@ -1643,6 +1659,17 @@ function formulaEngineLastSheetBangIndex(expression) {
 
 
 
+function resolveFormulaReferences(definedNames, model, sheetIndex, aliases, options) {
+  // Resolve static INDEX/OFFSET geometry first. A bare reference belongs
+  // to the formula's sheet, regardless of which tab is currently active.
+  const staticRefs = rewriteStaticFormulaReferences(definedNames, {
+    row: options.row, col: options.col, model, names: aliases.references,
+  });
+  const sets = compileReferenceSets(staticRefs, decodeRange, columnName,
+    model?.sheets?.[sheetIndex]?.name, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
+  return dynamicRanges(sets, formulaEngineFindClosingParen);
+}
+
 function translateFormulaForFormulaEngine(formula, options = {}) {
   if (typeof formula !== "string" || !formula.startsWith("=")) return formula;
   const model = options.model || state.model;
@@ -1651,14 +1678,7 @@ function translateFormulaForFormulaEngine(formula, options = {}) {
   const structured = translateStructuredReferencesForFormulaEngine(normalized, model, sheetIndex, { row: options.row, col: options.col });
   const aliases = options.definedNameAliases || formulaEngineDefinedNameAliases(model);
   const definedNames = translateDefinedNamesForFormulaEngine(structured, aliases, sheetIndex);
-  // Resolve static INDEX/OFFSET geometry first. A bare reference belongs
-  // to the formula's sheet, regardless of which tab is currently active.
-  const staticRefs = rewriteStaticFormulaReferences(definedNames, {
-    row: options.row, col: options.col, model, names: aliases.references,
-  });
-  const sets = compileReferenceSets(staticRefs, decodeRange, columnName,
-    model?.sheets?.[sheetIndex]?.name, EXCEL_MAX_ROWS, EXCEL_MAX_COLS);
-  const rewritten = dynamicRanges(sets, formulaEngineFindClosingParen);
+  const rewritten = resolveFormulaReferences(definedNames, model, sheetIndex, aliases, options);
   // A formula consisting only of a reference materializes a missing source
   // as numeric zero. ISBLANK(source) still sees the real empty cell.
   const body = formulaEngineStripOuterParentheses(rewritten.slice(1));

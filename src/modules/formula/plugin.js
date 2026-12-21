@@ -8,13 +8,14 @@ import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLooku
 import { branchResult, conditionalResult } from "./conditional-arrays.js";
 import { databaseFunction } from "./database.js";
 import { separatedNumber } from "./numeric-text.js";
-import { observeFormulaIdentity, observeReference, referenceOwner } from "./calculation-state.js";
+import { observeFormulaIdentity, observeNamedReference, observeReference, referenceOwner } from "./calculation-state.js";
 import { FunctionArgumentType } from "hyperformula";
 import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
 import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
 import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
-import { validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
-import { indirectArea, matrixFunction } from "./reference-compiler.js";
+import { formulaEngineDefinedNameAliases, validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
+import { namedAddress, namedArea } from "./named-references.js";
+import { engineLiterals, indirectArea, matrixFunction } from "./reference-compiler.js";
 import { calculationError, referenceArgument, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
 import { roundDisplayed } from "./display-precision.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -319,6 +320,9 @@ export function registerExcelMatch(engine) {
     engine.registerFunction(name, ExcelCalendar);
   }
 }
+
+// Each rebuilt graph has its own sheet order, table geometry and names.
+const indirectNames = new WeakMap();
 
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
@@ -2259,13 +2263,32 @@ function createWebSheetFormulaPluginClass() {
       const model = state.model;
       const sheets = model?.sheets || [];
       const sheetIndex = sheets.findIndex(sheet => sheet.name === sheetName);
+      const tools = { columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS };
       const range = indirectArea(refText, a1, {
         model, sheetIndex, row: origin.row + 1, col: origin.col + 1,
       }, {
-        columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
-        lookupName: (name, index) => validationDefinedName(name, sheets[index])
-          ? decodeFormulaRangeForSheet(name, sheets[index], index) : null,
+        ...tools,
+        lookupName: (name, index) => {
+          if (!validationDefinedName(name, sheets[index])) return null;
+          if (!indirectNames.has(graph)) indirectNames.set(graph, formulaEngineDefinedNameAliases(model));
+          const source = namedAddress(indirectNames.get(graph), index, name);
+          if (!source) return decodeFormulaRangeForSheet(name, sheets[index], index);
+          if (namedArea(source)) return indirectArea(source, true, { model, sheetIndex: index }, tools);
+          return { expression: source };
+        },
       });
+      if (range?.expression) {
+        const pos = observeNamedReference(graph, referenceOwner(graph, origin),
+          "(" + engineLiterals(range.expression) + ")",
+          node => referencePosition(this, node, interpreterState));
+        if (pos instanceof CellError) return pos;
+        if (!pos) return webSheetFormulaError(ErrorType.REF);
+        if (range.spill) {
+          if (pos.height !== 1 || pos.width !== 1) return webSheetFormulaError(ErrorType.REF);
+          return this.spillAt(pos, shape);
+        }
+        return graphRectangle(this, interpreterState, pos, pos.height ?? 1, pos.width ?? 1, shape);
+      }
       const target = range && graph.sheetMapping.getSheetId(sheets[range.sheetIndex]?.name);
       if (target == null) return webSheetFormulaError(ErrorType.REF);
       const start = { sheet: target, row: range.top - 1, col: range.left - 1 };

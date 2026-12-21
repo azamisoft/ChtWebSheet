@@ -24,29 +24,47 @@ function lookup(aliases, scope, qualifier, key) {
   return aliases.bySheetName.get(scope)?.get(key) ?? aliases.byName.get(key);
 }
 
-// Resolve names that point to other names, keeping constants and cycles on
-// the regular named-expression path. Alias keys are unique across sheets.
-export function indexNamedAddresses(aliases) {
+export const namedArea = (text) => a1.test(text);
+
+export function namedOperand(formula) {
+  if (typeof formula !== "string" || !formula.startsWith("=")) return false;
+  const name = formula.slice(1).trim();
+  return operand.test(name) && !namedArea(name);
+}
+
+// Bind each reference in its own scope before substituting it into a
+// reader. Keep constants, arithmetic, and cycles on the scalar name path.
+export function indexNamedAddresses(aliases, compile) {
   const addresses = new Map();
-  for (const key of aliases.references.keys()) {
-    let current = key;
-    const seen = new Set();
-    while (!seen.has(current)) {
-      seen.add(current);
-      const expression = aliases.references.get(current)?.trim();
-      if (!expression) break;
-      if (a1.test(expression)) {
-        addresses.set(key, expression);
-        break;
-      }
-      const match = operand.exec(expression);
-      if (!match) break;
-      const alias = lookup(aliases, aliases.scopes.get(current), match[1], match[2].toUpperCase());
-      if (!alias) break;
-      current = alias.toUpperCase();
-    }
+  // A consumer such as SUM(INDIRECT(...)) needs the same graph edges,
+  // but must not become an address accepted by another INDIRECT.
+  const expressions = aliases.expressions = new Map();
+  const visited = new Set();
+  function resolve(key) {
+    if (visited.has(key)) return expressions.get(key);
+    visited.add(key);
+    const raw = aliases.references.get(key)?.trim();
+    if (!raw) return;
+    const index = aliases.scopes.get(key);
+    const expand = (expression) => rewriteNames(expression, (token, qualifier, name, scope, call) => {
+      if (scope || call) return token;
+      const alias = lookup(aliases, index, qualifier, name);
+      return alias ? (resolve(alias.toUpperCase()) ?? alias) : token;
+    });
+    const value = a1.test(raw) ? raw : compile ? compile(raw, index, expand) : expand(raw);
+    if (!value || (!compile && !a1.test(value))) return;
+    if (typeof value === "string") addresses.set(key, value);
+    const body = addresses.get(key) ?? "(" + value.expression + ")";
+    expressions.set(key, body);
+    return body;
   }
+  for (const key of aliases.references.keys()) resolve(key);
   return addresses;
+}
+
+export function namedAddress(aliases, index, name) {
+  const key = lookup(aliases, index, null, name.toUpperCase());
+  return key && aliases.addresses.get(key.toUpperCase());
 }
 
 export function compileDefinedNames(source, aliases, sheetIndex) {
@@ -54,8 +72,16 @@ export function compileDefinedNames(source, aliases, sheetIndex) {
   return rewriteNames(source, (token, qualifier, key, scope, call) => {
     if (scope || call) return token;
     const alias = lookup(aliases, sheetIndex, qualifier, key);
-    return alias ? (aliases.addresses.get(alias.toUpperCase()) ?? alias) : token;
+    return alias ? ((aliases.expressions ?? aliases.addresses).get(alias.toUpperCase()) ?? alias) : token;
   });
+}
+
+// HF reserves the OFFSET prefix. Escape only lexical bindings, after
+// function expansion, so workbook and sheet names still resolve by name.
+export function escapeLocalNames(source) {
+  if (!/OFFSET./i.test(source)) return source;
+  return rewriteNames(source, (token, qualifier, key, scope) =>
+    scope && /^OFFSET./.test(key) ? "CWSVAR_" + token : token);
 }
 
 // Excel stores LAMBDA declarations and references with _xlpm. Keep

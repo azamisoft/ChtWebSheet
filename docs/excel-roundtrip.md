@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Computed Excel names and text-selected ranges
+
+After building, run `node --test scripts/tests/excel-computed-names.test.mjs`.
+
+- Compare nine ranges as defined names, inline formulas and text selected by `INDIRECT`. Include a table column, an Excel spill anchor, an alias chain, `OFFSET`, an `INDEX` endpoint and a text-built address. Change the height from three to one to five, edit a source value and shrink back to three. Check display, original definitions and formulas, typed caches, retired followers, single-cell spill identity and reopened values at each step. Put the named range on either side of an operator and compare with a scalar reduction.
+- Change two independent selectors in a single formula. Switch sheets and sources, select an unknown name or an expression supplied as text, and recover. Distinguish references from scalar consumers even when the latter contain `INDIRECT`. Cover same-spelling local names, shadowing, cycles and identifiers starting with OFFSET.
+- Block a spill with an existing value. Cancel the warning, explicitly save without an invalid cache, reopen, remove the obstacle and undo/redo. Check nine aggregation and size results with LibreOffice Calc after removing the formula caches. This independent subset does not cover spill semantics or desktop Excel.
+
 ## Resolved names, table fields and range endpoints
 
 After building, run `node --test scripts/tests/excel-{resolved-arrays,named-finance,table-references,spill-boundaries}.test.mjs`.

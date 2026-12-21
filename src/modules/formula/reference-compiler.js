@@ -16,6 +16,10 @@ const producers = new Set(["CWSEXTERNAL", "CWSINDEX", "CWSOFFSET", "CWSRANGE", "
 const referencePattern = "(?:" + [...producers].join("|") + ")\\s*\\(";
 const referenceStart = new RegExp("^" + referencePattern, "i");
 const referenceAnywhere = new RegExp("\\b" + referencePattern, "i");
+export function containsReferenceCall(text) {
+  return referenceAnywhere.test(text.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, ""));
+}
+
 export function referenceProducer(name) {
   return producers.has(name);
 }
@@ -95,7 +99,8 @@ function rangeOperand(text, spillOnly = false) {
           // A colon with a calculated endpoint has already become a
           // reference-producing call by the final graph compilation pass.
           const name = token.slice(0, -1).trim().toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, "");
-          if (name === "CWSRANGE" || mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
+          if (["CWSRANGE", "CWSOFFSET", "CWSINDEX", "INDIRECT"].includes(name) ||
+              mappedMetadata(name)?.parameters?.some(mappedParameter)) return true;
         }
       }
       depth++;
