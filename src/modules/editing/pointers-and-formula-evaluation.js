@@ -1,3 +1,4 @@
+import { reshapeArray } from "../formula/array-reshape.js";
 import { matrixFormula } from "../formula/array-context.js";
 import { textSplitFormulaMatrix } from "../formula/text-delimiters.js";
 import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
@@ -138,6 +139,7 @@ import {
 } from "../formula/autocomplete.js";
 import {
   webSheetFormulaError,
+  webSheetFormulaNumber,
 } from "../formula/calculations.js";
 import {
   activeFormulaReferenceEditor,
@@ -241,9 +243,7 @@ import {
   chooseRowsFormulaMatrix,
   displayValue,
   displayWorkbookNumber,
-  dropFormulaMatrix,
   excelCompatibleFormulaValue,
-  expandFormulaMatrix,
   filterFormulaMatrix,
   forceSyncHorizontalScrollbarFromHost,
   formulaFilterIncludeMatrix,
@@ -261,7 +261,6 @@ import {
   shouldHideZeroValueForSheet,
   sortByFormulaMatrix,
   sortFormulaMatrix,
-  takeFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   transposeFormulaMatrix,
@@ -269,8 +268,6 @@ import {
   updateHorizontalScrollbar,
   visibleGridRange,
   vstackFormulaMatrices,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
 import {
   applyTableEditBehaviors,
@@ -3435,25 +3432,10 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
     }
     return { supported: true, data: sortByFormulaMatrix(sourceData, descriptors) };
   }
-  if (name === "TAKE") {
-    return {
-      supported: true,
-      data: takeFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-      ),
-    };
-  }
-  if (name === "DROP") {
-    return {
-      supported: true,
-      data: dropFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-      ),
-    };
+  if (["TAKE", "DROP", "WRAPROWS", "WRAPCOLS", "EXPAND"].includes(name)) {
+    const params = args.slice(1).map((arg) => formulaArgumentScalarValue(arg, sheet, sheetIndex));
+    const result = reshapeArray(name, sourceData, params, webSheetFormulaNumber);
+    return { supported: true, data: Array.isArray(result) ? result : [[result]] };
   }
   if (name === "CHOOSEROWS") {
     return { supported: true, data: chooseRowsFormulaMatrix(sourceData, args.slice(1).map((arg) => formulaArgumentNumberValue(arg, sheet, sheetIndex, 0))) };
@@ -3478,37 +3460,6 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
         sourceData,
         formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
         formulaArgumentBoolean(args[2], false),
-      ),
-    };
-  }
-  if (name === "WRAPROWS") {
-    return {
-      supported: true,
-      data: wrapRowsFormulaMatrix(
-        flattenFormulaMatrix(sourceData),
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 1),
-        args[2] == null ? "#N/A" : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
-      ),
-    };
-  }
-  if (name === "WRAPCOLS") {
-    return {
-      supported: true,
-      data: wrapColsFormulaMatrix(
-        flattenFormulaMatrix(sourceData),
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 1),
-        args[2] == null ? "#N/A" : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
-      ),
-    };
-  }
-  if (name === "EXPAND") {
-    return {
-      supported: true,
-      data: expandFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-        args[3] == null ? "#N/A" : formulaArgumentScalarValue(args[3], sheet, sheetIndex),
       ),
     };
   }

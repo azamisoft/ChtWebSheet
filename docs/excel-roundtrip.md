@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Reshaping dynamic arrays
+
+Run `node --test scripts/tests/excel-reshape.test.mjs` after building. Compare rendered values, types, stored array bounds and dependent formulas on both sides of each save.
+
+- [WRAPROWS](https://support.microsoft.com/en-us/excel/functions/wraprows-function) and [WRAPCOLS](https://support.microsoft.com/en-us/excel/functions/wrapcols-function) accept vectors. A two-dimensional block returns `#VALUE!` and a count below one returns `#NUM!`. The count caps each group. An oversized count leaves a single group without padding. Check for occupied cells inside and just outside the resulting range.
+- Preserve omitted row and column arguments in [TAKE](https://support.microsoft.com/en-us/excel/functions/take-function), [DROP](https://support.microsoft.com/en-us/excel/functions/drop-function) and [EXPAND](https://support.microsoft.com/en-us/excel/functions/expand-function). Check explicit zero separately, including `TAKE(A1:A4,0)` and the same zero supplied by a blank reference. Test negative offsets, oversized dimensions and missing cells with typed padding.
+- Resize both orientations, invalidate the count, undo, redo and restore. Stale followers must disappear. Reject corrupted array bounds, formulas and follower values at export.
+- Independently recalculate the nested scalar formulas in Calc with their caches cleared. Two additional width and height checks use the documented Excel result. Calc 26.8 alpha pads oversized groups in those cases. Recheck those dimensions in desktop Excel together with error-valued sources and padding.
+
 ## LAMBDA results and array ownership
 
 Run `node --test scripts/tests/excel-lambda-arrays.test.mjs` after building. Open the exported workbook again after every edit. Compare the result types, formula text, cached values and array references with the live worksheet.

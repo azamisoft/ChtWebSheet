@@ -609,34 +609,6 @@ function filterFormulaMatrix(data, include, ifEmptyValue = undefined) {
 
 
 
-function takeFormulaMatrix(data, rows, columns = undefined) {
-  const normalized = normalizeFormulaMatrix(data);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const rowCount = Math.trunc(Number(rows));
-  const colCount = columns == null ? width : Math.trunc(Number(columns));
-  if (!rowCount || !colCount) return [[calculationError()]];
-  const selectedRows = rowCount > 0 ? normalized.slice(0, rowCount) : normalized.slice(Math.max(0, height + rowCount));
-  return selectedRows.map((row) => (colCount > 0 ? row.slice(0, colCount) : row.slice(Math.max(0, width + colCount))));
-}
-
-
-
-function dropFormulaMatrix(data, rows, columns = undefined) {
-  const normalized = normalizeFormulaMatrix(data);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const rowDrop = Math.trunc(Number(rows) || 0);
-  const colDrop = columns == null ? 0 : Math.trunc(Number(columns) || 0);
-  let rowsData = normalized;
-  if (rowDrop > 0) rowsData = rowsData.slice(Math.min(height, rowDrop));
-  if (rowDrop < 0) rowsData = rowsData.slice(0, Math.max(0, height + rowDrop));
-  let result = rowsData;
-  if (colDrop > 0) result = rowsData.map((row) => row.slice(Math.min(width, colDrop)));
-  if (colDrop < 0) result = rowsData.map((row) => row.slice(0, Math.max(0, width + colDrop)));
-  return result.length && Math.max(0, ...result.map((row) => row.length)) > 0 ? result : [[calculationError()]];
-}
-
-
-
 function chooseRowsFormulaMatrix(data, selectors) {
   const normalized = normalizeFormulaMatrix(data);
   const { height } = formulaMatrixDimensions(normalized);
@@ -719,42 +691,6 @@ function tocolFormulaMatrix(data, ignore = 0, scanByColumn = false) {
 function torowFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
   return values.length ? [values] : [[calculationError()]];
-}
-
-
-
-function wrapRowsFormulaMatrix(values, wrapCount, padWith = new CellError(ErrorType.NA)) {
-  const width = Math.max(1, Math.trunc(Number(wrapCount) || 1));
-  const result = [];
-  for (let index = 0; index < values.length; index += width) {
-    const row = values.slice(index, index + width);
-    while (row.length < width) row.push(padWith);
-    result.push(row);
-  }
-  return result.length ? result : [[padWith]];
-}
-
-
-
-function wrapColsFormulaMatrix(values, wrapCount, padWith = new CellError(ErrorType.NA)) {
-  const height = Math.max(1, Math.trunc(Number(wrapCount) || 1));
-  const colCount = Math.max(1, Math.ceil(values.length / height));
-  return Array.from({ length: height }, (_row, rowIndex) =>
-    Array.from({ length: colCount }, (_col, colIndex) => values[colIndex * height + rowIndex] ?? padWith),
-  );
-}
-
-
-
-function expandFormulaMatrix(data, rows, columns = undefined, padWith = new CellError(ErrorType.NA)) {
-  const normalized = normalizeFormulaMatrix(data, padWith);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const targetHeight = Math.trunc(Number(rows));
-  const targetWidth = columns == null ? width : Math.trunc(Number(columns));
-  if (targetHeight < height || targetWidth < width || targetHeight < 1 || targetWidth < 1) return [[new CellError(ErrorType.VALUE)]];
-  return Array.from({ length: targetHeight }, (_row, rowIndex) =>
-    Array.from({ length: targetWidth }, (_col, colIndex) => normalized[rowIndex]?.[colIndex] ?? padWith),
-  );
 }
 
 
@@ -3527,7 +3463,6 @@ export {
   displayWorkbookNumber,
   formatFormulaNumber,
   downloadBlob,
-  dropFormulaMatrix,
   escapeExcelHeaderFooterText,
   evaluateExcelDatedifFormula,
   evaluateExcelTextPartFormula,
@@ -3544,7 +3479,6 @@ export {
   excelWorksheetState,
   excelWorksheetTabSelected,
   excelWorksheetView,
-  expandFormulaMatrix,
   exportSheetOutlineToExcel,
   exportSheetProtectionToExcel,
   exportStandaloneHtml,
@@ -3666,7 +3600,6 @@ export {
   syncHorizontalScrollbarFromHost,
   syncHostFromHorizontalScrollbar,
   syncSaveAsDialogType,
-  takeFormulaMatrix,
   textOverflowWidth,
   tocolFormulaMatrix,
   torowFormulaMatrix,
@@ -3682,6 +3615,4 @@ export {
   vstackFormulaMatrices,
   widthBetweenColumns,
   workbookBlobForSaveType,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 };

@@ -1,3 +1,4 @@
+import { reshapeArray, reshapeDimensions } from "./array-reshape.js";
 import { lambdaGrid } from "./lexical.js";
 import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
 import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
@@ -124,7 +125,6 @@ import {
   webSheetFormulaFTest,
   webSheetFormulaFactorial,
   webSheetFormulaFactorialResult,
-  webSheetFormulaFlattenValues,
   webSheetFormulaFloorMath,
   webSheetFormulaFloorPrecise,
   webSheetFormulaFormatFixed,
@@ -262,21 +262,16 @@ import {
 import {
   chooseColsFormulaMatrix,
   chooseRowsFormulaMatrix,
-  dropFormulaMatrix,
   formatFormulaNumber,
   excelDatedif,
-  expandFormulaMatrix,
   filterFormulaMatrix,
   getSheetId,
   hstackFormulaMatrices,
   sequenceFormulaMatrix,
   sortByFormulaMatrix,
-  takeFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   vstackFormulaMatrices,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
 
 export function registerExcelMatch(engine) {
@@ -2364,16 +2359,14 @@ function createWebSheetFormulaPluginClass() {
       : new ArraySize(1, 1);
   }
 
-  take(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TAKE"), (array, rows, columns) =>
-      SimpleRangeValue.onlyValues(takeFormulaMatrix(webSheetFormulaMatrix(array), rows, columns)),
-    );
-  }
-
-  drop(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DROP"), (array, rows, columns) =>
-      SimpleRangeValue.onlyValues(dropFormulaMatrix(webSheetFormulaMatrix(array), rows, columns)),
-    );
+  reshape(ast, state) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    // Preserve empty argument slots before the engine coerces them to zero.
+    const args = ast.args.slice(1).map((arg) =>
+      arg.type === "EMPTY" ? undefined : webSheetFormulaScalar(this.evaluateAst(arg, state)));
+    const result = reshapeArray(ast.procedureName, data, args, webSheetFormulaNumber);
+    return result instanceof CellError ? result : SimpleRangeValue.onlyValues(result);
   }
 
   stackArrays(ast, state, stack) {
@@ -2433,24 +2426,6 @@ function createWebSheetFormulaPluginClass() {
 
   torow(ast, state) {
     return this.flattenArray(ast, state, "TOROW", torowFormulaMatrix);
-  }
-
-  wraprows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("WRAPROWS"), (vector, wrapCount, padWith) =>
-      SimpleRangeValue.onlyValues(wrapRowsFormulaMatrix(webSheetFormulaFlattenValues(vector).map(webSheetFormulaRawValue), wrapCount, padWith)),
-    );
-  }
-
-  wrapcols(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("WRAPCOLS"), (vector, wrapCount, padWith) =>
-      SimpleRangeValue.onlyValues(wrapColsFormulaMatrix(webSheetFormulaFlattenValues(vector).map(webSheetFormulaRawValue), wrapCount, padWith)),
-    );
-  }
-
-  expand(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("EXPAND"), (array, rows, columns, padWith) =>
-      SimpleRangeValue.onlyValues(expandFormulaMatrix(webSheetFormulaMatrix(array), rows, columns, padWith)),
-    );
   }
 
   makearray(ast, state) {
@@ -2533,18 +2508,15 @@ function createWebSheetFormulaPluginClass() {
     return size?.isRef ? new ArraySize(Math.max(1, size.width), Math.max(1, size.height)) : size;
   }
 
-  takeArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const rows = Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], base.height));
-    const cols = Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], base.width));
-    return new ArraySize(Math.max(1, Math.min(base.width, Math.abs(cols || base.width))), Math.max(1, Math.min(base.height, Math.abs(rows || base.height))));
-  }
-
-  dropArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const rows = Math.abs(Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 0)));
-    const cols = Math.abs(Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], 0)));
-    return new ArraySize(Math.max(1, base.width - cols), Math.max(1, base.height - rows));
+  reshapeArraySize(ast, state) {
+    if (!ast.args.length) return new ArraySize(1, 1);
+    const base = this.arraySizeForAst(ast.args[0], state);
+    const counts = ast.args.slice(1, 3).map((arg) => {
+      const value = webSheetFormulaAstNumberLiteral(arg, NaN);
+      return Number.isFinite(value) ? Math.trunc(value) : undefined;
+    });
+    const size = reshapeDimensions(ast.procedureName, base.height, base.width, ...counts);
+    return size instanceof CellError ? new ArraySize(1, 1) : new ArraySize(size.width, size.height);
   }
 
   vstackArraySize(ast, state) {
@@ -2575,25 +2547,6 @@ function createWebSheetFormulaPluginClass() {
   torowArraySize(ast, state) {
     const base = this.arraySizeForAst(ast.args?.[0], state);
     return new ArraySize(Math.max(1, base.width * base.height), 1);
-  }
-
-  wraprowsArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const width = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 1)));
-    return new ArraySize(width, Math.max(1, Math.ceil((base.width * base.height) / width)));
-  }
-
-  wrapcolsArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const height = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 1)));
-    return new ArraySize(Math.max(1, Math.ceil((base.width * base.height) / height)), height);
-  }
-
-  expandArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const height = Math.max(base.height, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], base.height)));
-    const width = Math.max(base.width, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], base.width)));
-    return new ArraySize(width, height);
   }
 
   makearrayArraySize(ast) {
