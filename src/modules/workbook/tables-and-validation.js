@@ -1,3 +1,4 @@
+import { decodeCellText } from "./excel-cell-text.js";
 import { shiftConditionReferences } from "./excel-conditions.js";
 import { activeTable } from "./table-state.js";
 import { axisStyle } from "./excel-style-state.js";
@@ -493,7 +494,7 @@ function readPhoneticString(inline) {
     .map((node) => ({
       start: Number.parseInt(node.getAttribute("sb") || "0", 10),
       end: Number.parseInt(node.getAttribute("eb") || "0", 10),
-      text: xmlTextContent(node),
+      text: decodeCellText(xmlTextContent(node)),
     }))
     .filter((run) => Number.isFinite(run.start) && Number.isFinite(run.end) && run.end > run.start && run.text.trim());
   return { text, phonetics: normalizePhoneticRuns(phonetics, text), properties: xmlChildren(inline, "phoneticPr")[0] };

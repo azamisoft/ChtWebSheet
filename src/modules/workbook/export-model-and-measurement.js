@@ -1,3 +1,4 @@
+import { encodeCellText } from "./excel-cell-text.js";
 import { scalarArrayFormula } from "../formula/array-context.js";
 import { activeTable, totalColumn } from "./table-state.js";
 import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
@@ -86,7 +87,6 @@ import {
 import {
   createPixelPositionCache,
   forEachCellInRange,
-  normalizeRichTextLineEndings,
   paintCanvasCells,
   rangePixelRect,
 } from "../rendering/grid-and-canvas.js";
@@ -2037,7 +2037,7 @@ function excelTableCellValue(sheet, row, col, options = {}) {
   if (formula) return { formula: excelFunctionNames(explicitTableData(formula.replace(/^=/, ""), options.model ?? state.model), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
   if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
-  return cell.display || "";
+  return excelExportScalarValue(cell.display || "", cell, options);
 }
 
 
@@ -2148,8 +2148,8 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
     };
   }
   if (cell.hyperlink) {
-    const text = cell.display || cell.raw || cell.hyperlink;
-    return { text: String(text ?? ""), hyperlink: cell.hyperlink, tooltip: retainedTooltip(cell) };
+    const text = typeof cell.raw === "string" ? cell.raw : cell.display || cell.raw || cell.hyperlink;
+    return { text: encodeCellText(String(text ?? "")), hyperlink: cell.hyperlink, tooltip: retainedTooltip(cell) };
   }
   const richText = excelExportRichTextValue(cell);
   if (richText) return richText;
@@ -2159,12 +2159,13 @@ function excelExportCellValue(sheet, sheetId, cell, options = {}) {
   // Exporting its rendered label here would create a conflicting value.
   if (arrayCell(sheet, cell.row, cell.col)) return null;
   const display = getDisplayForCell(sheet, sheetId, cell.row, cell.col);
-  return display === "" ? null : display;
+  return display === "" ? null : excelExportScalarValue(display, cell, options);
 }
 
 
 
 function excelExportScalarValue(value, cell = {}, options = {}) {
+  if (typeof value === "string") return encodeCellText(value);
   if (!cell.formula && typeof value === "number" && value === cell.raw) {
     const original = unchangedSerial(cell, options.date1904);
     if (original !== undefined) return original;
@@ -2186,7 +2187,7 @@ function excelExportRichTextValue(cell) {
   if (!runs.length) return null;
   const richText = runs
     .map((run) => {
-      const text = normalizeRichTextLineEndings(run?.text || "");
+      const text = encodeCellText(run?.text || "");
       if (!text) return null;
       const css = run?.css || {};
       const font = excelFontFromCss(css) || {};

@@ -1,3 +1,4 @@
+import { decodeCellText } from "./excel-cell-text.js";
 import { scalarArrayFormula } from "../formula/array-context.js";
 import { tableBlankCheck, verifySheetTables, verifyRecordSort, verifyTableRules } from "./excel-table-audit.js";
 import { invalidFunctionSpelling, functionSpelling } from "../formula/function-spelling.js";
@@ -22,9 +23,14 @@ function visitCells(source, wanted, visit, other) {
 // creating the engine. A formula cache is always in the workbook's epoch.
 export function restoreWorksheetScalars(sheet, source, columnName, dateFormat, mac, toModel, warnings) {
   const wanted = new Map();
+  // Do not register every shared-string reference on a large worksheet
+  // just because one formula returns text. Only escaped values or a
+  // possibly double-decoded XML entity need their original spelling.
+  const checkText = /\bt\s*=\s*["'](?:inlineStr|str)["']/.test(source);
   for (const cell of Object.values(sheet.cells || {})) {
     const value = cell.formula ? cell.cached : cell.raw;
-    if (typeof value === "boolean" || (cell.formula && value == null) ||
+    if ((checkText && typeof value === "string" && /_x|[<>&"']/.test(value)) ||
+        typeof value === "boolean" || (cell.formula && value == null) ||
         ((cell.formula || typeof value === "number") && dateFormat(cell.numFmt)))
       wanted.set(columnName(cell.col) + cell.row, cell);
   }
@@ -32,13 +38,31 @@ export function restoreWorksheetScalars(sheet, source, columnName, dateFormat, m
   visitCells(source, wanted, (key, attrs, body) => {
     const cell = wanted.get(key);
     const type = /\bt\s*=\s*["']([^"']+)["']/.exec(attrs)?.[1] || "n";
+    // ExcelJS already decoded shared strings. Inline text and string caches
+    // must be read from the original XML to avoid a second entity decode.
+    if (type === "s") return;
+    if (type === "inlineStr" && body.includes("_x")) {
+      const part = /<((?:[\w.-]+:)?is)\b[^>]*>[\s\S]*?<\/\1\s*>/.exec(body);
+      if (!part) return;
+      const si = xml(part[0]);
+      if (cell.richText?.length) {
+        const runs = children(si, "r")
+          .map(r => decodeCellText(child(r, "t")?.textContent ?? ""))
+          .filter(Boolean);
+        if (cell.richText.length !== runs.length) warnings.push("loss");
+        else runs.forEach((text, i) => { cell.richText[i].text = text; });
+      }
+      cell.raw = cell.cached = cell.display = stringValue(si);
+      if (/[\r\n]/.test(cell.raw)) cell.css = { ...cell.css, whiteSpace: "pre-wrap", overflowWrap: "anywhere" };
+      return;
+    }
     const match = /<(?:[\w.-]+:)?v\b[^>]*?(?:\/>|>([^<]*)<)/.exec(body);
     if (!match) return;
     const text = match[1] ?? "";
-    const v = text.includes("&") ? xml("<v>" + text + "</v>").textContent : text;
+    const v = /[&\r]/.test(text) ? xml("<v>" + text + "</v>").textContent : text;
     let value;
     if (type === "b") value = xmlBoolean(v);
-    else if (cell.formula && type === "str") value = v;
+    else if (type === "str") value = decodeCellText(v);
     else if (cell.formula && type === "e" && v.trim()) value = { error: v.trim() };
     else if (type === "n" && v.trim()) value = xmlNumber(v);
     else return;
@@ -89,7 +113,7 @@ function runsMatch(runs, si) {
     const decoration = css.textDecoration || "";
     const u = child(font, "u");
     if (
-      normalized(child(parts[i], "t")?.textContent) !== normalized(run.text) ||
+      decodeCellText(child(parts[i], "t")?.textContent ?? "") !== run.text ||
       position !== script ||
       on(child(font, "strike")) !== decoration.includes("line-through") ||
       on(child(font, "b")) !== /^(700|bold)$/i.test(css.fontWeight || "") ||
@@ -119,9 +143,9 @@ function valueMatches(node, expected, strings) {
     if (type === "s" || type === "inlineStr") {
       const si = type === "s" ? (/^\d+$/.test(value) && strings[+value]) : child(node, "is");
       // A missing shared-string record is not the same as a present empty string.
-      return !!si && normalized(stringValue(si)) === normalized(expected);
+      return !!si && stringValue(si) === expected;
     }
-    return type === "str" && value != null && normalized(value) === normalized(expected);
+    return type === "str" && value != null && decodeCellText(value) === expected;
   }
   return !!expected?.error && type === "e" && value === expected.error;
 }
@@ -221,7 +245,7 @@ export async function verifyValueSemantics(zip, model, report, api, parse = xml)
           if (serial != null) dates = true;
           if (!cell.hyperlink)
             expected.set(columnName(cell.col) + cell.row, { number: serial ?? cell.raw, date: serial != null });
-        } else if (!cell.formula && !cell.hyperlink && cell.raw != null) {
+        } else if (!cell.formula && cell.raw != null && (!cell.hyperlink || typeof cell.raw === "string")) {
           const value = storedScalar(cell);
           if (typeof value === "string") needStrings = true;
           expected.set(columnName(cell.col) + cell.row, { value, kind: "literal" });

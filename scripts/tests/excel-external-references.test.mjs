@@ -434,3 +434,21 @@ test("External refresh / serial precision, date epoch, rich text and atomic reje
     });
   }
 });
+
+test("External references / decode text once and protect refreshed external caches", async t => {
+  const formulas = { A1: source + "B2", A2: source + "B3", B1: "LEN(A1)", B2: "LEN(A2)" };
+  const initial = cell("B2", "str", "A_x000D_B") + cell("B3", "str", "_x005F_x000D_");
+  const e = await openEditor(t, () => fixture(formulas, [{ data: initial }]), "external-text");
+  await e.display({ A1: "A\nB", A2: "_x000D_", B1: 3, B2: 7 });
+  const w = new Excel.Workbook(), sheet = w.addWorksheet("Price List");
+  sheet.getCell("B2").value = "_x005F_x0041_";
+  sheet.getCell("B3").value = { formula: '"X"&CHAR(13)&"Y"', result: "X_x000D_Y" };
+  await selectSource(e.p, await w.xlsx.writeBuffer(), ["B1", "7"]);
+  await e.cycle({ A1: "_x0041_", A2: "X\nY", B1: 7, B2: 3 }, async (cells, { zip }) => {
+    saved(cells, "A1", "_x005F_x0041_");
+    saved(cells, "A2", "X_x000D_Y");
+    const part = await zip.file(path(1)).async("text");
+    assert.match(part, /<v>_x005F_x0041_<\/v>/);
+    assert.match(part, /<v>X_x000D_Y<\/v>/);
+  });
+});

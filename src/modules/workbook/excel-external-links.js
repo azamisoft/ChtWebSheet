@@ -1,3 +1,4 @@
+import { decodeCellText, encodeCellText } from "./excel-cell-text.js";
 import { calendarLiteral } from "../formula/calendar.js";
 import { CellError, EmptyValue, ErrorType, SimpleRangeValue } from "hyperformula";
 import {
@@ -45,7 +46,7 @@ function cacheValue(c) {
   if (values.length > 1) return;
   const raw = values[0]?.textContent;
   if (raw == null) return type === "n" && !child(c, "f") ? blank : undefined;
-  if (type === "str") return raw;
+  if (type === "str") return decodeCellText(raw);
   const value = raw.trim();
   if (type === "e" && value) return { error: value };
   if (type === "b") return xmlBoolean(value);
@@ -287,7 +288,8 @@ function writeCache(c, item) {
   }
   const type = item.error ? "e" : typeof item === "string" ? "str" : typeof item === "boolean" ? "b" : "n";
   c.setAttribute("t", type);
-  (child(c, "v") || add(c, "v")).textContent = String(item.error ?? (type === "b" ? +item : item));
+  (child(c, "v") || add(c, "v")).textContent =
+    type === "str" ? encodeCellText(item) : String(item.error ?? (type === "b" ? +item : item));
 }
 
 // Stage the replacement in memory. A missing worksheet or uncached formula

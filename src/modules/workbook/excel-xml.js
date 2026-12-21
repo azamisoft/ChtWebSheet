@@ -1,3 +1,4 @@
+import { decodeCellText } from "./excel-cell-text.js";
 // Work on individual OOXML parts. Never restore whole worksheets over edited cells.
 export function xml(text) {
   const doc = new DOMParser().parseFromString(text, "application/xml");
@@ -24,12 +25,11 @@ export function descendants(node, name) {
 export function stringValue(si) {
   // Phonetic guides (<rPh>) are not part of the cell text.
   if (!si) return;
-  return (
-    child(si, "t")?.textContent ??
-    children(si, "r")
-      .map((r) => child(r, "t")?.textContent ?? "")
-      .join("")
-  );
+  const direct = child(si, "t");
+  if (direct) return decodeCellText(direct.textContent);
+  return children(si, "r")
+    .map((r) => decodeCellText(child(r, "t")?.textContent ?? ""))
+    .join("");
 }
 
 export function xmlBoolean(value) {

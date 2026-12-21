@@ -1,3 +1,4 @@
+import { encodeCellText } from "./excel-cell-text.js";
 import { saveFallbacks } from "./excel-font-sizes.js";
 import { excelCellAddress } from "./export-model-and-measurement.js";
 import { sharedStringBaseText } from "./ooxml-drawings.js";
@@ -80,7 +81,7 @@ function appendPhoneticRuns(entry, runs, properties, fonts, fontIds) {
     run.setAttribute("eb", String(end));
     const reading = create("t");
     if (text.trim() !== text) reading.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
-    reading.textContent = text;
+    reading.textContent = encodeCellText(text);
     run.appendChild(reading);
     entry.appendChild(run);
   }

@@ -1,3 +1,5 @@
+import { stringValue } from "./excel-xml.js";
+import { readerSharedStrings } from "./excel-cell-text.js";
 import { fractionalFonts } from "./excel-font-sizes.js";
 import {readPackage, sheetMetadata} from "./excel-package-reader.js";
 import { chartEx } from "../drawing/advanced-charts.js";
@@ -1084,8 +1086,10 @@ async function prepareWorkbookPhonetics(buffer) {
     // ExcelJS needs a normalized copy for some inline phonetic runs. All
     // other readers must keep seeing the original XML, including rPh.
     let readerBuffer = buffer;
-    if (entries.some(entry => entry.readerXml)) {
+    const readerStrings = readerSharedStrings(sharedStringsXml);
+    if (readerStrings !== sharedStringsXml || entries.some(entry => entry.readerXml)) {
       const writable = await JSZip.loadAsync(buffer);
+      if (readerStrings !== sharedStringsXml) writable.file("xl/sharedStrings.xml", readerStrings);
       for (const {path,readerXml} of entries) if (readerXml) writable.file(path,readerXml);
       readerBuffer = await writable.generateAsync({type:"arraybuffer"});
     }
@@ -3104,17 +3108,7 @@ function parseSharedStringPhonetics(xml) {
 
 
 function sharedStringBaseText(si) {
-  let text = "";
-  xmlChildren(si).forEach((child) => {
-    if (xmlLocalName(child) === "t") {
-      text += child.textContent || "";
-    } else if (xmlLocalName(child) === "r") {
-      xmlChildren(child, "t").forEach((textNode) => {
-        text += textNode.textContent || "";
-      });
-    }
-  });
-  return text;
+  return stringValue(si) ?? "";
 }
 
 

@@ -10,6 +10,14 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Excel text escapes and multiline cells
+
+Run `node --test scripts/tests/excel-{escaped-text,external-references}.test.mjs` after building. The browser tests open shared and inline strings, edit and paste text, refresh external values, save and reopen files. They also check spill results, manual calculation, rich text boundaries, phonetic offsets and HTML persistence. A simulated CR to LF change in a literal, a run and a formula cache must trigger the loss warning. Cancelling must prevent the download.
+
+The editor keeps ordinary Unicode text. At the Excel boundary, follow [Microsoft’s ST_Xstring rules](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/d34ae755-c53f-4a44-a363-c6dd3ee018a4). A carriage return is stored as `_x000D_`. The literal seven-character string is stored as `_x005F_x000D_`. Apply this encoding once per text node. Formula source and hyperlink targets keep their own syntax. ExcelJS already decodes uppercase escapes in shared strings. Its reader copy canonicalizes lowercase hex digits without changing protected literal text.
+
+Use exact stored values and the positions of CHAR(13) and CHAR(10) to check line endings. A rendered line break alone cannot distinguish CR, LF and CRLF. The independent Calc test clears formula caches and checks compatible precedents including formula-generated CR. LibreOfficeDev 26.8 alpha omitted line breaks in calculations on some imported multiline literals even when the text survived in shared strings. Keep the direct position and cache assertions for these cases and verify them separately in desktop Excel.
+
 ## Character positions and compatibility versions
 
 Run `node --test scripts/tests/excel-character-positions.test.mjs` after building. The fixtures open identical data with compatibility version 2, version 1 and no version marker. Each mode checks 105 formulas before and after editing, including displayed results, typed caches and reopened values. Other cases exercise the File menu, CWS HTML, Excel, manual calculation, arrays, a damaged version marker and cancellation.
