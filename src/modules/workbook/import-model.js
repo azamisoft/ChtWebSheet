@@ -1665,7 +1665,7 @@ async function loadStandaloneWorkbookModel(model, options = {}) {
     if (scope && !workbookModel.cwsAgentDocumentId) workbookModel.cwsAgentDocumentId = scope.documentId;
     applyPersistedWorkbookSnapshot(saved?.model?.cwsAgentDocumentId === scope?.documentId && scope ? saved : {
       model: workbookModel,
-      activeSheetIndex: 0,
+      activeSheetIndex: workbookModel.activeSheetIndex ?? workbookModel.workbookView?.activeSheetIndex ?? 0,
       showFormulas: false,
       formulaBarLines: FORMULA_BAR_MIN_LINES,
       formulaBarExpandedLines: FORMULA_BAR_DEFAULT_EXPANDED_LINES,
@@ -1848,8 +1848,10 @@ function applyPersistedWorkbookSnapshot(snapshot) {
   if (openRefreshCount) setStatus(`${openRefreshCount} 件の接続を開くときに更新しました。`);
   requestAnimationFrame(() => {
     $sheetHost.scrollTop(0);
-    $sheetHost.scrollLeft(0);
-    $horizontalScrollbar.scrollLeft(0);
+    if (!activeSheet()?.rightToLeft) {
+      $sheetHost.scrollLeft(0);
+      $horizontalScrollbar.scrollLeft(0);
+    }
     updateHorizontalScrollbar();
   });
 }

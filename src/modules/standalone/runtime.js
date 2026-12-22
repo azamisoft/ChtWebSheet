@@ -217,7 +217,7 @@ function standaloneRuntime() {
     };
   }
   const state = {
-    active: 0,
+    active: Math.max(0, Math.min(model.sheets.length - 1, Number(model.activeSheetIndex) || 0)),
     selected: null,
     selectedRange: null,
     selectedRanges: [],
@@ -1167,6 +1167,7 @@ function standaloneRuntime() {
     );
   }
 
+  let renderedSheet = null;
   function renderSheet() {
     const sheet = model.sheets[state.active];
     const sheetId = hf.getSheetId(sheet.name);
@@ -1219,6 +1220,12 @@ function standaloneRuntime() {
     html += renderImageLayer(sheet, state.active);
     html += "</div>";
     $sheet.html(html);
+    if (renderedSheet !== sheet) {
+      renderedSheet = sheet;
+      const left = sheetColumnsRightToLeft(sheet) ? Math.max(0, coordinateToPixels(sheet, "col", 0) - $sheet[0].clientWidth) : 0;
+      $sheet.scrollLeft(left);
+      $hscroll.scrollLeft(left);
+    }
     paintSheetCanvas(sheet, maps, sheetId);
     updateHorizontalScrollbar();
     updateFooterUi();
@@ -3573,8 +3580,6 @@ function standaloneRuntime() {
 	  refreshStandaloneWorkbookChartsFromSources();
 	  renderTabs();
 	  renderSheet();
-    $sheet.scrollLeft(0);
-    $hscroll.scrollLeft(0);
   });
   $add.on("click", function () {
     const name = uniqueSheetName(model.sheets.map((sheet) => sheet.name));
@@ -4284,6 +4289,11 @@ function standaloneRuntime() {
     const css = cellEffectiveCss(sheet, cell);
     if (css.whiteSpace && css.whiteSpace !== "nowrap") return null;
     if (css.textAlign === "center" || css.textAlign === "right") return null;
+    if (sheetColumnsRightToLeft(sheet)) {
+      let start = col;
+      while (start > 1 && !isBlockingCell(sheet, maps, row, start - 1)) start--;
+      return start < col ? widthBetweenColumns(sheet, start, col + colSpan - 1) : null;
+    }
     const startRight = col + colSpan - 1;
     let endCol = startRight;
     for (let nextCol = startRight + 1; nextCol <= sheet.colCount; nextCol += 1) {

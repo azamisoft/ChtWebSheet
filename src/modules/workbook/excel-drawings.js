@@ -1,3 +1,4 @@
+import { errorBarDesign } from "./excel-chart-analysis.js";
 import { sliceStyledLine } from "../rendering/text-wrap.js";
 import { paint, surface, effects, dashXml, paragraph, textOptions } from "./excel-drawing-style.js";
 import { extendedXml, extendedTypes } from "../drawing/advanced-charts.js";
@@ -46,6 +47,7 @@ function chartDesign(chart) {
       xValues: s.xValuesRef ? null : s.xValues,
       yValues: s.yValuesRef ? null : s.yValues,
       bubbleSizes: s.bubbleSizesRef ? null : s.bubbleSizes,
+      ...errorBarDesign(s),
     })),
   });
 }
@@ -63,6 +65,7 @@ function drawingKey(image) {
       xValues: s.xValuesRef ? null : s.xValues,
       yValues: s.yValuesRef ? null : s.yValues,
       bubbleSizes: s.bubbleSizesRef ? null : s.bubbleSizes,
+      ...errorBarDesign(s),
     })),
   };
   return signature({

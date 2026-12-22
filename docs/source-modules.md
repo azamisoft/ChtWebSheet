@@ -49,6 +49,10 @@ This is a source-organization change, not yet a complete elimination of shared a
 
 ## Excel compatibility and tests
 
+- `workbook/excel-note-shapes.js` binds legacy VML geometry to the note's cell and checks it against the saved package. `workbook/excel-conditions.js` merges linked x14 and standard display rules for the canvas, frozen cells and print.
+- `workbook/excel-chart-analysis.js` reads trendlines, error bars and data tables. `drawing/chart-analysis.js` fits series in data space. `drawing/chart-analysis-svg.js` draws those results using the plot's axis transforms.
+- `rendering/column-viewport.js` converts logical columns to physical bounds and preserves the scroll distance from the first column for right-to-left sheets. The four review and display regressions run in `scripts/tests/excel-review-preview.test.mjs`.
+
 - `src/modules/formula/excel-values.js` identifies single-cell and computed references before argument coercion in `formula/plugin.js`. `formula/calculations.js` validates payment dates, selects numeric pairs and calculates centered statistics. `formula/calculation-state.js` audits nested calls before saving. The 360fe21 fixture suite uses `scripts/tests/excel-typed-statistics.test.mjs` and `scripts/tests/excel-typed-interactions.test.mjs`.
 - `src/modules/formula/calculations.js` distinguishes whole-axis dimensions from populated bounds for counting and criteria alignment. `formula/plugin.js` preserves range identity when the engine sees only one cell. `scripts/tests/excel-axis-criteria.test.mjs` covers whole-axis and array predicates.
 - `src/modules/formula/excel-references.js` lowers spill syntax and writes Excel ANCHORARRAY calls. `reference-compiler.js` identifies reference producers and spill operands. `excel-functions.js` reads live spill bounds and isolates array values for arithmetic. `runtime-references.js` serves calculated endpoints, metadata and conditional aggregates. See `scripts/tests/excel-spill-references.test.mjs`.

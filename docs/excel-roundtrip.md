@@ -880,6 +880,19 @@ The 30 independent XlsxWriter workbooks in `scripts/tests/fixtures/excel-objects
 - Check header and footer pictures through the VML relationship chain, including separate first, odd and even page slots. Compare the original PNG bytes and decoded browser images. Render the final PDF and measure the logo to catch clipping by the table even when the image object is present. Missing resources must trigger a cancellable save warning.
 - Compare sparkline anchors and sources, chart series and internal link destinations after edits. Follow the links from Review and check both the address and the displayed target. Invalid internal links must stay inside the editor.
 - Exercise continuous validation through insertions on either axis, dissimilar neighbors, rejected input, text paste, undo and reopen. Check document fields through ordinary saves, edits and HTML, including explicit privacy filtering.
-- Inject changes into the final package while keeping object counts constant. Cancelling the compatibility prompt must leave the download list empty. Separate cases keep the existing warnings for independent chart sheets and moved legacy note shapes. Accepting those warnings can still lose those unsupported details.
+- Inject changes into the final package while keeping object counts constant. Cancelling the compatibility prompt must leave the download list empty. Independent chart sheets still trigger a warning. Moved notes must survive normal saves without a warning. An injected mismatch in the VML visibility flag must trigger a cancellable warning.
 
 The fixture checks use the CWS policy of following the referenced record and extending a continuous validation rule. Excel desktop behavior for fixed-address links, insertion choices, manual page breaks and device-dependent pagination remains a separate comparison.
+
+## Notes, conditional formatting, combination charts and RTL views
+
+Build with `npm run build:app` and run `node --test scripts/tests/excel-review-preview.test.mjs`. The full Excel round-trip command includes these cases. The tests reuse four workbooks under `scripts/tests/fixtures/excel-objects` and generate variants in memory.
+
+| Fixture | What the regression checks |
+| --- | --- |
+| `foot.xlsx` | Insert and delete rows and columns, undo, remove one note and reopen through HTML and XLSX. Check each author's rich text, VML shape ID, anchor offsets, margins and visibility. Deleting row 3 moves the visible note to C3 and the hidden one to C4. |
+| `color.xlsx` | A linked x14 data bar inherits an omitted display flag from its standard rule. An explicit extension value wins. Inspect canvas pixels, frozen cell content, formula input, the printed PDF and both original XML flags. |
+| `combo.xlsx` | Change the fourth price from 100 to 123. Check both axes, percentage error lengths, the fitted equation and R², both rows of the chart data table, the native cache and printed PDF text. Edit a separate custom error range and check that its preview and native cache update. |
+| `view.xlsx` | Open Review at desktop width, narrow the viewport, navigate with arrows, zoom, edit a distant column and return. Check canvas ink and cell positions, switch direction and reopen XLSX and HTML. Scroll a frozen variant and verify the sticky column, selected address and frame. |
+
+The preview computes linear, polynomial, exponential, logarithmic, power and moving-average trends from the current series. It supports vertical fixed, percentage, standard deviation, standard error and custom bars. Unsupported axes, unavailable fits and insufficient chart space produce visible preview notices. The original Excel chart XML remains the source for unedited chart definitions. Desktop Excel verification of rendering, the omitted x14 flag and printer-specific output remains a separate check.

@@ -1,3 +1,4 @@
+import { columnBounds, prepareColumnViewport } from "./column-viewport.js";
 import { printArea, printRanges } from "../workbook/object-references.js";
 import { setNumberFormat as applyCellNumberFormat } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
@@ -1472,6 +1473,7 @@ function renderSheet(scrollOverride = null, options = {}) {
   ensureSheetCoversViewport(sheet);
   const mergeMaps = buildMergeMaps(sheet.merges);
   const sheetId = getSheetId(sheet.name);
+  scrollOverride = prepareColumnViewport(sheet, $sheetHost[0], scrollOverride);
   const visibleRange = visibleGridRange(sheet, scrollOverride);
   const freezeRows = frozenPaneRowCount(sheet);
   const freezeColumns = frozenPaneColumnCount(sheet);
@@ -1502,8 +1504,9 @@ function renderSheet(scrollOverride = null, options = {}) {
   });
 
   const renderedCells = new Set();
+  const frozenConditions = freezeRows || freezeColumns ? conditionalPainter(sheet, sheetId) : null;
   const appendCell = (row, col) => {
-    const cellHtml = renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands);
+    const cellHtml = renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands, frozenConditions);
     if (cellHtml) {
       renderedCells.add(cellKey(row, col));
       html.push(cellHtml);
@@ -1558,6 +1561,8 @@ function renderSheet(scrollOverride = null, options = {}) {
     reconciled = reconcileViewportGrid($sheetHost[0]?.firstElementChild, template.content.firstElementChild, editor);
   }
   if (!reconciled) $sheetHost.html(markup);
+  if (Number.isFinite(scrollOverride?.scrollLeft) && $sheetHost[0].scrollLeft !== scrollOverride.scrollLeft)
+    $sheetHost[0].scrollLeft = scrollOverride.scrollLeft;
   if (editor && state.shapeTextEditor === editing) {
     if (!editor.isConnected) $sheetHost[0].querySelector(".sheet-grid")?.append(editor);
     hideRenderedShapeText(editedShape);
@@ -1619,7 +1624,7 @@ function renderSheetBackgroundLayer(sheet) {
   if (!background?.src) return "";
   const left = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
   const top = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
-  const width = Math.max(0, coordinateToPixels(sheet, "col", sheet.colCount) - left);
+  const width = columnBounds(sheet, 1, sheet.colCount).width;
   const height = Math.max(0, coordinateToPixels(sheet, "row", sheet.rowCount) - top);
   const size = background.mode === "stretch"
     ? "100% 100%"
@@ -1783,7 +1788,7 @@ function renderFrozenPaneBackgroundLayer(sheet, visibleRange, renderedRows, rend
   }
 
   if (freezeColumns > 0) {
-    const width = Math.max(0, coordinateToPixels(sheet, "col", freezeColumns) - dataLeft);
+    const { width, left: frozenLeft } = columnBounds(sheet, 1, freezeColumns);
     const lines = [];
     (renderedRows || []).forEach((row) => {
       if (row < 1 || row > sheet.rowCount) return;
@@ -1795,13 +1800,13 @@ function renderFrozenPaneBackgroundLayer(sheet, visibleRange, renderedRows, rend
     for (let col = 1; col <= freezeColumns; col += 1) {
       const column = sheet.columns[col - 1] || {};
       if (column.hidden) continue;
-      const x = coordinateToPixels(sheet, "col", col) - dataLeft;
+      const x = coordinateToPixels(sheet, "col", col) - frozenLeft;
       lines.push(`<span class="sheet-frozen-bg-line is-vertical" style="${escapeAttr(`left:${roundCssPx(x)}px;top:0;height:100%`)}"></span>`);
     }
     const horizontalSticky = sheetColumnsRightToLeft(sheet)
       ? `right:${roundCssPx(frozenColumnStickyRight(sheet, 1))}px`
       : `left:${roundCssPx(dataLeft)}px`;
-    parts.push(`<div class="sheet-frozen-pane-background is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:2 / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines.join("")}</div>`);
+    parts.push(`<div class="sheet-frozen-pane-background is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:${visualGridColumnStart(sheet, 1, freezeColumns)} / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines.join("")}</div>`);
   }
   return parts.join("");
 }
@@ -1815,8 +1820,8 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
   const dataLeft = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
   const dataTop = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
   const parts = [];
-  const renderLines = (range) => borderLinesForSheet(sheet, mergeMaps, range)
-    .map((line) => borderLineHtml(line, "sheet-border-line sheet-frozen-border-line", dataLeft, dataTop))
+  const renderLines = (range, origin = dataLeft) => borderLinesForSheet(sheet, mergeMaps, range)
+    .map((line) => borderLineHtml(line, "sheet-border-line sheet-frozen-border-line", origin, dataTop))
     .join("");
 
   if (freezeRows > 0) {
@@ -1840,13 +1845,13 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
       left: 1,
       right: freezeColumns,
     };
-    const lines = renderLines(range);
+    const { width, left: frozenLeft } = columnBounds(sheet, 1, freezeColumns);
+    const lines = renderLines(range, frozenLeft);
     if (lines) {
-      const width = Math.max(0, coordinateToPixels(sheet, "col", freezeColumns) - dataLeft);
       const horizontalSticky = sheetColumnsRightToLeft(sheet)
         ? `right:${roundCssPx(frozenColumnStickyRight(sheet, 1))}px`
         : `left:${roundCssPx(dataLeft)}px`;
-      parts.push(`<div class="sheet-frozen-border-layer is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:2 / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines}</div>`);
+      parts.push(`<div class="sheet-frozen-border-layer is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:${visualGridColumnStart(sheet, 1, freezeColumns)} / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines}</div>`);
     }
   }
 
@@ -1857,10 +1862,9 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
 
 function renderViewPaneGuides(sheet, visibleRange) {
   const guides = [];
-  const gridRight = coordinateToPixels(sheet, "col", sheet.colCount);
+  const gridRight = columnBounds(sheet, 1, sheet.colCount).right;
   const gridBottom = coordinateToPixels(sheet, "row", sheet.rowCount);
-  const visibleLeft = coordinateToPixels(sheet, "col", Math.max(0, visibleRange.left - 1));
-  const visibleRight = coordinateToPixels(sheet, "col", visibleRange.right);
+  const { left: visibleLeft, right: visibleRight } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const visibleTop = coordinateToPixels(sheet, "row", Math.max(0, visibleRange.top - 1));
   const visibleBottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   const topOffset = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
@@ -1904,8 +1908,7 @@ function renderViewPaneGuides(sheet, visibleRange) {
 function renderFormulaAuditOverlay(sheet, visibleRange) {
   const audits = normalizeFormulaAudits(sheet?.formulaAudits);
   if (!audits.arrows.length) return "";
-  const visibleLeft = coordinateToPixels(sheet, "col", Math.max(0, visibleRange.left - 1));
-  const visibleRight = coordinateToPixels(sheet, "col", visibleRange.right);
+  const { left: visibleLeft, right: visibleRight } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const visibleTop = coordinateToPixels(sheet, "row", Math.max(0, visibleRange.top - 1));
   const visibleBottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   const visibleBox = {

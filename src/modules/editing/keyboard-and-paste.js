@@ -3231,8 +3231,8 @@ function handleSelectionKeyboardNavigation(event) {
   const movement = isEnter ? (event.shiftKey ? "up" : "down") : (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey ? {
     ArrowDown: "down",
     ArrowUp: "up",
-    ArrowLeft: "left",
-    ArrowRight: "right",
+    ArrowLeft: activeSheet()?.rightToLeft ? "right" : "left",
+    ArrowRight: activeSheet()?.rightToLeft ? "left" : "right",
   }[key] : null);
   if (movement) {
     if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !isEnter) || !state.selected) return false;

@@ -1867,6 +1867,20 @@ body.workbook-hide-sheet-tabs .sheet-footer-splitter {
   cursor: col-resize;
 }
 
+.sheet-grid.is-right-to-left .column-resize-handle {
+  right: auto;
+  left: -3px;
+}
+
+.sheet-grid.is-right-to-left .sheet-fill-handle {
+  right: auto;
+  left: -4px;
+}
+
+.sheet-cell.is-frozen-pane .cell-content {
+  position: relative;
+}
+
 .row-resize-handle {
   left: 0;
   bottom: -3px;

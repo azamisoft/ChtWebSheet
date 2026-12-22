@@ -1045,11 +1045,13 @@ function visibleColumnRangeRightToLeft(sheet, viewportStart, viewportEnd, oversc
   let left = Number(sheet?.colCount || 1);
   let right = 1;
   let found = false;
+  let end = coordinateToPixels(sheet, "col", 0);
   for (let col = 1; col <= sheet.colCount; col += 1) {
-    const start = coordinateToPixels(sheet, "col", col - 1);
-    const end = coordinateToPixels(sheet, "col", col);
-    const visualLeft = Math.min(start, end);
-    const visualRight = Math.max(start, end);
+    const visualRight = end;
+    const item = sheet.columns[col - 1];
+    end -= item?.hidden ? 0 : item?.width || 0;
+    const visualLeft = end;
+    if (visualRight < viewportStart) break;
     if (visualRight >= viewportStart && visualLeft <= viewportEnd) {
       found = true;
       left = Math.min(left, col);
@@ -1336,6 +1338,12 @@ function textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display) {
   if (css.whiteSpace && css.whiteSpace !== "nowrap") return null;
   if (css.textAlign === "center" || css.textAlign === "right") return null;
 
+  // Left-aligned text overflows to the physical right, towards lower indices in RTL.
+  if (sheetColumnsRightToLeft(sheet)) {
+    let start = col;
+    while (start > 1 && !isBlockingCell(sheet, mergeMaps, row, start - 1)) start--;
+    return start < col ? widthBetweenColumns(sheet, start, col + colSpan - 1) : null;
+  }
   const startRight = col + colSpan - 1;
   let endCol = startRight;
   for (let nextCol = startRight + 1; nextCol <= sheet.colCount; nextCol += 1) {
@@ -2563,6 +2571,10 @@ async function exportStandaloneHtml() {
 async function modelForStandaloneSave(model, options = {}) {
   if (model === state.model) refreshWorkbookChartsFromSources();
   const snapshot = cloneJsonLikeValue(model);
+  if (model === state.model) {
+    snapshot.activeSheetIndex = state.activeSheetIndex;
+    snapshot.workbookView = { ...snapshot.workbookView, activeSheetIndex: state.activeSheetIndex };
+  }
   if (options.sourceName) snapshot.sourceName = options.sourceName;
   if (options.saveType) snapshot.saveType = options.saveType;
   removeExternalDataBeforeStandaloneSave(snapshot);

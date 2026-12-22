@@ -1,3 +1,5 @@
+import { analyzeSeries } from "./chart-analysis.js";
+import { chartTable, chartAnalysisSvg } from "./chart-analysis-svg.js";
 import { child, children, descendants, escapeXml as esc, xml } from "../workbook/excel-xml.js";
 const palette = ["#326bc4", "#e58234", "#369373", "#7759b5", "#c34c68", "#4894af"];
 const color = (s, i) => (/^#[\da-f]{6}$/i.test(s?.color) ? s.color : palette[i % palette.length]);
@@ -144,10 +146,11 @@ const text = (x, y, value, anchor = "middle", fill = "#334155") =>
 const rect = (x, y, w, h, c) =>
   '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="' + c + '"/>';
 export function advancedPlot(chart, type, box) {
-  const { left, top, bottom } = box;
+  const left = chart.dataTable ? Math.max(box.left, 68) : box.left;
+  let {top, bottom} = box;
   const right = box.right - 26,
-    width = Math.max(1, right - left),
-    height = Math.max(1, bottom - top);
+    width = Math.max(1, right - left);
+  let height = Math.max(1, bottom - top);
   const series = chart.series,
     labels = chart.labels || [];
   if (!series.length) return "";
@@ -222,7 +225,7 @@ export function advancedPlot(chart, type, box) {
       values.forEach((v, i) => {
         if (Number.isFinite(v)) totals.set(key + ":" + i, (totals.get(key + ":" + i) || 0) + Math.abs(v));
       });
-    return { ...s, values, kind, second, stacked, grouping, key, slot: stacked ? key : k };
+    return { ...s, values, ...(kind === "scatter" ? {xValues: s.xValues || s.values} : {}), kind, second, stacked, grouping, key, slot: stacked ? key : k };
   });
   for (const s of plots) {
     let sum = 0;
@@ -240,12 +243,21 @@ export function advancedPlot(chart, type, box) {
       if (s.stacked) stacks.set(stack, sum);
       return { i, from, to: sum, total, v };
     }).filter(Boolean);
+    if (s.trends?.length || s.errorBars?.length) s.analysis = analyzeSeries(s);
   }
+  const captions = plots.reduce((n,s) => n+(s.analysis?.trends.filter(t => t.label).length || 0),0);
+  const warning = plots.some(s=>s.analysis?.warnings.size);
+  const captionTop = top;
+  top += (captions + Number(warning)) * 14 + (plots.some(s=>s.analysis) ? 10 : 0);
+  if (chart.dataTable) bottom -= 16 * (series.length + 1) - 6;
+  height = bottom - top;
+  if ((height < 24 || width < 40 || (chart.dataTable && step < 8)) && (chart.dataTable || plots.some(s=>s.analysis)))
+    return text((left + right)/2, box.top + 14, "Preview unavailable: enlarge chart");
   let markup = "";
   const scales = [false, true].map((second) => {
     const vals = plots
       .filter((p) => p.second === second)
-      .flatMap((s) => s.points.flatMap((p) => [p.from, p.to]));
+      .flatMap((s) => s.points.flatMap((p) => [p.from, p.to]).concat(s.analysis?.extent || []));
     if (!vals.length) return;
     const axis = chart.axes?.[second ? "secondary" : "value"] || {};
     const log = axis.logBase >= 2 && vals.some((v) => v > 0);
@@ -291,10 +303,17 @@ export function advancedPlot(chart, type, box) {
     const horizontal = s.kind === "scatter" ? (s.xValues || series[k].values).filter(Number.isFinite) : [];
     const minX = horizontal.reduce((a, b) => Math.min(a, b), Infinity),
       maxX = horizontal.reduce((a, b) => Math.max(a, b), -Infinity);
-    const x = (i) =>
-      horizontal.length
-        ? left + (width * ((s.xValues || series[k].values)[i] - minX)) / (maxX - minX || 1)
-        : left + ((chart.axes?.category?.reversed ? n - i - 1 : i) + 0.5) * step;
+    const scatterX = (value) => left + width * (value - minX) / (maxX - minX || 1);
+    const x = (i) => horizontal.length ? scatterX(s.xValues[i])
+      : left + ((chart.axes?.category?.reversed ? n - i - 1 : i) + 0.5) * step;
+    const offset = groups.includes(s.slot) && !["line","area","scatter"].includes(s.kind)
+      ? step * 0.72 * ((groups.indexOf(s.slot)+0.5)/groups.length-0.5) : 0;
+    s.at = i => x(i) + offset;
+    s.trendX = horizontal.length ? scatterX : value => s.at(value-1);
+    s.y = y;
+    const caps = new Map();
+    for (const e of s.analysis?.errors || [])
+      caps.set(e.i, Math.min(y(e.low),y(e.high),caps.get(e.i) ?? Infinity));
     const labelsFor = s.dataLabels || chart.dataLabels;
     const points = s.points.filter((p) => Number.isFinite(x(p.i)));
     if (["line", "area", "scatter"].includes(s.kind)) {
@@ -349,11 +368,13 @@ export function advancedPlot(chart, type, box) {
         ]
           .filter((v) => v != null)
           .join(labelsFor.separator || " ");
-        if (label) markup += text(x(p.i), y(p.to) - 5, label);
+        if (label) markup += text(s.at(p.i), Math.min(y(p.to), caps.get(p.i) ?? Infinity) - 5, label);
       }
   });
+  markup += chartAnalysisSvg(plots, {left,right,captionTop});
   const gap = Math.max(1, Math.ceil(48 / step));
-  labels.forEach((v, i) => {
+  if (chart.dataTable) markup += chartTable(chart,plots,n,{left,right,bottom,step},color);
+  else labels.forEach((v, i) => {
     if (i % gap === 0)
       markup += text(
         left + ((chart.axes?.category?.reversed ? n - i - 1 : i) + 0.5) * step,

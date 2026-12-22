@@ -1,3 +1,5 @@
+import { printEffects } from "../workbook/excel-conditional-effects.js";
+import { columnBounds } from "../rendering/column-viewport.js";
 import { measuredNumber } from "../rendering/general-numbers.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -396,9 +398,8 @@ function paintCanvasStrikethrough(context, line, x, y, lineHeight) {
 
 
 function canvasLayerBounds(sheet, visibleRange) {
-  const left = coordinateToPixels(sheet, "col", visibleRange.left - 1);
+  const { left, right } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const top = coordinateToPixels(sheet, "row", visibleRange.top - 1);
-  const right = coordinateToPixels(sheet, "col", visibleRange.right);
   const bottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   return {
     left,
@@ -416,7 +417,7 @@ function canvasDevicePixelRatio() {
 
 
 
-function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands = null) {
+function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands = null, frozenConditions = null) {
   const key = cellKey(row, col);
   if (mergeMaps.covered.has(key)) return "";
 
@@ -432,7 +433,8 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   const formula = cell.formula || getCellFormula(sheetId, row, col);
   const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
   const frozenClasses = frozenCellClassNames(sheet, row, col);
-  const style = cellEffectiveCss(sheet, cell);
+  const styled = frozenClasses.length && frozenConditions ? frozenConditions(cell, row, col) : cell;
+  const style = cellEffectiveCss(sheet, styled);
   // Only frozen panes paint DOM labels; the scrolling grid uses canvas.
   const number = frozenClasses.length ? generalNumberForLayout(sheet, sheetId, row, col, cell, style, display) : null;
   const overflowWidth = number == null ? textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display) : null;
@@ -492,7 +494,8 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
     const width = widthBetweenColumns(sheet, col, col + colSpan - 1) / canvasFontDisplayScale(sheet);
     label = measuredNumber(null, canvasFont(style), String(display), number, width - autoFitCellControlInset(sheet, row, col, cell) - 7);
   }
-  return `<div ${attrs.join(" ")}>${cellInnerHtml(cell, label, overflowWidth, sheet)}</div>`;
+  const bar = frozenClasses.length && styled.quickAnalysisBar ? printEffects(styled, escapeAttr) : "";
+  return `<div ${attrs.join(" ")}>${bar}${cellInnerHtml(cell, styled.hideConditionalValue ? "" : label, overflowWidth, sheet)}</div>`;
 }
 
 
@@ -1489,7 +1492,6 @@ function renderSelectionFrame(sheet, visibleRange) {
   const ranges = activeSelectionRanges();
   const isMultiRange = ranges.length > 1;
   return ranges
-    .filter((range) => rangeIntersects(range, visibleRange))
     .map((range) => {
       const isCopySource = isCopiedSourceRange(range);
       const className = `sheet-selection-frame${isCopySource ? " is-copy-source" : ""}${isMultiRange && !isCopySource ? " is-multi-range" : ""}`;
@@ -1502,7 +1504,6 @@ function renderSelectionFrame(sheet, visibleRange) {
 
 function renderFormulaReferenceFrame(sheet, visibleRange) {
   return activeFormulaReferenceEntriesForActiveSheet()
-    .filter((range) => rangeIntersects(range, visibleRange))
     .map((range) => renderRangeFrameHtml(sheet, range, visibleRange, `sheet-formula-reference-frame ${formulaReferenceColorClass(range.colorIndex)}`))
     .join("");
 }
@@ -1511,23 +1512,47 @@ function renderFormulaReferenceFrame(sheet, visibleRange) {
 
 function renderCopyFrame(sheet, visibleRange) {
   const range = copiedRangeForActiveSheet();
-  if (!range || !rangeIntersects(range, visibleRange) || activeSelectionRanges().some((activeRange) => rangesEqual(range, activeRange))) return "";
+  if (!range || activeSelectionRanges().some((activeRange) => rangesEqual(range, activeRange))) return "";
   return renderRangeFrameHtml(sheet, range, visibleRange, "sheet-copy-frame");
 }
 
 
 
-function renderRangeFrameHtml(sheet, range, visibleRange, className) {
-  if (!range || !rangeIntersects(range, visibleRange)) return "";
-  const frameRange = clipRangeToVisibleRange(range, visibleRange);
-  if (!frameRange) return "";
-  const left = coordinateToPixels(sheet, "col", frameRange.left - 1);
+// The lightweight selection update and a full grid repaint must clip
+// and position the same range against the same frozen bands.
+function visibleRangeFrame(sheet, range, visibleRange) {
+  if (!range) return null;
+  const stickyColumn = range.right <= (sheet.freezePanes?.columns || 0);
+  const stickyRow = range.bottom <= (sheet.freezePanes?.rows || 0);
+  return clipRangeToVisibleRange(range, {
+    ...visibleRange,
+    ...(stickyColumn ? { left: 1 } : {}),
+    ...(stickyRow ? { top: 1 } : {}),
+  });
+}
+
+function rangeFrameStyle(sheet, range, frameRange) {
+  const stickyColumn = range.right <= (sheet.freezePanes?.columns || 0);
+  const stickyRow = range.bottom <= (sheet.freezePanes?.rows || 0);
+  const { left, right } = columnBounds(sheet, frameRange.left, frameRange.right);
   const top = coordinateToPixels(sheet, "row", frameRange.top - 1);
-  const right = coordinateToPixels(sheet, "col", frameRange.right);
   const bottom = coordinateToPixels(sheet, "row", frameRange.bottom);
   const width = Math.max(1, right - left);
   const height = Math.max(1, bottom - top);
-  const style = `left:${left}px;top:${top}px;width:${width}px;height:${height}px;${clippedRangeFrameBorderStyle(range, frameRange)}`;
+  let position = `left:${left}px;top:${top}px;`;
+  if (stickyColumn || stickyRow) {
+    const span = frameRange.right - frameRange.left + 1;
+    const sticky = frozenCellStickyCss(sheet, frameRange.top, frameRange.left);
+    const gridColumn = visualGridColumnStart(sheet, frameRange.left, span);
+    position = `position:sticky;grid-column:${gridColumn} / span ${span};grid-row:${frameRange.top + 1} / span ${frameRange.bottom - frameRange.top + 1};${styleObjectToString(sticky)};`;
+  }
+  return `${position}width:${width}px;height:${height}px;${clippedRangeFrameBorderStyle(range, frameRange, sheetColumnsRightToLeft(sheet))}`;
+}
+
+function renderRangeFrameHtml(sheet, range, visibleRange, className) {
+  const frameRange = visibleRangeFrame(sheet, range, visibleRange);
+  if (!frameRange) return "";
+  const style = rangeFrameStyle(sheet, range, frameRange);
   const handle = className.includes("sheet-selection-frame") &&
     !className.includes("is-copy-source") &&
     !className.includes("is-multi-range") &&
@@ -1555,13 +1580,13 @@ function clipRangeToVisibleRange(range, visibleRange) {
 
 
 
-function clippedRangeFrameBorderStyle(range, frameRange) {
+function clippedRangeFrameBorderStyle(range, frameRange, rtl = false) {
   if (!range || !frameRange) return "";
   return [
     frameRange.top > range.top ? "border-top-color:transparent" : "",
-    frameRange.left > range.left ? "border-left-color:transparent" : "",
+    (rtl ? frameRange.right < range.right : frameRange.left > range.left) ? "border-left-color:transparent" : "",
     frameRange.bottom < range.bottom ? "border-bottom-color:transparent" : "",
-    frameRange.right < range.right ? "border-right-color:transparent" : "",
+    (rtl ? frameRange.left > range.left : frameRange.right < range.right) ? "border-right-color:transparent" : "",
   ].filter(Boolean).join(";");
 }
 
@@ -2178,8 +2203,8 @@ function keyboardNavigationTargetFromEvent(event) {
     const direction = {
       ArrowDown: "down",
       ArrowUp: "up",
-      ArrowLeft: "left",
-      ArrowRight: "right",
+      ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+      ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
     }[key];
     if (direction) return keyboardNavigationEdgeTarget(sheet, currentRange, direction);
   }
@@ -2208,8 +2233,8 @@ function keyboardSelectionExtensionTargetFromEvent(event) {
     const direction = {
       ArrowDown: "down",
       ArrowUp: "up",
-      ArrowLeft: "left",
-      ArrowRight: "right",
+      ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+      ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
     }[key];
     if (direction) return keyboardNavigationEdgeTarget(sheet, currentRange, direction);
     return null;
@@ -2230,8 +2255,8 @@ function keyboardSelectionExtensionTargetFromEvent(event) {
   const direction = {
     ArrowDown: "down",
     ArrowUp: "up",
-    ArrowLeft: "left",
-    ArrowRight: "right",
+    ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+    ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
   }[key];
   if (!direction) return null;
   return keyboardSelectionAdjacentTarget(selectedRange, direction);
@@ -2495,9 +2520,8 @@ function scrollRangeIntoView(range) {
   if (!host || !range) return false;
 
   const sheet = activeSheet();
-  const left = coordinateToPixels(sheet, "col", range.left - 1);
+  const { left, right } = columnBounds(sheet, range.left, range.right);
   const top = coordinateToPixels(sheet, "row", range.top - 1);
-  const right = coordinateToPixels(sheet, "col", range.right);
   const bottom = coordinateToPixels(sheet, "row", range.bottom);
   const margin = 8;
   const previousLeft = host.scrollLeft;
@@ -2505,7 +2529,18 @@ function scrollRangeIntoView(range) {
   const rangeWidth = right - left;
   const rangeHeight = bottom - top;
 
-  if (rangeWidth + margin * 2 >= host.clientWidth) {
+  if (sheetColumnsRightToLeft(sheet)) {
+    const frozen = sheet.freezePanes?.columns || 0;
+    const inset = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
+    const reserved = frozen ? widthBetweenColumns(sheet, 1, frozen) : 0;
+    const space = host.clientWidth - reserved;
+    if (range.right > frozen) {
+      if (right > host.scrollLeft + space || rangeWidth + margin * 2 >= space - inset)
+        host.scrollLeft = Math.max(0, right - space + margin);
+      else if (left < host.scrollLeft + inset)
+        host.scrollLeft = Math.max(0, left - inset - margin);
+    }
+  } else if (rangeWidth + margin * 2 >= host.clientWidth) {
     host.scrollLeft = Math.max(0, left - margin);
   } else if (left < host.scrollLeft) {
     host.scrollLeft = Math.max(0, left - margin);
@@ -3853,6 +3888,8 @@ export {
   renderInkLayer,
   renderLineShapeHandles,
   renderPictureCropHandles,
+  visibleRangeFrame,
+  rangeFrameStyle,
   renderRangeFrameHtml,
   renderResizeHandles,
   renderSelectionFrame,

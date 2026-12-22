@@ -2051,7 +2051,9 @@ function chartSvg(chart, type, options = {}) {
   const title = String(titleText || "").trim()
     ? `<text data-chart-title="chart" x="${width / 2}" y="25" text-anchor="middle" ${chartTextSvgAttrs(chart?.titleStyle, { fontSize: 16, fontWeight: "600", fill: "#1f2937" })}>${escapeXml(titleText)}</text>`
     : "";
-  const content = classicPlots.includes(type) ? classicPlot(chart,type,plot) : extendedTypes.includes(type) || type==="combo" || type==="area"
+  const analysis = chart.dataTable || chart.series?.some(s => s.errorBars?.length || s.trends?.length);
+  const canAnalyze = ["line","column","area","combo","scatter"].includes(type);
+  const content = analysis && canAnalyze ? advancedPlot(chart,type,plot) : classicPlots.includes(type) ? classicPlot(chart,type,plot) : extendedTypes.includes(type) || type==="combo" || type==="area"
     ? advancedPlot(chart, type, plot)
     : type === "line"
     ? lineChartSvg(chart, plot)
@@ -2073,6 +2075,7 @@ function chartSvg(chart, type, options = {}) {
       ${title}
       ${plotAreaRect}
       ${content}
+      ${analysis && !canAnalyze ? '<text x="12" y="42" fill="#a33c18" font-size="11">Analysis preview unavailable</text>' : ""}
       ${axisTitles}
       ${legend}
     </svg>

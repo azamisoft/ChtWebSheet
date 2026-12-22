@@ -89,7 +89,8 @@ import {
   canvasFontSize,
   canvasTextLineHeight,
   clearCellEditSelection,
-  clipRangeToVisibleRange,
+  visibleRangeFrame,
+  rangeFrameStyle,
   columnSelectionRange,
   coordinateToPixels,
   copiedRangeForActiveSheet,
@@ -417,7 +418,9 @@ function updateHeaderResize(event) {
   const job = state.headerResize;
   if (!job || !state.model) return;
 
-  const delta = (job.kind === "col" ? event.clientX : event.clientY) - job.startPointer;
+  const delta = job.kind === "col"
+    ? (event.clientX - job.startPointer) * (sheetColumnsRightToLeft(activeSheet()) ? -1 : 1)
+    : event.clientY - job.startPointer;
   const minSize = job.kind === "col" ? 16 : 8;
   const maxSize = job.kind === "col" ? 640 : 360;
   const nextSize = Math.max(minSize, Math.min(maxSize, Math.round(job.startSize + delta)));
@@ -1093,8 +1096,20 @@ function sheetPixelFromClientPosition(clientX, clientY, options = {}) {
     return null;
   }
 
-  const x = pointX - rect.left + host.scrollLeft;
-  const y = pointY - rect.top + host.scrollTop;
+  const localX = pointX - rect.left;
+  const localY = pointY - rect.top;
+  let x = localX + host.scrollLeft;
+  let y = localY + host.scrollTop;
+  // Sticky cells move independently of the scrolling grid below them.
+  const frozen = sheet.freezePanes;
+  if (frozen?.columns) {
+    const edge = coordinateToPixels(sheet, "col", frozen.columns);
+    if (sheetColumnsRightToLeft(sheet)) {
+      const fixed = coordinateToPixels(sheet, "col", 0) - host.clientWidth + localX;
+      if (fixed >= edge) x = fixed;
+    } else if (localX < edge) x = localX;
+  }
+  if (frozen?.rows && localY < coordinateToPixels(sheet, "row", frozen.rows)) y = localY;
   if (x < rowHeaderWidthForSheet(sheet) || y < COLUMN_HEADER_HEIGHT) return null;
   return { x, y };
 }
@@ -1937,7 +1952,7 @@ function updateRangeFrameElements(grid, selector, ranges, className, copySourceP
   const visibleRange = visibleGridRange(sheet);
   const visibleRanges = (ranges || [])
     .map((range) => {
-      const frameRange = clipRangeToVisibleRange(range, visibleRange);
+      const frameRange = visibleRangeFrame(sheet, range, visibleRange);
       return frameRange ? { range, frameRange } : null;
     })
     .filter(Boolean);
@@ -1976,15 +1991,7 @@ function syncRangeFrameHandle(frame, className, isCopySource) {
 
 
 function positionRangeFrameElement(frame, sheet, range, frameRange = range) {
-  const rect = rangePixelRect(sheet, frameRange);
-  frame.style.left = `${rect.left}px`;
-  frame.style.top = `${rect.top}px`;
-  frame.style.width = `${Math.max(1, rect.width)}px`;
-  frame.style.height = `${Math.max(1, rect.height)}px`;
-  frame.style.borderTopColor = frameRange.top > range.top ? "transparent" : "";
-  frame.style.borderLeftColor = frameRange.left > range.left ? "transparent" : "";
-  frame.style.borderBottomColor = frameRange.bottom < range.bottom ? "transparent" : "";
-  frame.style.borderRightColor = frameRange.right < range.right ? "transparent" : "";
+  frame.style.cssText = rangeFrameStyle(sheet, range, frameRange);
 }
 
 

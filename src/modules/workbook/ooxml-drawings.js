@@ -1,3 +1,4 @@
+import { readSeriesAnalysis, readChartTable } from "./excel-chart-analysis.js";
 import { stringValue } from "./excel-xml.js";
 import { readerSharedStrings } from "./excel-cell-text.js";
 import { fractionalFonts } from "./excel-font-sizes.js";
@@ -1599,7 +1600,9 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
       .map((node, index) => {
         const plotType = drawingChartType(node.parentElement);
         const item = drawingChartSeries(node, index, plotType, themeColors);
-        if (!item || !combo) return item;
+        if (!item) return item;
+        Object.assign(item, readSeriesAnalysis(node, sp => drawingChartShapeStyle(sp, themeColors)));
+        if (!combo) return item;
         return { ...item, plotType, grouping: drawingChartGrouping(node.parentElement),
           dataLabels: item.dataLabels || drawingChartDataLabels(node.parentElement,themeColors), secondary: xmlChildren(node.parentElement, "axId").some(id => rightAxes.has(id.getAttribute("val"))) };
       })
@@ -1610,6 +1613,7 @@ function drawingChartFromXml(xml, themeColors = DEFAULT_THEME_COLORS) {
     const titleRef = drawingChartTitleReference(chartRoot);
     return {
       type, ...(combo ? { combo } : {}),
+      ...readChartTable(firstXmlChild(chartRoot, "plotArea")),
       ...(type === "doughnut" ? {holeSize: Number(firstXmlChild(chartNode,"holeSize")?.getAttribute("val")) || 50,
         firstSliceAng: Number(firstXmlChild(chartNode,"firstSliceAng")?.getAttribute("val")) || 0} : {}),
       ...(type === "radar" ? {radarStyle:firstXmlChild(chartNode,"radarStyle")?.getAttribute("val") || "standard"} : {}),

@@ -13,16 +13,9 @@ import {
   contentType,
 } from "./excel-xml.js";
 import { addressOf, anchoredCell } from "./excel-cell-objects.js";
-import { columnName } from "../ui/help-and-utilities.js";
+import { bindNote, noteAddress, restoreNoteShapes } from "./excel-note-shapes.js";
 
 const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const noteAddress = (shape) => {
-  const data = child(shape, "ClientData");
-  if (data?.getAttribute("ObjectType") !== "Note") return "";
-  return (
-    columnName(1 + Number(child(data, "Column")?.textContent)) + (1 + Number(child(data, "Row")?.textContent))
-  );
-};
 const resolve = (path, link) => relativePart(path, link.getAttribute("Target"));
 export async function readLegacy(zip, sheet, path, root, ctx) {
   const rels = children(await relationships(zip, path));
@@ -61,8 +54,7 @@ export async function readLegacy(zip, sheet, path, root, ctx) {
     const ref = noteAddress(shape);
     if (!ref) continue;
     const cell = anchoredCell(sheet, ref);
-    cell.noteVisible = !!child(child(shape, "ClientData"), "Visible");
-    if (cell.excelNote) cell.excelNote.visible = cell.noteVisible;
+    bindNote(sheet, cell, shape);
   }
   for (const n of descendants(child(root, "controls"), "control")) {
     const item = find(relId(n));
@@ -106,11 +98,15 @@ async function restoreNotes(zip, sheet, path, links, notes, report) {
       report?.("loss", sheet.name + "!" + ref + " / note");
       continue;
     }
-    if (!orig || orig.text !== cell.note || cell.comment) continue;
+    if (!orig || cell.comment) continue;
     let id = children(authors).findIndex((n) => n.textContent === orig.author);
     if (id < 0) {
       id = children(authors).length;
       add(authors, "author").textContent = orig.author;
+    }
+    if (orig.text !== cell.note) {
+      previous.setAttribute("authorId", id);
+      continue;
     }
     const restored = xml(orig.source);
     restored.setAttribute("ref", ref);
@@ -146,20 +142,9 @@ export async function writeLegacy(zip, sheet, path, root, types, report) {
   }
   const file = resolve(path, target);
   const result = xml(meta.raw);
-  const sourceNotes = new Map(
-    notes.filter((c) => c.excelNote && c.excelNote.visible === !!c.noteVisible).map((c) => [addressOf(c), c]),
-  );
-  const ids = new Set();
-  for (const shape of children(result, "shape")) {
-    const ref = noteAddress(shape);
-    if (ref && !sourceNotes.has(ref)) {
-      shape.remove();
-      continue;
-    }
-    ids.add(shape.getAttribute("id"));
-  }
+  const { ids, placed } = restoreNoteShapes(sheet, result, notes, report);
   // A single VML layer contains both Excel notes and form buttons. Keep the
-  // original shapes and append only newly created or relocated notes.
+  // relocated shapes and append only notes without an original shape.
   const generated = zip.file(file);
   if (generated) {
     const other = xml(await generated.async("text"));
@@ -169,7 +154,7 @@ export async function writeLegacy(zip, sheet, path, root, types, report) {
     }
     for (const shape of children(other, "shape")) {
       const ref = noteAddress(shape);
-      if (!ref || sourceNotes.has(ref)) continue;
+      if (!ref || placed.has(ref)) continue;
       let n = 1025;
       while (ids.has(shape.getAttribute("id"))) shape.setAttribute("id", "_x0000_s" + n++);
       ids.add(shape.getAttribute("id"));

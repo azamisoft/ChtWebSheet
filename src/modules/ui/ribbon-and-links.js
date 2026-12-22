@@ -1,3 +1,4 @@
+import { columnBounds, columnViewportOffset } from "../rendering/column-viewport.js";
 import { recordScope } from "../data/record-operations.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1201,7 +1202,7 @@ function ensureSheetCoversViewport(sheet) {
   }
 
   const viewportBottom = Math.max(COLUMN_HEADER_HEIGHT + 1, host.scrollTop + host.clientHeight);
-  const viewportRight = Math.max(rowHeaderWidthForSheet(sheet) + 1, host.scrollLeft + host.clientWidth);
+  const viewportRight = Math.max(rowHeaderWidthForSheet(sheet) + 1, columnViewportOffset(sheet, host) + host.clientWidth);
   const rowsNeeded = Math.max(1, indexForPixelExtent(sheet, "row", viewportBottom) + VIRTUAL_ROW_OVERSCAN);
   const colsNeeded = Math.max(1, indexForPixelExtent(sheet, "col", viewportRight) + VIRTUAL_COL_OVERSCAN);
   ensureSheetSize(sheet, rowsNeeded, colsNeeded);
@@ -1234,7 +1235,7 @@ function resizeActiveSheetForScroll({ allowExtend = true, allowTrim = true } = {
   if (!host) return;
 
   const bottomRemaining = host.scrollHeight - host.clientHeight - host.scrollTop;
-  const rightRemaining = host.scrollWidth - host.clientWidth - host.scrollLeft;
+  const rightRemaining = activeSheet()?.rightToLeft ? host.scrollLeft : host.scrollWidth - host.clientWidth - host.scrollLeft;
   if (bottomRemaining > SCROLL_EXTEND_THRESHOLD * 2) state.lazyScrollLocks.rows = false;
   if (rightRemaining > SCROLL_EXTEND_THRESHOLD * 2) state.lazyScrollLocks.cols = false;
   const needsRows = allowExtend && bottomRemaining < SCROLL_EXTEND_THRESHOLD && !state.lazyScrollLocks.rows;
@@ -1262,7 +1263,7 @@ function resizeActiveSheetForScroll({ allowExtend = true, allowTrim = true } = {
   if (addedColsWidth > 0) state.lazyScrollLocks.cols = true;
   const rowHeaderDelta = rowHeaderWidthForSheet(sheet) - previousRowHeaderWidth;
   const scrollTop = null;
-  const scrollLeftDelta = previousScrollLeft > 0 ? rowHeaderDelta : 0;
+  const scrollLeftDelta = !sheet.rightToLeft && previousScrollLeft > 0 ? rowHeaderDelta : 0;
   const scrollLeft = scrollLeftDelta ? previousScrollLeft + scrollLeftDelta : null;
 
   if (scrollTop == null && scrollLeft == null) return null;
@@ -1341,7 +1342,7 @@ function trimSheetToViewportExtent(sheet, targetRows, targetCols) {
 
 function sheetExtentForViewport(sheet, host) {
   const viewportBottom = host.scrollTop + host.clientHeight + SCROLL_TRIM_BUFFER_PX;
-  const viewportRight = host.scrollLeft + host.clientWidth + SCROLL_TRIM_BUFFER_PX;
+  const viewportRight = columnViewportOffset(sheet, host) + host.clientWidth + SCROLL_TRIM_BUFFER_PX;
   return {
     rows: indexForPixelExtent(sheet, "row", viewportBottom) + VIRTUAL_ROW_OVERSCAN,
     cols: indexForPixelExtent(sheet, "col", viewportRight) + VIRTUAL_COL_OVERSCAN,
@@ -1956,9 +1957,8 @@ function openSelectionContextMenuByKeyboard() {
 
 
 function keyboardContextMenuPointForCell(sheet, row, col) {
-  const left = coordinateToPixels(sheet, "col", col - 1);
+  const { left, right } = columnBounds(sheet, col, col);
   const top = coordinateToPixels(sheet, "row", row - 1);
-  const right = coordinateToPixels(sheet, "col", col);
   const bottom = coordinateToPixels(sheet, "row", row);
   return sheetPixelToClientPoint(Math.min(right - 2, left + Math.max(18, (right - left) * 0.72)), Math.min(bottom - 2, top + Math.max(14, (bottom - top) * 0.72)));
 }

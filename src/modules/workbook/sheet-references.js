@@ -95,9 +95,12 @@ function rewriteSheet(sheet, rewrite, names, touch) {
       touch();
       chart.sourceSheet = names.get(key(chart.sourceSheet)) || "#REF!";
     }
-    for (const series of chart.series || [])
+    for (const series of chart.series || []) {
       for (const k of ["nameRef", "valuesRef", "xValuesRef", "yValuesRef", "bubbleSizesRef"])
         field(series, k);
+      for (const bar of series.errorBars || [])
+        for (const key of ["plusRef", "minusRef"]) field(bar, key);
+    }
   }
 }
 

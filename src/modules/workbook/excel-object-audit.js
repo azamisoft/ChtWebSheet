@@ -1,3 +1,4 @@
+import { verifyNoteShapes } from "./excel-note-shapes.js";
 import { child, children, descendants, typesOf, xml } from "./excel-xml.js";
 import { documentProperties } from "./excel-document-properties.js";
 import { verifyMargins } from "./excel-margin-images.js";
@@ -133,6 +134,7 @@ export async function verifyObjects(zip, model, report, column) {
         !breaks?.cols?.length &&
         !sheet.excelPrint?.pictures &&
         !sheet.excelPrint?.missingPictures &&
+        !sheet.excelLegacy &&
         !sheet.excelPrint?.rowBreaks &&
         !sheet.excelPrint?.colBreaks
       )
@@ -141,6 +143,7 @@ export async function verifyObjects(zip, model, report, column) {
       const text = await zip.file(path).async("text");
       const root = xml(text.replace(/<sheetData\b[^>]*>[\s\S]*?<\/sheetData>/, ""));
       checkSheetObjects(root, sheet, cells, sheets, loss);
+      if (sheet.excelLegacy) await verifyNoteShapes(zip, sheet, path, root, loss);
       await verifyMargins(zip, sheet, path, root, mime, loss);
     } catch {
       loss("worksheet objects");

@@ -23,6 +23,7 @@ import {
   PAGE_LAYOUT_MARGIN_PRESETS,
   WORKSHEET_IMAGE_OBJECT_URL_MIN_DATA_URL_LENGTH,
   state,
+  $sheetHost,
   worksheetImageRenderObjectUrls,
 } from "../../app-core.js";
 import {
@@ -320,7 +321,7 @@ function scrollRecordFromTopLeftCell(sheet, topLeftCell) {
   const cell = normalizeCustomTopLeftCell(topLeftCell);
   if (!sheet || !cell) return null;
   const top = Math.max(0, coordinateToPixels(sheet, "row", cell.row - 1) - COLUMN_HEADER_HEIGHT);
-  const left = Math.max(0, coordinateToPixels(sheet, "col", cell.col - 1) - rowHeaderWidthForSheet(sheet));
+  const left = Math.max(0, coordinateToPixels(sheet, "col", cell.col - 1) - (sheet.rightToLeft ? $sheetHost[0].clientWidth : rowHeaderWidthForSheet(sheet)));
   return {
     scrollTop: Math.round(top),
     scrollLeft: Math.round(left),
@@ -333,7 +334,7 @@ function topLeftCellFromScrollRecord(sheet, scroll) {
   if (!sheet) return null;
   const normalized = normalizeCustomViewScroll(scroll);
   const rowPixel = normalized.top + COLUMN_HEADER_HEIGHT;
-  const colPixel = normalized.left + rowHeaderWidthForSheet(sheet);
+  const colPixel = normalized.left + (sheet.rightToLeft ? $sheetHost[0].clientWidth - 1 : rowHeaderWidthForSheet(sheet));
   const row = sheetIndexFromPixel(sheet, "row", rowPixel) || 1;
   const col = sheetIndexFromPixel(sheet, "col", colPixel) || 1;
   return { row: Math.max(1, row), col: Math.max(1, col) };

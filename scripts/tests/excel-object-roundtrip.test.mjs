@@ -50,7 +50,6 @@ assert.equal(Object.keys(matrix).length, 30);
 assert.equal(cases.length, 100);
 const originals = new Set(["plate", "core", "areas", "print", "foot", "color"]);
 const outputs = new Set(["plate-same", "plate-row", "core-col", "core-row", "areas-row", "print-row"]);
-const notes = new Set(["core-del", "core-row", "foot-del", "objects-row", "local-row"]);
 
 test("Excel object round trip • 30 workbooks, 100 independent edits, 12 PDFs", async (t) => {
   const x = await session(t);
@@ -99,10 +98,10 @@ test("Excel object round trip • 30 workbooks, 100 independent edits, 12 PDFs",
           assert.equal(await x.grid(addr), expected);
         }
       }
-      if (file === "chartonly" || notes.has(id)) {
+      if (file === "chartonly") {
         assert.equal(prompts.length, op === "abort" ? 2 : 1);
         for (const prompt of prompts)
-          assert.match(prompt, file === "chartonly" ? /chartsheets\/sheet1.xml/ : /VML notes/);
+          assert.match(prompt, /chartsheets\/sheet1.xml/);
       } else assert.deepEqual(prompts, []);
       assert.deepEqual(errors, []);
     });

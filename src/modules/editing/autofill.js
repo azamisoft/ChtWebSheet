@@ -2200,6 +2200,8 @@ function shiftChartReferencesForStructureChange(chart, context, ownerSheetIndex)
 
   (chart.series || []).forEach((series) => {
     ["nameRef", "valuesRef", "yValuesRef", "xValuesRef", "bubbleSizesRef"].forEach((field) => shiftTextField(series, field));
+    for (const bar of series.errorBars || [])
+      for (const key of ["plusRef", "minusRef"]) shiftTextField(bar, key);
   });
   return changed;
 }
@@ -2276,6 +2278,16 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
     if (name != null && series.name !== name) {
       series.name = name;
       changed = true;
+    }
+    for (const bar of series.errorBars || []) {
+      for (const side of ["plus","minus"]) {
+        if (!bar[side+"Ref"]) continue;
+        const data = chartNumericValuesForReference(bar[side+"Ref"], ownerSheetIndex);
+        if (data && !chartArraysEqual(bar[side],data)) {
+          bar[side] = data;
+          changed = true;
+        }
+      }
     }
     const values = chartNumericValuesForReference(series.valuesRef || series.xValuesRef, ownerSheetIndex);
     if (values && !chartArraysEqual(series.values, values)) {
@@ -2466,6 +2478,12 @@ function chartReferenceRanges(chart, ownerSheetIndex) {
     if (range) references.push(range);
   });
   (chart?.series || []).forEach((series) => {
+    for (const bar of series.errorBars || []) {
+      for (const key of ["plusRef","minusRef"]) {
+        const range = chartReferenceRange(bar[key], ownerSheetIndex);
+        if (range) references.push(range);
+      }
+    }
     ["nameRef", "valuesRef", "yValuesRef", "xValuesRef", "bubbleSizesRef"].forEach((field) => {
       const range = chartReferenceRange(series?.[field], ownerSheetIndex);
       if (range) references.push(range);

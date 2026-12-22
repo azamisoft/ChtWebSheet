@@ -37,6 +37,7 @@ export function chartBindings(chart) {
     ...(chart.series || []).flatMap((s) => [s.nameRef, s.valuesRef, s.xValuesRef, s.yValuesRef]),
     // Preserve the positions of legacy bindings in standalone workbooks.
     ...(chart.series || []).map(s => s.bubbleSizesRef),
+    ...(chart.series || []).flatMap(s => (s.errorBars || []).flatMap(b => [b.plusRef, b.minusRef])),
   ];
 }
 

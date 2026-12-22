@@ -11,15 +11,20 @@ export function readConditions(root, dxfs, theme) {
   const extra = descendants(child(root, "extLst"), "conditionalFormatting").filter(
     (g) => g.namespaceURI === x14 && child(g, "sqref"),
   );
-  const ids = new Set(
-    extra.flatMap((g) => children(g, "cfRule").map((n) => n.getAttribute("id"))).filter(Boolean),
-  );
+  // A standard rule and an x14 extension describe a single effect. Merge
+  // only the rendering model. Keep both original XML nodes for round trips.
+  const binding = (type,id) => id && type + ":" + id.trim().toUpperCase();
+  const ids = new Set(extra.flatMap(g => children(g, "cfRule")
+    .filter(n => child(n, n.getAttribute("type")))
+    .map(n => binding(n.getAttribute("type"), n.getAttribute("id")))).filter(Boolean));
   const fallback = new Map();
   return [...primary, ...extra].map((group) => {
     const extended = group.namespaceURI === x14;
     const styles = {};
     const rules = children(group, "cfRule").map((rule) => {
-      const attr = (name) => rule.getAttribute(name);
+      const type = rule.getAttribute("type");
+      const base = extended ? fallback.get(binding(type,rule.getAttribute("id"))) : null;
+      const attr = name => rule.getAttribute(name) ?? base?.rule.getAttribute(name);
       const dxf = child(rule, "dxf") || dxfs[attr("dxfId")];
       if (dxf && !extended) styles[attr("dxfId")] = serialize(dxf);
       const font = child(dxf, "font");
@@ -30,15 +35,24 @@ export function readConditions(root, dxfs, theme) {
       if (color) css.color = color;
       if (child(font, "b")) css.fontWeight = child(font, "b").getAttribute("val") === "0" ? "normal" : "bold";
       if (child(font, "i")) css.fontStyle = "italic";
-      const scale = child(rule, attr("type"));
-      const linked = descendants(rule, "id").find((n) => n.namespaceURI === x14)?.textContent;
-      if (linked) fallback.set(linked, Number(attr("priority")));
+      let scale = child(rule, type);
+      const linked = binding(type, descendants(rule, "id").find(n => n.namespaceURI === x14)?.textContent);
+      if (!extended && linked) fallback.set(linked, {rule,scale});
+      if (base?.scale && scale) {
+        scale = scale.cloneNode(true);
+        for (const a of base.scale.attributes)
+          if (!a.namespaceURI && !scale.hasAttribute(a.name)) scale.setAttribute(a.name, a.value);
+        if (!children(scale,"cfvo").length)
+          for (const point of children(base.scale,"cfvo")) scale.appendChild(point.cloneNode(true));
+        if (!child(scale,"fillColor") && !child(scale,"color") && child(base.scale,"color"))
+          scale.appendChild(child(base.scale,"color").cloneNode(true));
+      }
       return {
         ...readScale(scale, theme),
-        fallbackOnly: !!linked && ids.has(linked),
+        fallbackOnly: extended ? !!base && !scale : !!linked && ids.has(linked),
         type: attr("type"),
         op: attr("operator"),
-        priority: Number(attr("priority")) || fallback.get(attr("id")) || Number.MAX_SAFE_INTEGER,
+        priority: Number(attr("priority")) || Number.MAX_SAFE_INTEGER,
         stop: /^(true|1)$/.test(attr("stopIfTrue")),
         css,
         rank: Number(attr("rank")),
