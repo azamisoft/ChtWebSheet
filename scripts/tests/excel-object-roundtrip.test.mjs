@@ -98,8 +98,8 @@ test("Excel object round trip • 30 workbooks, 100 independent edits, 12 PDFs",
           assert.equal(await x.grid(addr), expected);
         }
       }
-      if (file === "chartonly") {
-        assert.equal(prompts.length, op === "abort" ? 2 : 1);
+      if (file === "chartonly" && op === "abort") {
+        assert.equal(prompts.length, 1);
         for (const prompt of prompts)
           assert.match(prompt, /chartsheets\/sheet1.xml/);
       } else assert.deepEqual(prompts, []);

@@ -1,3 +1,4 @@
+import { recordMacro } from "./excel-host-state.js";
 import { setNumberFormat } from "./typed-values.js";
 import { assertWritable, WriteDenied } from "./write-policy.js";
 import { restoreSheetsFromHistory, retainRangeLocks } from "../editing/structure-and-history.js";
@@ -2103,6 +2104,7 @@ function runWorkbookMacro(macro, macroIndex = -1) {
   if (!state.model || !macro) return;
   const statements = parseVbaMacroStatements(macro.code || "", macro.name);
   if (!statements.length) {
+    recordMacro(state.model,macro,null);
     showUnsupportedMacroRunMessage();
     return;
   }
@@ -2165,6 +2167,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     context.messages.length = 0;
     context.rolledBack = true;
   }
+  recordMacro(state.model,macro,context);
   const storedMacro = state.model.macros?.[macroIndex];
   if (storedMacro && !context.unsupported.length && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
 

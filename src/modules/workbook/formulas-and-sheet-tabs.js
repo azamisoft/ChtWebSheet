@@ -1,3 +1,4 @@
+import {appendCompatibilityButton} from "../ui/workbook-capabilities.js";
 import { transformReferences } from "../formula/reference-transform.js";
 import { compileDefinedNames, indexNamedAddresses, isNamedLambda, namedArea } from "../formula/named-references.js";
 import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
@@ -1708,6 +1709,7 @@ function renderSheetTabs() {
     })
     .join("");
   $sheetTabs.html(html);
+  appendCompatibilityButton($sheetTabs[0],state.model);
   requestAnimationFrame(() => {
     if (state.sheetTabRename) {
       focusSheetTabRenameInput();

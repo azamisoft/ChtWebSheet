@@ -1,3 +1,5 @@
+import { relsPath } from "./excel-xml.js";
+import { offlineFormula,readHostState } from "./excel-host-state.js";
 import { printRanges } from "./object-references.js";
 import { layoutNames, verifyObjects } from "./excel-object-audit.js";
 import { modelLiteral } from "./typed-values.js";
@@ -183,15 +185,18 @@ export async function captureExcelParts(buffer, model, theme) {
   const pathsInZip = Object.keys(zip.files).filter(path=>!path.endsWith("/") && !capturedAssets.has(path));
   let hasLinks=false;
   try { hasLinks=await readExternalBooks(zip,model,bookXml); } catch { /* reported below */ }
+  await readOriginals(zip,model,styleXml,pivotOwners);
+  const capturedHost = new Set([...(model.excelOriginal?.dependencies || []),
+    ...model.sheets.flatMap(sheet => sheet.hostControls || [])].flatMap(record =>
+    record.graph.flatMap(part => part.rels ? [part.key, relsPath(part.key)] : [part.key])));
   const unsupported = [
     ["links", hasLinks ? /^xl\/(connections\.xml|queryTables\/|model\/)/i : /^xl\/(connections\.xml|queryTables\/|externalLinks\/|model\/)/i],
     ["objects", /^xl\/(activeX|embeddings|ctrlProps|diagrams|webextensions)\//i],
     ["signature", /^_xmlsignatures\//i],
   ];
   model.excelWarnings = unsupported
-    .filter(([, re]) => pathsInZip.some((p) => re.test(p)))
+    .filter(([, re]) => pathsInZip.some((p) => !capturedHost.has(p) && re.test(p)))
     .map(([key]) => key);
-  await readOriginals(zip,model,styleXml,pivotOwners);
   try {await readQueries(zip,model,JSZip,pivotOwners);} catch {model.excelWarnings.push("links");}
   try {
     await readPrivateXml(zip, model);
@@ -199,6 +204,7 @@ export async function captureExcelParts(buffer, model, theme) {
     model.excelOriginal.loss.push("workbook / customXml");
   }
   try {await readDiscussions(zip,model,pivotOwners);} catch {model.excelWarnings.push("objects");}
+  try {await readHostState(zip,model)} catch {model.excelWarnings.push("parts")}
   readModelManifest(model, bookXml);
   await capturePivots(zip, model, bookXml, pivotOwners);
   try { await readTableSlicers(zip,model,pivotOwners); adoptLocalPivots(model); } catch { model.excelWarnings.push("pivot"); }
@@ -461,6 +467,11 @@ export function exportableCache(value, report, address) {
 
 export function liveFormulaResult(sheet, sheetId, cell, options) {
   const address = sheet.name + "!" + columnName(cell.col) + cell.row;
+  const host=offlineFormula(cell,state.model);
+  if(host){
+    options.report?.("offline",address+" · "+host.names.join(", "));
+    return exportableCache(host.value??undefined,options.report,address);
+  }
   if (!options.recalculate && state.model?.calcProperties?.calcMode === "manual" &&
       state.model.calcProperties.calcOnSave === false && cell.cached != null)
     return exportableCache(cell.cached, options.report, address);
@@ -518,6 +529,8 @@ export function excelReport() {
     const pick = (ja, en, zh) => (language === "en" ? en : language === "zh-CN" ? zh : ja);
     const messages = {
       loss: pick("保存できない Excel オブジェクト", "Excel objects that could not be preserved", "未能保留的 Excel 对象"),
+      binary: pick("元のレコードに書き戻せない変更", "Changes requiring binary conversion", "无法按原始记录写回的变更"),
+      offline: pick("保存時の値を保持します。オンライン更新はできません", "Original cached values retained. Online refresh unavailable", "保留原有缓存，未在线刷新"),
       legacy: pick(
         "XLS / XLSB では数式が計算値になり、書式・図形・マクロなどが失われることがあります",
         "XLS / XLSB may replace formulas with values and discard styles, drawings and macros",
@@ -575,7 +588,7 @@ export function excelReport() {
         "• " +
         (messages[key] || messages.parts) +
         (details.length
-          ? " — " + details.slice(0, 5).join(", ") + (details.length > 5 ? " … (" + details.length + ")" : "")
+          ? " — " + (key === "binary" ? details.join("\n") : details.slice(0, 5).join(", ") + (details.length > 5 ? " … (" + details.length + ")" : ""))
           : "")
       );
     });

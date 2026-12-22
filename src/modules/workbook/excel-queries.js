@@ -1,3 +1,4 @@
+import {queryCapabilities} from "../data/query-output.js";
 import {
   children,
   child,
@@ -213,7 +214,7 @@ async function writeLocal(zip, model, types, report) {
     for (const q of sheet.queries || []) {
       const steps = q.transformSteps;
       if (!steps?.some((s) => s.type === "expression")) continue;
-      if (q.sourceType !== "blankQuery" || !q.range || !steps.every((s) => s.type === "expression")) {
+      if (!queryCapabilities(q).recipe) {
         report?.("loss", q.name + " / M / DAX");
         continue;
       }

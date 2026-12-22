@@ -78,6 +78,17 @@ export async function action(x, file, op) {
     );
   }
   if (op === "abort") {
+    // A normal save now retains the chart sheet. Corrupt just one outgoing
+    // relationship to keep testing the real pre-download loss guard.
+    if (file === "chartonly") await p.evaluate(() => {
+      const serialize = XMLSerializer.prototype.serializeToString;
+      XMLSerializer.prototype.serializeToString = function (node) {
+        const text = serialize.call(this, node);
+        if (node.localName !== "chartsheet") return text;
+        XMLSerializer.prototype.serializeToString = serialize;
+        return text.replace(/(<drawing[^>]*r:id=")[^"]+/, "$1missing");
+      };
+    });
     await save("xlsx", false);
     assert.equal(x.downloads.length, 0);
   }
@@ -203,7 +214,15 @@ export async function verifyPackage(data, file, op) {
   const delta = shifted ? 1 : op === "del" ? -1 : 0;
   const col = op === "col";
   const names = nodes(book, "sheet").map((n) => n.getAttribute("name"));
-  assert.deepEqual(names, [name, "Rates", "Review", ...(op === "dup" ? ["Sales (2)"] : [])]);
+  assert.deepEqual(names, [name, "Rates", "Review", ...(file === "chartonly" ? ["Report"] : []), ...(op === "dup" ? ["Sales (2)"] : [])]);
+  if (file === "chartonly") {
+    const rels = await read("xl/_rels/workbook.xml.rels");
+    const link = nodes(rels, "Relationship").find(n => n.getAttribute("Type").endsWith("/chartsheet"));
+    assert.equal(link.getAttribute("Id"), nodes(book, "sheet")[3].getAttribute("r:id"));
+    const chart = await read("xl/" + link.getAttribute("Target"));
+    assert.equal(chart.documentElement.localName, "chartsheet");
+    assert.equal(nodes(chart, "drawing").length, 1);
+  }
   const raw = (ref) => main.querySelector('c[r="' + ref + '"] v')?.textContent;
   const simple = (ref) => ref.replaceAll("$", "").replaceAll("'", "");
   const defined = (key, owner = "0") =>

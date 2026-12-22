@@ -3487,6 +3487,7 @@ function applyQueryTransformSteps(sourceRows, steps = []) {
 }
 
 export {
+  queryExpressionTable,
   applyQueryTransformSteps,
   applyTextCsvImportDialog,
   cellMatchesFindQuery,

@@ -205,3 +205,14 @@ export function invalidFunctionSpelling(text) {
   lexicalParameters(text, true, scope => { missing ??= scope; });
   if (missing) return missing + " parameter";
 }
+
+// Reuse lexical boundaries so text, quoted sheet names and headers never
+// masquerade as externally hosted formulas.
+export function hostCalls(expression){
+ const found=new Set();
+ for(const [,name] of String(expression||"").matchAll(calls)){
+   const key=name?.toUpperCase();
+   if(key && /^(?:PY|PYTHON_(?:TYPE|STR|TYPENAME)|STOCKHISTORY|FIELDVALUE|TRANSLATE|DETECTLANGUAGE|RTD|CUBEMEMBER|CUBEVALUE|CUBESET|CUBERANKEDMEMBER|CUBEMEMBERPROPERTY|CUBEKPIMEMBER|CUBESETCOUNT)$/.test(key))found.add(key);
+ }
+ return [...found];
+}

@@ -93,6 +93,7 @@ test("XLSB / successive edits recalculate the original expression, unsupported c
   await e.save("xlsb", false);
   assert.equal(e.downloads.length, downloads);
   assert.match(e.prompts.at(-1), /XLSX/);
+  assert.match(e.prompts.at(-1), /!A2/);
   const { cells } = await inspect(await e.save("xlsx"));
   saved(cells, "A2", -13);
   assert.equal(cells.A2.f, "A1*4");

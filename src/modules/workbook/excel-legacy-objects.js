@@ -1,3 +1,4 @@
+import {readControls} from "./excel-host-parts.js";
 import {
   add,
   child,
@@ -49,7 +50,7 @@ export async function readLegacy(zip, sheet, path, root, ctx) {
   const raw = await zip.file(file).async("text");
   const vml = xml(raw);
   const controls = children(vml, "shape").filter((n) => !noteAddress(n));
-  const metadata = { raw, controls: controls.length, bindings: [] };
+  const metadata = { raw, controls: controls.length, bindings: [], previews: readControls(controls) };
   for (const shape of children(vml, "shape")) {
     const ref = noteAddress(shape);
     if (!ref) continue;
@@ -67,7 +68,7 @@ export async function readLegacy(zip, sheet, path, root, ctx) {
         type: item.getAttribute("Type"),
         source: await zip.file(key).async("text"),
       });
-    } else ctx.loss.push(sheet.name + " / control");
+    } else if(!sheet.hostControls?.some(c=>c.shapeId===n.getAttribute("shapeId"))) ctx.loss.push(sheet.name + " / control");
   }
   if (metadata.bindings.length) metadata.controlsXml = serialize(child(root, "controls"));
   if (zip.file(relsPath(file))) ctx.loss.push(sheet.name + " / " + relsPath(file));
@@ -181,7 +182,10 @@ export async function writeLegacy(zip, sheet, path, root, types, report) {
       if (id) c.setAttributeNS(ns, "r:id", id);
       else c.remove();
     }
-    root.insertBefore(
+    const existing = child(root, "controls");
+    if (existing) {
+      for (const item of children(controls)) existing.appendChild(item);
+    } else root.insertBefore(
       controls,
       children(root).find((n) => /^(webPublishItems|tableParts|extLst)$/.test(n.localName)) || null,
     );

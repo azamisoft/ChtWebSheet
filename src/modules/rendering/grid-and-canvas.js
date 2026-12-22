@@ -1,3 +1,4 @@
+import {renderLegacyControls} from "./form-controls.js";
 import { columnBounds, prepareColumnViewport } from "./column-viewport.js";
 import { printArea, printRanges } from "../workbook/object-references.js";
 import { setNumberFormat as applyCellNumberFormat } from "../workbook/typed-values.js";
@@ -1539,6 +1540,7 @@ function renderSheet(scrollOverride = null, options = {}) {
   html.push(renderViewPaneGuides(sheet, visibleRange));
   html.push(renderFormulaAuditOverlay(sheet, visibleRange));
   html.push(renderImageLayer(sheet, visibleRange));
+  html.push(renderLegacyControls(sheet, visibleRange));
   html.push(renderInkLayer(sheet, visibleRange));
   html.push(renderImageSelectionFrames(sheet, visibleRange));
   html.push(renderSelectionFrame(sheet, visibleRange));

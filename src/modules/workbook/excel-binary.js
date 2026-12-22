@@ -69,7 +69,7 @@ export async function editedBinary(lib, model, type, calculate) {
       }
       changes.push(map);
     }
-    if (!changes.some((m) => m.size)) return;
+    if (!changes.some((m) => m.size)) return source.file.slice(0, source.file.size, type.mime);
     const caches = [];
     if (type.value === "xlsb") {
       for (const sheet of model.sheets) {
@@ -157,4 +157,52 @@ export function binaryWorkbook(library, buffer, format) {
     cellStyles: true,
     compression: true,
   });
+}
+
+// Called only after the native patcher declined. Never expose cell contents.
+export function binaryDifferences(model, type) {
+ const locale=globalThis.document?.documentElement?.lang;
+ const label=(ja,en,zh)=>locale==="en"?en:locale==="zh-CN"?zh:ja;
+ const source=sources.get(model);
+ const native=source?.format===type.value && source.baseline;
+ const rows=[];
+ const address=(name,key)=>{
+   const [r,c]=key.split(":").map(Number);let col="";
+   for(let n=c;n>0;n=Math.floor((n-1)/26))col=String.fromCharCode(65+(n-1)%26)+col;
+   return name+"!"+col+r;
+ };
+ const formula=label("数式","formula","公式");
+ if(native){
+  const before=JSON.parse(native.key)[2],after=snapshot(model),current=JSON.parse(after.key)[2];
+  for(let i=0;i<Math.max(before.length,current.length);i++){
+   const a=before[i],b=current[i];
+   if(!a||!b||a.name!==b.name){
+     rows.push((a?.name||"—")+" → "+(b?.name||"—")+" · "+label("シート構成","sheet layout","工作表结构"));
+     continue;
+   }
+   for(const k of new Set([...Object.keys(a),...Object.keys(b)]))
+    if(k!=="cells"&&JSON.stringify(a[k])!==JSON.stringify(b[k]))rows.push(a.name+" · "+k);
+   for(const key of new Set([...Object.keys(a.cells),...Object.keys(b.cells)])){
+     const prev=a.cells[key],next=b.cells[key];
+     const x=native.values[i].get(key),y=after.values[i].get(key);
+     if(x===y&&JSON.stringify(prev)===JSON.stringify(next))continue;
+     const kind=prev?.formula!==next?.formula?formula:!prev||!next?label("セルの追加・削除","cell added/deleted","增删单元格"):
+       typeof x!==typeof y?label("型の変更","type change","类型变更"):x!==y?label("レコードの再構築","record rewrite","记录重写"):label("書式・属性","style or attributes","样式或属性");
+     rows.push(address(a.name,key)+" · "+kind);
+   }
+  }
+ }
+ for(const sheet of model.sheets){
+  let count=0;
+  for(const [key,cell] of Object.entries(sheet.cells)){
+   if(!cell.formula && !cell.dataTableFormula)continue;
+   if(!count++)rows.push(address(sheet.name,key)+" · "+label("数式の保持に制限あり","formula retention limited","公式保留受限"));
+  }
+  if(sheet.images?.length)rows.push(sheet.name+" · "+label("図形","objects","图形")+" × "+sheet.images.length);
+ }
+ return [...new Set(rows)];
+}
+
+export function binarySourceFormat(model) {
+  return sources.get(model)?.format;
 }

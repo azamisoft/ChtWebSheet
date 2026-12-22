@@ -84,3 +84,13 @@ export function clearQueryTail({ old, target }, clear) {
       clear(row, col);
   }
 }
+
+// Applies to CWS-authored queries, never to opaque native connections.
+export function queryCapabilities(query){
+ const type=query.sourceType,steps=query.transformSteps||[];
+ const expression=steps.length>0&&steps.every(s=>s.type==="expression"&&["M","DAX"].includes(s.language));
+ const remote=["web","odata","json","xml"].includes(type)&&!!query.sourceUrl;
+ const supported=["tableRange","textCsv","web","json","xml","odata","workbook","folder","queryReference","queryAppend","queryMerge"].includes(type)||type==="blankQuery"&&!!steps.length;
+ return {refresh:supported&&(!remote||/^(?:https?:|data:)/i.test(query.sourceUrl)),remote,
+  recipe:type==="blankQuery"&&expression&&!!query.range};
+}

@@ -155,6 +155,9 @@ test("VBA calls parameterized procedures with local variables, Set, With, and no
   await p.click('[data-ribbon-tab="view"]');
   await p.click('[data-ribbon-command="view-macros"]');
   await p.click('[data-data-dialog-action="macro-run"]');
+  await p.click("#workbookCompatibility");
+  assert.match(await p.locator("#workbookCapabilities tbody").textContent(), /実行済み/);
+  await p.click("#workbookCapabilities header button");
   assert.equal(await grid("F2"), "12");
   assert.equal(await grid("G2"), "24");
   assert.equal(await grid("H2"), "16");
@@ -421,7 +424,7 @@ test("x14 spill dropdown and relative custom validation keep cross-sheet anchors
 });
 
 test("native Power Query mashup, queryTable and connection survive edits and a second import", async (t) => {
-  const { open, edit, save, errors } = await session(t);
+  const { open, edit, save, errors, p } = await session(t);
   const b = base();
   b.getWorksheet(1).addTable({
     name: "SourceData",
@@ -503,6 +506,11 @@ test("native Power Query mashup, queryTable and connection survive edits and a s
   );
   await open("native.xlsx", await pack(z));
   const model = await modelOf(save);
+  await p.click("#workbookCompatibility");
+  const native = p.locator("#workbookCapabilities tbody tr").filter({hasText:"M · By region"});
+  await native.locator("button").click();
+  assert.match(await native.textContent(), /East \| 7/);
+  await p.click("#workbookCapabilities header button");
   assert.deepEqual(model.excelPrograms, [{ name: "By region", expression: mExpr }]);
   await edit("B2", "7");
   for (const n of [1, 2]) {
@@ -598,6 +606,9 @@ test("unsupported VBA does not advance last success or write the result as plain
   assert.match(await p.locator("body").textContent(), /UnsupportedFunction/);
   await p.click('[data-message-box-result="ok"]');
   assert.equal(await grid("B2"), "2");
+  await p.click("#workbookCompatibility");
+  assert.match(await p.locator("#workbookCapabilities tbody").textContent(), /ロールバック/);
+  await p.click("#workbookCapabilities header button");
   assert.ok(!(await modelOf(save)).macros[0].lastRunAt);
   assert.deepEqual(errors, []);
 });
@@ -652,7 +663,7 @@ test("canceling a lossy format conversion produces no file and preserves formula
 });
 
 test("macro-enabled templates keep the opaque project and its relationship across two saves", async (t) => {
-  const { open, save, edit, errors } = await session(t);
+  const { open, save, edit, errors, p } = await session(t);
   const z = await archive(base());
   // Inert bytes. This checks package identity without running any imported code.
   const payload = Buffer.from([0, 3, 233, 10, 0, 128, 255, 32]);
@@ -676,6 +687,9 @@ test("macro-enabled templates keep the opaque project and its relationship acros
     '<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>',
   );
   await open("source.xlsm", await pack(z));
+  await p.click("#workbookCompatibility");
+  assert.match(await p.locator("#workbookCapabilities tbody").textContent(), /XLSM \/ XLTM/);
+  await p.click("#workbookCapabilities header button");
   await edit("B3", "8");
   for (const format of ["xltm", "xlsm"]) {
     const bytes = await save(format);
@@ -778,4 +792,40 @@ test("Workbook benchmark records heap and validates long dependencies plus share
   await open("reload.xlsx", bytes);
   assert.equal((await modelOf(save)).sheets[0].images.length, count);
   assert.deepEqual(errors, []);
+});
+
+test("Refresh capability distinguishes local models, a controlled JSON connection and unavailable providers", async t=>{
+ const {open,save,p,grid,errors,origin}=await session(t);
+ await open("input.xlsx",await base().xlsx.writeBuffer());
+ const model=await modelOf(save);
+ const sourceUrl=origin+"/controlled.json";
+ let reads=0;
+ await p.route(sourceUrl,async r=>{
+  reads++;
+  if(reads===1)await r.fulfill({json:[{Key:"OK",Count:7}]});
+  else await r.fulfill({status:503,body:"unavailable"});
+ });
+ const range={sheetIndex:0,top:1,left:5,bottom:2,right:6};
+ model.sheets[0].queries=[
+ {name:"Stock",id:"stock",sourceType:"json",sourceUrl,hasHeader:true,loadMode:"table",range,transformSteps:[]},
+ {name:"Unavailable",id:"native",sourceType:"olap",loadMode:"connectionOnly"}
+ ];
+ await open("connected.html",standalone(model));
+ const refresh=async()=>{
+  await p.click("#workbookCompatibility");
+  const rows=p.locator("#workbookCapabilities tbody tr");
+  assert.equal(await rows.filter({hasText:"Unavailable"}).locator("button").count(),0);
+  await rows.filter({hasText:"Stock"}).locator("button").click();
+ };
+ assert.equal(reads,0);
+ await refresh();
+ await p.waitForFunction(()=>document.querySelector('.sheet-cell[data-address="F2"] .cell-content')?.textContent==="7",null,{timeout:4000});
+ assert.equal(await grid("E2"),"OK");
+ await refresh();
+ await p.click('[data-message-box-result="ok"]',{timeout:4000});
+ assert.equal(reads,2);
+ assert.equal(await grid("F2"),"7");
+ await p.click("#workbookCompatibility");
+ assert.match(await p.locator("#workbookCapabilities tbody").textContent(),/failed/);
+ assert.deepEqual(errors,[]);
 });

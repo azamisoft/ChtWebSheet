@@ -3237,8 +3237,7 @@ async function openSelectedWorkbookFile(file, options = {}) {
     // Keep the current trusted runtime; never execute scripts from the file.
     return loadCwsHtmlWorkbookFileInCurrentDocument(file, { fileHandle: options.fileHandle || null });
   }
-  await loadExcelFile(file, { fileHandle: options.fileHandle || null });
-  return true;
+  return Boolean(await loadExcelFile(file, { fileHandle: options.fileHandle || null }));
 }
 
 

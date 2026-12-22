@@ -4,7 +4,7 @@ import { roundedClock } from "../formula/calendar.js";
 import { calculationError, errorCode } from "../formula/excel-values.js";
 import { ErrorType } from "hyperformula";
 import { fixedDisplayMask, roundDisplayed } from "../formula/display-precision.js";
-import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning} from "./excel-binary.js";
+import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning,binaryDifferences} from "./excel-binary.js";
 import { materializeModels } from "./pivot-model.js";
 import { iterationStatus } from "../formula/iterations.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
@@ -2483,11 +2483,13 @@ async function workbookBlobForSaveType(type, options = {}) {
       (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {}));
     if(current!==state.model || revision!==state.workbookRevision)return null;
     if(patched !== undefined)return patched;
+    const differences=binaryDifferences(current,type);
+    for(const detail of differences)report.record("binary",detail);
     // The generic writer emits only cached values. Never let that fallback
     // silently replace formulas after a structural edit or an unsafe patch.
     if (type.value === "xlsb" && current.sheets.some(sheet =>
       Object.values(sheet.cells).some(cell => cell.formula || cell.dataTableFormula))) {
-      window.alert(binaryFormulaWarning());
+      window.alert([binaryFormulaWarning(),...differences].join("\n"));
       return null;
     }
   }

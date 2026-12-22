@@ -1,3 +1,4 @@
+import {captureHostParts,writeHostParts} from "./excel-host-parts.js";
 import { captureDocumentProperties, documentProperties } from "./excel-document-properties.js";
 import { captureMargins, writeMargins } from "./excel-margin-images.js";
 import { restorePrivateXml } from "./excel-private-xml.js";
@@ -93,6 +94,8 @@ export async function readOriginals(zip, model, styleXml, owners) {
   const files = Object.keys(zip.files).filter((f) => !f.endsWith("/") && !f.endsWith(".rels"));
   const saved = { parts: [], media: [], loss: [], inventory: files.filter((f) => !managed.test(f)) };
   model.excelOriginal = saved;
+  const chartPaths = new Set(model.sheets.map(s=>s.nativeChartSheet?.path).filter(Boolean));
+  saved.inventory = saved.inventory.filter(path=>!chartPaths.has(path));
   await captureDocumentProperties(zip, saved);
   const ctx = {
     model,
@@ -142,6 +145,7 @@ export async function readOriginals(zip, model, styleXml, owners) {
   } catch {
     saved.loss.push("xl/richData");
   }
+  await captureHostParts(zip,model,owners);
   for (const { name, path, root } of owners) {
     const sheet = model.sheets.find((s) => s.name === name);
     await captureDevice(zip, sheet, path, saved);
@@ -272,6 +276,7 @@ async function restoreOriginals(zip, saved, types, report) {
 export async function restoreAndCheck(zip, model, types, styles, report) {
   const saved = model.excelOriginal;
   await documentProperties(zip, model, report);
+  await writeHostParts(zip,model,types,report);
   if (saved && (saved.inventory.length || saved.parts.length || saved.privateXml?.length || saved.loss.length))
     await restoreOriginals(zip, activeOriginals(model, saved), types, report);
   const formats = new Map();

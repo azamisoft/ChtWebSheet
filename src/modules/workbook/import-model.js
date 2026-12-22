@@ -1,3 +1,5 @@
+import {protectedContainer, restrictedFileMessage} from "./excel-file-access.js";
+import {prepareChartSheets,bindChartSheets} from "./excel-chart-sheets.js";
 import { printArea, printRanges } from "./object-references.js";
 import { axisFormula, containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
@@ -289,7 +291,7 @@ async function loadStandaloneOpenWorkbookFile(payload) {
   try {
     const file = standaloneOpenWorkbookPayloadToFile(payload);
     if (!file) throw new Error("転送されたファイル データが見つかりません。");
-    await loadExcelFile(file);
+    if (!await loadExcelFile(file)) return false;
     applyStandaloneOpenWorkbookSaveTarget();
     return true;
   } catch (error) {
@@ -455,6 +457,11 @@ async function loadExcelFile(file, options = {}) {
     debugWorkbookLoadTrace("arrayBuffer:done");
     debugWorkbookLoadTrace("workbook-modules:start");
     await loadWorkbookIoModules({ legacyXls: isLegacyXlsWorkbook(file, buffer) });
+    if(isLegacyXlsWorkbookBuffer(buffer)){
+      await loadXlsxModule();
+      const restriction=protectedContainer(XLSX,buffer);
+      if(restriction)throw new Error(restrictedFileMessage(restriction));
+    }
     debugWorkbookLoadTrace("workbook-modules:done");
     debugWorkbookLoadTrace("exceljs-buffer:start");
     let excelJsLoad = await workbookBufferForExcelJs(buffer, file);
@@ -464,6 +471,7 @@ async function loadExcelFile(file, options = {}) {
     ({ workbook, excelJsLoad } = await createExcelJsWorkbookForImport(buffer, file, excelJsLoad));
     debugWorkbookLoadTrace("exceljs-load:done");
     const metadataBuffer = excelJsLoad.convertedFromLegacyXls ? excelJsLoad.buffer : buffer;
+    const chartSheets = await prepareChartSheets(await readPackage(metadataBuffer,JSZip),workbook);
     const themeColors = parseThemeColors(workbook);
     debugWorkbookLoadTrace("metadata-extract:start");
     const [
@@ -513,6 +521,7 @@ async function loadExcelFile(file, options = {}) {
       workbookCustomViews,
       workbookMetadata,
     );
+    bindChartSheets(state.model,chartSheets);
     applyWorkbookCellHyperlinksToModel(state.model, workbookCellHyperlinks);
     if (!excelJsLoad.convertedFromLegacyXls) {
       const model = state.model;
@@ -611,6 +620,7 @@ async function loadExcelFile(file, options = {}) {
     await flushWorkbookPersistence();
     debugWorkbookLoadTrace("persistence:done");
     clearPendingFileLoadRecoveryMarker();
+    return true;
   } catch (error) {
     console.error(error);
     if (loadVersion !== state.workbookLoadVersion) return;
@@ -621,6 +631,7 @@ async function loadExcelFile(file, options = {}) {
       : "読み込みに失敗しました。新しいブックを作成しました。");
     showAppAlert(`読み込みに失敗しました: ${message}`, "error");
     clearPendingFileLoadRecoveryMarker();
+    return false;
   }
 }
 

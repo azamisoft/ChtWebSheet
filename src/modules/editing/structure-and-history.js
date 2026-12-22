@@ -2167,6 +2167,7 @@ function captureSheetForHistory(sheet) {
     state: sheet.state || "visible",
     tabColor: sheet.tabColor || "",
     chartSheet: sheet.chartSheet === true,
+    nativeChartSheet: cloneJsonLikeValue(sheet.nativeChartSheet),
     sheetKind: normalizeSheetKind(sheet.sheetKind, sheet),
     specialSheet: cloneJsonLikeValue(sheet.specialSheet),
     macroSheet: sheet.macroSheet === true,
@@ -2233,6 +2234,7 @@ function restoreSheetFromHistory(sheet, snapshot) {
   sheet.state = snapshot.state || "visible";
   sheet.tabColor = snapshot.tabColor || "";
   sheet.chartSheet = snapshot.chartSheet === true;
+  sheet.nativeChartSheet = cloneJsonLikeValue(snapshot.nativeChartSheet);
   sheet.sheetKind = normalizeSheetKind(snapshot.sheetKind, snapshot);
   sheet.specialSheet = normalizeSpecialSheetDescriptor(snapshot.specialSheet, sheet);
   sheet.macroSheet = sheet.sheetKind === "macro" || sheet.sheetKind === "intlMacro" || snapshot.macroSheet === true;

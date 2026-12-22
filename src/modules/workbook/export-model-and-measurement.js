@@ -1,3 +1,5 @@
+import { verifyHostParts } from "./excel-host-parts.js";
+import {writeChartSheets} from "./excel-chart-sheets.js";
 import { encodeCellText } from "./excel-cell-text.js";
 import { scalarArrayFormula } from "../formula/array-context.js";
 import { activeTable, totalColumn } from "./table-state.js";
@@ -202,6 +204,8 @@ async function postProcessExcelWorkbookBuffer(buffer, model, type, report, pivot
   await finalizeExcelAutoFilterExportContext(zip, autoFilterExportContext);
   await patchExcelPhonetics(zip, model);
   await writeExcelParts(zip,model,report,pivots);
+  await writeChartSheets(zip,model,report);
+  await verifyHostParts(zip,model,report);
   return zip.generateAsync({ type: "arraybuffer" });
 }
 

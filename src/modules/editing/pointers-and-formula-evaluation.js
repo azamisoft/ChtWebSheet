@@ -1,3 +1,4 @@
+import { offlineFormula } from "../workbook/excel-host-state.js";
 import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "../formula/array-records.js";
 import { reshapeArray } from "../formula/array-reshape.js";
 import { matrixFormula } from "../formula/array-context.js";
@@ -2779,6 +2780,7 @@ function updateCellModel(sheet, row, col, content, options = {}) {
     cell.excelSerial = { raw: content, value: options.operationValue, mac: workbookUses1904DateSystem(), format: cell.numFmt };
   }
   if (nextFormula !== cell.formula) {
+    delete cell.hostFormula;
     delete cell.excelArray;
     delete cell.excelImplicitAxis;
   }
@@ -3147,6 +3149,8 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     }
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
+  const host=offlineFormula(cell,state.model);
+  if(host && host.value!=null) return host.value.error ?? displayCalculatedValue(host.value,cell.numFmt);
   if (state.model?.calcProperties?.calcMode === "manual" && cell.cached != null) {
     return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayCalculatedValue(cell.cached, cell.numFmt);
   }

@@ -1,3 +1,4 @@
+import {queryCapabilities} from "./query-output.js";
 import { recordScope, recordConflict, recordSlots, moveRecords } from "./record-operations.js";
 import { queryOutputRange } from "./query-output.js";
 import {setFilterHidden,unclassifiedHiddenRows,finishFilterImport} from "./row-visibility.js";
@@ -759,6 +760,7 @@ async function refreshWorkbookQueryWithRemoteSource(sheet, query) {
 
 function queryRefreshPreflightError(query) {
   if (!query) return "接続が見つかりません。";
+  if (!queryCapabilities(query).refresh) return "この接続はローカル更新に対応していません。";
   if (query.alwaysUseConnectionFile && query.failIfConnectionFileMissing && !String(query.connectionFile || "").trim()) {
     return "接続ファイルが指定されていません。";
   }

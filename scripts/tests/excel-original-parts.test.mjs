@@ -452,7 +452,7 @@ test("Opaque workbook metadata and per-sheet printer settings retain their bytes
 test("P1B external cache can be analyzed offline without rewriting the binary model", async (t) => {
   const z = await JSZip.loadAsync(await fixture("getpivot"));
   const cache = "xl/pivotCache/pivotCacheDefinition1.xml";
-  const def = (await part(z, cache)).replace(
+  const def = (await part(z, cache)).replace(/ refreshedDate="[^"]+"/g,"").replace("<pivotCacheDefinition ", '<pivotCacheDefinition refreshedDate="45292.5" ').replace(
     /<cacheSource.*?<\/cacheSource>/,
     '<cacheSource type="external" connectionId="1"/>',
   );
@@ -489,6 +489,12 @@ test("P1B external cache can be analyzed offline without rewriting the binary mo
   let file = await bytes(z);
   for (let i = 0; i < 2; i++) {
     await open("external.xlsx", file);
+    await p.click("#workbookCompatibility");
+    const host = await p.locator("#workbookCapabilities tbody").textContent();
+    assert.match(host, /2024-01-01T12:00:00/);
+    assert.match(host, /Power Pivot/);
+    assert.doesNotMatch(host, /DSN=/);
+    await p.click("#workbookCapabilities header button");
     await p.click('.sheet-tab[data-sheet-index="1"]');
     const grid = p.locator(".pivot-cache-body table");
     await grid.waitFor();

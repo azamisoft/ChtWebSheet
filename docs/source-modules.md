@@ -49,6 +49,12 @@ This is a source-organization change, not yet a complete elimination of shared a
 
 ## Excel compatibility and tests
 
+- For native chart sheets see `workbook/excel-chart-sheets.js`. Reserve the original sheet slot before binding drawings. Convert the generated owner and verify its chart relationships after all worksheet writers finish.
+- For legacy controls, ActiveX and package dependencies see `workbook/excel-legacy-objects.js`, `rendering/form-controls.js` and `workbook/excel-host-parts.js`. The latter checks control identity, relationships, content types and payloads again before ZIP output.
+- File restrictions are classified by `workbook/excel-file-access.js`. Binary edit diagnostics live in `workbook/excel-binary.js`. `workbook/excel-host-state.js` handles offline formula caches, connection and pivot-cache metadata, and session-local macro run outcomes.
+- `ui/workbook-capabilities.js` builds the Compatibility dialog on demand. `data/query-output.js` classifies CWS refresh and recipe serialization support. See `ui/cell-revisions.js` and `scripts/workbook-revisions.mjs` for optional shared scalar versions. See [revision service setup](workbook-revisions.md).
+- Browser regressions in `excel-host-compatibility.test.mjs`, `excel-cell-revisions.test.mjs`, `excel-data.test.mjs` and `excel-object-roundtrip.test.mjs` cover these paths. The 100-case suite injects a broken drawing relationship to exercise cancel even after chart-sheet support was added.
+
 - `workbook/excel-note-shapes.js` binds legacy VML geometry to the note's cell and checks it against the saved package. `workbook/excel-conditions.js` merges linked x14 and standard display rules for the canvas, frozen cells and print.
 - `workbook/excel-chart-analysis.js` reads trendlines, error bars and data tables. `drawing/chart-analysis.js` fits series in data space. `drawing/chart-analysis-svg.js` draws those results using the plot's axis transforms.
 - `rendering/column-viewport.js` converts logical columns to physical bounds and preserves the scroll distance from the first column for right-to-left sheets. The four review and display regressions run in `scripts/tests/excel-review-preview.test.mjs`.
