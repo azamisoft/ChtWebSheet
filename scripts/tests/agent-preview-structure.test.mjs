@@ -1,7 +1,8 @@
 // Agent preview history must describe every streamed chunk, including chunks
 // that add, remove or rename sheets, whichever operation caused it. Runs the
 // real preview functions of src/modules/agent/contracts.js against a small
-// in-memory workbook (no browser).
+// in-memory workbook (no browser). The last tests are about the pause between
+// two operations, in a page that is seen and in one that is not.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -24,9 +25,10 @@ const REAL = [
   "cwsAgentWorkbookRevisionSnapshot",
   "cwsAgentRestoreWorkbookRevisionSnapshot",
 ];
+const PAUSE = ["cwsAgentDelay", "cwsAgentPageHidden", "cwsAgentEventLoopTurn", "cwsAgentProgressivePreviewDelayMs"];
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-function host({ onDelay } = {}) {
+function host({ onDelay, page } = {}) {
   const state = { model: { sheets: [{ name: "S1", cells: {} }], definedNames: [] }, activeSheetIndex: 0, selectionRange: null,
     selectionRanges: [], isRestoringHistory: false, cwsAgentPreview: null, cwsAgentPersistenceSnapshot: null,
     workbookRevision: 10, workbookSavedRevision: 10 };
@@ -78,8 +80,14 @@ function host({ onDelay } = {}) {
     cwsAgentRestoreSelectionSnapshot: () => {}, buildFormulaEngine: () => ({}), renderWorkbook: () => {},
     updateSelectionUi: () => {}, updateFormulaBarForSelection: () => {}, setStatus: () => {},
   };
+  // With a page, the pause between two operations is the real one.
+  const real = page ? [...REAL, ...PAUSE] : REAL;
+  if (page) {
+    for (const name of PAUSE) delete ctx[name];
+    Object.assign(ctx, { window: page.window, document: page.document, MessageChannel: page.MessageChannel, CWS_AGENT_PROGRESSIVE_PREVIEW_DELAY_MS: 90 });
+  }
   vm.createContext(ctx);
-  vm.runInContext(`${REAL.map(fn).join("\n")}
+  vm.runInContext(`${real.map(fn).join("\n")}
     this.api = { preview: previewCwsAgentOps, progressive: previewCwsAgentOpsProgressively, append: appendCwsAgentPreviewOpsProgressively,
       visible: setCwsAgentPreviewVisible, commit: commitCwsAgentPreview, clear: clearCwsAgentPreview, structural: cwsAgentOpsMayChangeSheetStructure };`, ctx);
   const book = () => state.model.sheets.map((sheet) => `${sheet.name}${JSON.stringify(sheet.cells)}`).join(" | ");
@@ -296,4 +304,159 @@ test("replacing the workbook drops the Agent's preview before the new model is i
   assert.ok(assigned > 0 && importSource.indexOf(assignment, assigned) < 0, "one place puts the model of an opened file in place");
   const before = importSource.slice(Math.max(0, assigned - 400), assigned);
   assert.match(before, /state\.cwsAgentPreview = null;\s*state\.cwsAgentPersistenceSnapshot = null;\s*$/);
+});
+
+// The pause between two operations. A page as the pause sees it: timers that
+// fire only when the test lets time pass, a visibility state with its event,
+// and message ports whose messages the test delivers.
+function testPage({ hidden = false, ports = true } = {}) {
+  const timers = new Map();
+  const listeners = new Set();
+  const posted = [];
+  let nextTimer = 1, now = 0;
+  const page = {
+    timers, listeners, posted, timersSet: 0,
+    window: {
+      setTimeout: (callback, ms) => { page.timersSet += 1; timers.set(nextTimer, { callback, ms, at: now + ms }); return nextTimer++; },
+      clearTimeout: (id) => { timers.delete(id); },
+    },
+    document: {
+      visibilityState: hidden ? "hidden" : "visible",
+      addEventListener: (type, listener) => { assert.equal(type, "visibilitychange"); listeners.add(listener); },
+      removeEventListener: (type, listener) => { assert.equal(type, "visibilitychange"); listeners.delete(listener); },
+    },
+    MessageChannel: ports ? class {
+      constructor() {
+        const port1 = { onmessage: null, closed: false, close() { this.closed = true; } };
+        this.port1 = port1;
+        this.port2 = { postMessage: () => { posted.push(port1); } };
+      }
+    } : undefined,
+    waiting: () => [...timers.values()].map((timer) => timer.ms),
+    async show(visible) {
+      page.document.visibilityState = visible ? "visible" : "hidden";
+      for (const listener of [...listeners]) listener();
+      await settled();
+    },
+    async pass(ms) {
+      now += ms;
+      for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.callback(); }
+      await settled();
+    },
+    async deliver() {
+      const port = posted.shift();
+      port.onmessage({ data: null });
+      await settled();
+      return port;
+    },
+  };
+  return page;
+}
+// Everything the operations loop can do without a timer or a message.
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const cells = (count, from = 1) => Array.from({ length: count }, (_item, index) => set("S1", `A${from + index}`, index + from));
+const written = (h) => Object.keys(h.state.model.sheets[0].cells).length;
+
+test("in a page that is seen, every operation waits for the pause that was asked for", async () => {
+  for (const [options, pause] of [[{ stepDelayMs: 300 }, 300], [{}, 90], [{ stepDelayMs: 9000 }, 500]]) {
+    const page = testPage();
+    const h = host({ page });
+    const done = h.progressive(cells(3), { messageId: "m", ...options });
+    await settled();
+    assert.equal(written(h), 1);
+    assert.deepEqual(page.waiting(), [pause]);
+    assert.equal(page.listeners.size, 1);
+    await page.pass(pause - 1);
+    assert.equal(written(h), 1, "The next operation is not applied before the pause is over");
+    await page.pass(1);
+    assert.equal(written(h), 2);
+    assert.deepEqual(page.waiting(), [pause]);
+    await page.pass(pause);
+    await done;
+    assert.equal(written(h), 3);
+    assert.deepEqual([page.waiting(), page.listeners.size, page.posted.length], [[], 0, 0], "Nothing is left waiting or listening");
+  }
+  // A visibility event of a page that is still seen is not the end of a pause.
+  const page = testPage();
+  const h = host({ page });
+  const done = h.progressive(cells(2), { messageId: "m", stepDelayMs: 300 });
+  await settled();
+  await page.show(true);
+  assert.equal(written(h), 1);
+  assert.deepEqual([page.waiting(), page.listeners.size], [[300], 1]);
+  await page.pass(300);
+  await done;
+});
+
+test("in a page nobody sees, the operations follow each other without a timer", async () => {
+  for (const start of ["progressive", "append"]) {
+    const page = testPage({ hidden: true });
+    const h = host({ page });
+    let from = 1;
+    if (start === "append") {
+      // The chunks of a streamed run after the first one.
+      const first = h.progressive(cells(1), { messageId: "m", stepDelayMs: 300 });
+      await first;
+      from = 2;
+    }
+    const done = h[start](cells(40, from), { messageId: "m", stepDelayMs: 300 });
+    await settled();
+    assert.equal(written(h), from, `${start}: one operation, then a turn of the event loop`);
+    assert.equal(page.posted.length, 1);
+    let turns = 0;
+    while (page.posted.length) {
+      const port = await page.deliver();
+      turns += 1;
+      assert.equal(port.closed, true, "The port of a turn is closed again");
+      assert.equal(written(h), from + turns, `${start}: one operation a turn`);
+    }
+    await done;
+    assert.equal(turns, 39);
+    assert.equal(written(h), from + 39);
+    assert.deepEqual([page.timersSet, page.listeners.size], [0, 0], `${start}: no timer is set in a hidden page`);
+  }
+});
+
+test("a pause that is running ends when the page is hidden, and is back when the page is seen again", async () => {
+  const page = testPage();
+  const h = host({ page });
+  const done = h.progressive(cells(4), { messageId: "m", stepDelayMs: 300 });
+  await settled();
+  assert.deepEqual([written(h), page.waiting(), page.listeners.size], [1, [300], 1]);
+  await page.show(false);
+  assert.equal(written(h), 2, "The pause ended without its timer");
+  assert.deepEqual([page.waiting(), page.listeners.size, page.posted.length], [[], 0, 1], "The timer and the listener are released");
+  await page.show(true);
+  assert.equal(written(h), 2);
+  await page.deliver();
+  assert.equal(written(h), 3);
+  assert.deepEqual([page.waiting(), page.posted.length], [[300], 0], "A page that is seen again is paced by the timer again");
+  await page.pass(300);
+  await done;
+  assert.equal(written(h), 4);
+  assert.deepEqual([page.waiting(), page.listeners.size, page.posted.length], [[], 0, 0]);
+});
+
+test("a hidden page still notices another workbook between two operations, and works without message ports", async () => {
+  const page = testPage({ hidden: true });
+  const h = host({ page });
+  const done = h.progressive(cells(3), { messageId: "m", stepDelayMs: 300 });
+  const refused = assert.rejects(done, /別のブックが開かれたため/);
+  await settled();
+  h.state.model = { sheets: [{ name: "Other", cells: { A1: "theirs" } }], definedNames: [] };
+  h.state.cwsAgentPreview = null; h.state.cwsAgentPersistenceSnapshot = null;
+  await page.deliver();
+  await refused;
+  assert.equal(h.book(), 'Other{"A1":"theirs"}');
+  assert.equal(page.posted.length, 0);
+
+  const plain = testPage({ hidden: true, ports: false });
+  const old = host({ page: plain });
+  const finished = old.progressive(cells(3), { messageId: "m", stepDelayMs: 300 });
+  await settled();
+  assert.deepEqual([written(old), plain.waiting()], [1, [0]], "Without message ports the turn is a timer of no length");
+  await plain.pass(0);
+  await plain.pass(0);
+  await finished;
+  assert.equal(written(old), 3);
 });

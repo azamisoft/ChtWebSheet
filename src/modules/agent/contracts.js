@@ -997,8 +997,50 @@ function cwsAgentProgressivePreviewDelayMs(options = {}) {
 
 
 
+// The pause between two operations is there for someone watching the workbook
+// change. A page nobody sees has its timers slowed by the browser, to one a
+// second and later one a minute, which stretches a long batch to hours: there
+// the pause is one turn of the event loop instead, and a pause that is running
+// ends when the page is hidden.
 function cwsAgentDelay(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+  if (cwsAgentPageHidden()) return cwsAgentEventLoopTurn();
+  return new Promise((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      resolve();
+    };
+    const onVisibilityChange = () => {
+      if (cwsAgentPageHidden()) finish();
+    };
+    const timer = window.setTimeout(finish, ms);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  });
+}
+
+
+
+function cwsAgentPageHidden() {
+  return document.visibilityState === "hidden";
+}
+
+
+
+// A message port is not slowed in a hidden page the way a timer is. The stream,
+// a stop and the return to the page are handled in the turn it gives.
+function cwsAgentEventLoopTurn() {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel !== "function") {
+      window.setTimeout(resolve, 0);
+      return;
+    }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
 }
 
 
