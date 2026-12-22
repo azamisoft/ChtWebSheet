@@ -3528,9 +3528,9 @@ function cutPasteHistorySheetIndexes(clipboard, targetSheetIndex = state.activeS
   // references and the source/destination in the same undo transaction.
   return state.model.sheets.flatMap((sheet, index) =>
     index === clipboard.sourceSheetIndex || index === targetSheetIndex ||
-    sheet.tables?.length || sheet.images?.some(image => image.chart) ||
+    sheet.tables?.length || sheet.images?.some(image => image.chart || image.hyperlink) ||
     sheet.deferredDataValidations?.length || sheet.excelConditions?.length ||
-    Object.values(sheet.cells || {}).some(cell => cell?.formula || cell?.validation) ? [index] : []);
+    Object.values(sheet.cells || {}).some(cell => cell?.formula || cell?.validation || cell?.hyperlink || cell?.sparkline) ? [index] : []);
 }
 
 function applyClipboardTableEdit(clipboard, sheet, targetRange) {

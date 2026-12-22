@@ -716,6 +716,10 @@ function openSelectedObjectHyperlink() {
     setStatus(`リンク先へ移動しました：${image.hyperlink}`);
     return;
   }
+  if (String(image.hyperlink).startsWith("#")) {
+    setStatus("リンク先が見つかりません。" + image.hyperlink);
+    return;
+  }
   window.open(image.hyperlink, "_blank", "noopener,noreferrer");
   setStatus(`リンクを開きました：${image.hyperlink}`);
 }
@@ -975,7 +979,7 @@ function openInternalHyperlink(hyperlink) {
   const target = parseInternalHyperlinkTarget(stripInternalHyperlinkPrefix(text));
   if (!target) return false;
   const sheetIndex = target.sheetName
-    ? state.model.sheets.findIndex((sheet) => sheet.name === target.sheetName && isSheetVisible(sheet))
+    ? state.model.sheets.findIndex((sheet) => sheet.name.toLowerCase() === target.sheetName.toLowerCase() && isSheetVisible(sheet))
     : state.activeSheetIndex;
   if (sheetIndex < 0 || !state.model.sheets[sheetIndex]) return false;
   if (sheetIndex !== state.activeSheetIndex) setActiveSheet(sheetIndex);

@@ -1,3 +1,5 @@
+import { captureDocumentProperties, documentProperties } from "./excel-document-properties.js";
+import { captureMargins, writeMargins } from "./excel-margin-images.js";
 import { restorePrivateXml } from "./excel-private-xml.js";
 import {
   add,
@@ -91,6 +93,7 @@ export async function readOriginals(zip, model, styleXml, owners) {
   const files = Object.keys(zip.files).filter((f) => !f.endsWith("/") && !f.endsWith(".rels"));
   const saved = { parts: [], media: [], loss: [], inventory: files.filter((f) => !managed.test(f)) };
   model.excelOriginal = saved;
+  await captureDocumentProperties(zip, saved);
   const ctx = {
     model,
     loss: saved.loss,
@@ -142,6 +145,7 @@ export async function readOriginals(zip, model, styleXml, owners) {
   for (const { name, path, root } of owners) {
     const sheet = model.sheets.find((s) => s.name === name);
     await captureDevice(zip, sheet, path, saved);
+    await captureMargins(zip, sheet, path, root, mime);
     const extras = children(child(root, "extLst"), "ext").filter(
       (e) =>
         !["{939AC294-8328-4F28-ABB7-005F133E9D72}", "{6C43A23C-2C28-4EE5-987C-250F07943A36}"].includes(
@@ -267,6 +271,7 @@ async function restoreOriginals(zip, saved, types, report) {
 }
 export async function restoreAndCheck(zip, model, types, styles, report) {
   const saved = model.excelOriginal;
+  await documentProperties(zip, model, report);
   if (saved && (saved.inventory.length || saved.parts.length || saved.privateXml?.length || saved.loss.length))
     await restoreOriginals(zip, activeOriginals(model, saved), types, report);
   const formats = new Map();
@@ -275,7 +280,7 @@ export async function restoreAndCheck(zip, model, types, styles, report) {
     const sparklines = cells.filter((c) => c.sparkline);
     const bound = cells.filter((c) => c.excelValue || c.excelFeature);
     if (
-      !sheet.excelPrint?.device &&
+      !sheet.excelPrint?.device && !sheet.excelPrint?.pictures &&
       !sheet.excelExtensions &&
       !sheet.excelLegacy &&
       !sparklines.length &&
@@ -290,6 +295,7 @@ export async function restoreAndCheck(zip, model, types, styles, report) {
     if (sparklines.length) writeSparkLines(sheet, root);
     await restoreDevice(zip, sheet, path, root, types, report);
     await writeLegacy(zip, sheet, path, root, types, report);
+    await writeMargins(zip, sheet, path, root, types, report);
     let result = serialize(root);
     if (data) result = result.replace(/<sheetData\s*\/>/, () => data);
     if (bound.length) result = patchCellObjects(sheet, result, styles, report, formats);

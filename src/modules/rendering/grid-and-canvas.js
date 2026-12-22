@@ -1,3 +1,4 @@
+import { printArea, printRanges } from "../workbook/object-references.js";
 import { setNumberFormat as applyCellNumberFormat } from "../workbook/typed-values.js";
 import { hiddenFormula } from "../workbook/excel-style-state.js";
 import { syncVisibility } from "../formula/visibility-aggregates.js";
@@ -2081,8 +2082,9 @@ function renderPageLayoutGuides(sheet, visibleRange, guides, geometry) {
     }
   }
 
-  if (layout.printArea?.range && rangeIntersects(layout.printArea.range, visibleRange)) {
-    appendPageLayoutRect(guides, rangePixelRect(sheet, layout.printArea.range), "sheet-page-layout-print-area", "印刷範囲", viewBox);
+  for (const area of printRanges(layout.printArea)) {
+    if (!rangeIntersects(area, visibleRange)) continue;
+    appendPageLayoutRect(guides, rangePixelRect(sheet, area), "sheet-page-layout-print-area", "印刷範囲", viewBox);
   }
   if (layout.printTitles?.rows) {
     const rows = { ...layout.printTitles.rows, left: visibleRange.left, right: visibleRange.right };
@@ -2799,7 +2801,7 @@ function sheetIndexFromPixelForPrintAreaDrag(sheet, axis, pixel) {
 function applyDraggedPrintAreaRange(sheet, range) {
   const layout = ensurePageLayoutSettings(sheet);
   const normalized = normalizePrintRange(sheet, range);
-  layout.printArea = normalized ? { range: { ...normalized }, label: rangeToLabel(normalized) } : null;
+  layout.printArea = normalized ? printArea([normalized, ...printRanges(layout.printArea).slice(1)], rangeToLabel) : null;
   sheet.pageLayout = normalizedPageLayoutSettings(layout, sheet);
 }
 

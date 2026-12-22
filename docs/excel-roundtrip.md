@@ -869,3 +869,17 @@ After building, run `node --test scripts/tests/excel-indirect-ranges.test.mjs`. 
 - Compare literal, concatenated and cell-supplied A1 and R1C1 addresses. Whole-column height is 1,048,576 and whole-row width is 16,384 even when only a few cells exist. Check COUNTBLANK, last-cell INDEX, relative offsets and conditional aggregation. Add data beyond the original used area, retarget the source, shrink a spill and reopen after every operation.
 - Resolve quoted sheet names without dropping punctuation. Compare direct and indirect references when the case differs. Keep distinct sheets with similar names independent. An unknown sheet, closed workbook, malformed suffix or function text must not resolve to a local cell.
 - Check displayed values, formula text, typed caches and reopened values. For independent recalculation clear both formula caches and spill followers. The native Calc assertions exclude unsupported spill syntax and selected closed-workbook metadata cases. Keep these cases in the editor and export checks and verify them separately in desktop Excel.
+
+## Print areas, workbook objects and document properties
+
+Run `npm run build:app` followed by `node --test scripts/tests/excel-object-*.test.mjs` for the focused checks. Both suites also run in `npm run test:excel-roundtrip`. The PDF reader is a development dependency and stays out of the web app.
+
+The 30 independent XlsxWriter workbooks in `scripts/tests/fixtures/excel-objects` use synthetic data. Each of the 100 original scenarios opens the source afresh, performs the requested browser action, saves, reopens and compares the grid. Checks also inspect the resulting OOXML. The 12 print cases open six original files and six saved versions. Chromium produces real PDF bytes. PDF.js reads page counts and text independently of the print DOM.
+
+- Check both print areas, titles, breaks, first page offsets and continuous page numbering. The split report must include 9,100 in the first area and 350 and end-col in the second. Test the last row and column after insertions.
+- Check header and footer pictures through the VML relationship chain, including separate first, odd and even page slots. Compare the original PNG bytes and decoded browser images. Render the final PDF and measure the logo to catch clipping by the table even when the image object is present. Missing resources must trigger a cancellable save warning.
+- Compare sparkline anchors and sources, chart series and internal link destinations after edits. Follow the links from Review and check both the address and the displayed target. Invalid internal links must stay inside the editor.
+- Exercise continuous validation through insertions on either axis, dissimilar neighbors, rejected input, text paste, undo and reopen. Check document fields through ordinary saves, edits and HTML, including explicit privacy filtering.
+- Inject changes into the final package while keeping object counts constant. Cancelling the compatibility prompt must leave the download list empty. Separate cases keep the existing warnings for independent chart sheets and moved legacy note shapes. Accepting those warnings can still lose those unsupported details.
+
+The fixture checks use the CWS policy of following the referenced record and extending a continuous validation rule. Excel desktop behavior for fixed-address links, insertion choices, manual page breaks and device-dependent pagination remains a separate comparison.

@@ -1,3 +1,4 @@
+import { sparkSource } from "./object-references.js";
 import {
   add,
   child,
@@ -89,7 +90,7 @@ function points(model, sheet, formula) {
     split < 0
       ? sheet
       : model.sheets.find(
-          (s) => s.name === formula.slice(0, split).replace(/^'|'$/g, "").replaceAll("''", "'"),
+          (s) => s.name.toLowerCase() === formula.slice(0, split).replace(/^'|'$/g, "").replaceAll("''", "'").toLowerCase(),
         );
   const r = decodeRange(formula.slice(split + 1));
   if (!r || !owner) return [];
@@ -177,12 +178,8 @@ export function writeSparkLines(sheet, root) {
     }
     const group = groups.get(key);
     const spark = add(child(group, "sparklines"), "x14:sparkline");
-    const name = "'" + sheet.name.replaceAll("'", "''") + "'!";
-    const prefix = line.excelSource?.includes("!")
-      ? line.excelSource.slice(0, line.excelSource.lastIndexOf("!") + 1)
-      : name;
     for (const [tag, value] of [
-      ["f", prefix + line.sourceRange],
+      ["f", sparkSource(sheet, line)],
       ["sqref", addressOf(cell)],
     ]) {
       const el = spark.ownerDocument.createElementNS(

@@ -1,3 +1,5 @@
+import { printArea } from "../workbook/object-references.js";
+import { splitFormulaReferenceList } from "../workbook/import-model.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
 import { setNumberFormat } from "../workbook/typed-values.js";
 import { storedFormula } from "../workbook/cell-content.js";
@@ -463,10 +465,10 @@ function applyPageSetupDialog(dialog) {
   const printAreaText = String(dialog.querySelector("[data-page-setup-field='printArea']")?.value || "").trim();
   const titleRowsText = String(dialog.querySelector("[data-page-setup-field='printTitleRows']")?.value || "").trim();
   const titleColumnsText = String(dialog.querySelector("[data-page-setup-field='printTitleColumns']")?.value || "").trim();
-  const parsedPrintArea = printAreaText ? parsePageSetupRangeLabel(printAreaText, sheet) : null;
+  const areas = printAreaText ? splitFormulaReferenceList(printAreaText).map(text => parsePageSetupRangeLabel(text, sheet)) : [];
   const titleRows = titleRowsText ? parsePageSetupRangeLabel(titleRowsText, sheet) : null;
   const titleColumns = titleColumnsText ? parsePageSetupRangeLabel(titleColumnsText, sheet) : null;
-  if (printAreaText && !parsedPrintArea) {
+  if (printAreaText && (!areas.length || !areas.every(Boolean))) {
     showMessageBox("印刷範囲の参照が正しくありません。", { title: "Cht WebSheet" });
     return;
   }
@@ -489,7 +491,7 @@ function applyPageSetupDialog(dialog) {
     layout.pageOrder = dialog.querySelector("[data-page-setup-field='pageOrder']")?.value || layout.pageOrder;
     layout.comments = dialog.querySelector("[data-page-setup-field='comments']")?.value || layout.comments;
     layout.cellErrors = dialog.querySelector("[data-page-setup-field='cellErrors']")?.value || layout.cellErrors;
-    layout.printArea = parsedPrintArea ? { label: rangeToLabel(parsedPrintArea), range: parsedPrintArea } : null;
+    layout.printArea = printArea(areas, rangeToLabel);
     layout.printTitles = {
       rows: normalizePageSetupPrintTitleRows(titleRows, sheet),
       cols: normalizePageSetupPrintTitleColumns(titleColumns, sheet),

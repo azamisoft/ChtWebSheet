@@ -1,3 +1,4 @@
+import { mapObjectReferences } from "./object-references.js";
 import { mapFormulaSheets } from "../formula/excel-references.js";
 import { editIntent, planFormula } from "./edit-intent.js";
 import { shiftConditionReferences } from "./excel-conditions.js";
@@ -68,6 +69,7 @@ function rewriteSheet(sheet, rewrite, names, touch) {
       }
     }
     validation(cell);
+    if (cell.hyperlink || cell.sparkline) mapObjectReferences(cell, rewrite, touch);
   }
   for (const detail of sheet.deferredDataValidations || []) validation(detail);
   for (const table of sheet.tables || [])
@@ -84,7 +86,9 @@ function rewriteSheet(sheet, rewrite, names, touch) {
       sheet.excelConditions = holder.excelConditions;
     }
   }
-  for (const { chart } of sheet.images || []) {
+  for (const image of sheet.images || []) {
+    mapObjectReferences(image, rewrite, touch);
+    const { chart } = image;
     if (!chart) continue;
     for (const k of ["labelsRef", "titleRef", "sourceRef", "sourceRange"]) field(chart, k);
     if (chart.sourceSheet && names.has(key(chart.sourceSheet))) {

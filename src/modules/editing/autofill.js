@@ -1,3 +1,4 @@
+import { mapObjectReferences, shiftPrintLayout } from "../workbook/object-references.js";
 import { rebindMovedTables } from "./table-move.js";
 import { tableKey } from "../workbook/table-identity.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
@@ -2078,6 +2079,8 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   const move = context.move;
   let changed = !move && shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
   (model.sheets || []).forEach((sheet, sheetIndex) => {
+    if (sheetIndex === context.targetSheetIndex)
+      shiftPrintLayout(sheet.pageLayout, context, context.axis === "row" ? shiftRangeRows : shiftRangeColumns, shiftStructureIndex, rangeToLabel);
     if (!move && sheetIndex === context.targetSheetIndex && shiftIgnoredErrors(sheet, context, shiftA1ReferenceForStructureChange)) changed = true;
     if(sheetIndex===context.targetSheetIndex && shiftPermissionAreas(sheet,context,shiftA1ReferenceForStructureChange)) changed=true;
     if (shiftConditionReferences(sheet,context,sheetIndex,move ? ref => ref : shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
@@ -2094,6 +2097,8 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       const carried = move && move.to.sheetIndex === sheetIndex &&
         cell.row >= move.to.top && cell.row <= move.to.bottom && cell.col >= move.to.left && cell.col <= move.to.right;
       const cellContext = carried ? { ...context, carried } : context;
+      if (cell.hyperlink || cell.sparkline)
+        mapObjectReferences(cell, ref => shiftFormulaReferencesForStructureChange(ref, cellContext, sheetIndex), () => { cellChanged = true; });
       // Inserted calculated cells are already expressed at their final
       // addresses. Only formulas that predate the insertion move.
       const inserted = sheetIndex === context.targetSheetIndex && context.action === "insert" &&
@@ -2139,6 +2144,8 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       });
     });
     (sheet.images || []).forEach((image) => {
+      if (image?.hyperlink)
+        mapObjectReferences(image, ref => shiftFormulaReferencesForStructureChange(ref, context, sheetIndex), () => { changed = true; });
       if (!image?.chart) return;
       if (shiftChartReferencesForStructureChange(image.chart, context, sheetIndex)) {
         refreshChartDataFromSources(image.chart, sheetIndex);

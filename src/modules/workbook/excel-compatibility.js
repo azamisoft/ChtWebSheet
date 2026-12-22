@@ -1,3 +1,5 @@
+import { printRanges } from "./object-references.js";
+import { layoutNames, verifyObjects } from "./excel-object-audit.js";
 import { modelLiteral } from "./typed-values.js";
 import { excelWorksheetDataValidationsXml } from "./export-model-and-measurement.js";
 import { nativePropertyReader, restoreNativeProperties, verifyNativeProperties } from "./excel-native-properties.js";
@@ -203,17 +205,36 @@ export async function captureExcelParts(buffer, model, theme) {
   for (const { name, root } of pivotOwners) {readPivotLayouts(root, sheets.get(name), model);readPivotCharts(sheets.get(name))}
 }
 
-function printNameSignature(sheet) {
+function printNameSignature(sheet, legacy = false) {
   // Switching tabs or extending the used range can change sheetIndex and
   // the unused axis of repeating titles. Only their actual bounds matter.
-  const area = sheet.pageLayout?.printArea?.range;
+  const areas = printRanges(sheet.pageLayout?.printArea);
   const { rows, cols } = sheet.pageLayout?.printTitles || {};
   return signature([
     sheet.name,
-    area && [area.top, area.left, area.bottom, area.right],
+    legacy ? areas[0] && [areas[0].top, areas[0].left, areas[0].bottom, areas[0].right]
+      : areas.map(area => [area.top, area.left, area.bottom, area.right, !!area.fullRow, !!area.fullColumn]),
     rows && [rows.top, rows.bottom],
     cols && [cols.left, cols.right],
   ]);
+}
+
+// Old standalone files kept the full union only in the original name.
+// Never reinstate a range explicitly changed or cleared by the user.
+export function recoverPrintAreas(sheet, decode) {
+  const saved = sheet.excelPrint;
+  if (!saved?.names?.length || !sheet.pageLayout?.printArea?.range ||
+      saved.nameKey !== printNameSignature(sheet, true)) return;
+  try {
+    const area = saved.names.map(xml).find(n => n.getAttribute("name") === "_xlnm.Print_Area");
+    if (!area) return;
+    const restored = decode(area.textContent);
+    if (!restored) return;
+    sheet.pageLayout.printArea = restored;
+    saved.nameKey = printNameSignature(sheet);
+  } catch {
+    saved.invalidArea = true;
+  }
 }
 
 // ExcelJS rebuilds print areas from a single range. Keep unions, absolute
@@ -224,7 +245,9 @@ async function restorePrintNames(zip, model) {
   let updated = false;
   model.sheets.forEach((sheet, index) => {
     const source = sheet.excelPrint;
-    if (!source?.names?.length || source.nameKey !== printNameSignature(sheet)) return;
+    const same = source?.names?.length && source.nameKey === printNameSignature(sheet);
+    const refs = layoutNames(sheet, columnName);
+    if (!source?.names?.length && !Object.values(refs).some(Boolean)) return;
     if (!names)
       names = add(
         root,
@@ -234,17 +257,20 @@ async function restorePrintNames(zip, model) {
           /^(calcPr|oleSize|customWorkbookViews|pivotCaches|extLst)$/.test(n.localName),
         ),
       );
-    for (const text of source.names) {
-      const node = xml(text);
-      const name = node.getAttribute("name");
-      if (node.localName !== "definedName" || !["_xlnm.Print_Area", "_xlnm.Print_Titles"].includes(name))
-        continue;
-      const old = children(names, "definedName").find(
-        (n) => n.getAttribute("name") === name && n.getAttribute("localSheetId") === String(index),
-      );
+    for (const [name, ref] of Object.entries(refs)) {
+      const original = source?.names?.map(xml).find(n =>
+        n.localName === "definedName" && n.getAttribute("name") === name);
+      for (const old of children(names, "definedName")) {
+        if (old.getAttribute("name") === name && old.getAttribute("localSheetId") === String(index)) {
+          old.remove();
+          updated = true;
+        }
+      }
+      if (!ref && !(same && original)) continue;
+      const node = original || add(names, "definedName", { name });
+      if (!same || !original) node.textContent = ref;
       node.setAttribute("localSheetId", index);
-      if (old) old.replaceWith(node);
-      else names.appendChild(node);
+      if (original) names.appendChild(node);
       updated = true;
     }
   });
@@ -364,6 +390,7 @@ export async function writeExcelParts(zip, model, report, newPivots) {
   if (orderFontProperties(styles) || styleIds.size || changedStyles || changedFonts || originals.length) zip.file("xl/styles.xml", serialize(styles));
   zip.file("[Content_Types].xml", serialize(types));
   if (report) {
+    await verifyObjects(zip, model, report, columnName);
     await verifyExternalBooks(zip, model, report);
     await verifyNativeProperties(zip, originals, report);
     const mac = workbookUses1904DateSystem(model);

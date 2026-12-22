@@ -1,3 +1,4 @@
+import { marginImage } from "./excel-margin-images.js";
 import { state } from "../../app-core.js";
 import { normalizedHeaderFooterSettings } from "../drawing/shape-rendering.js";
 import { escapeHtml } from "../ui/help-and-utilities.js";
@@ -47,13 +48,13 @@ export function printMargins(page, margins) {
       const dist = Math.max(0, Number(layout.margins?.[kind.toLowerCase()]) || 0) * 96;
       const offset = Math.min(dist, Math.max(0, margins[edge] - 16));
       const slots = ["left", "center", "right"].map((align) => {
-        const text = marginMarkup(section?.[align], sheet, number, totalPages);
+        const text = marginMarkup(section?.[align], sheet, number, totalPages, () => marginImage(sheet, variant, kind, align, margins[edge] - offset));
         return '<span style="text-align:' + align + '">' + text + "</span>";
       });
       return (
         '<div class="workbook-print-margin" data-print-margin="' +
         kind +
-        '" style="position:absolute;display:grid;grid-template-columns:repeat(3,1fr);white-space:pre-line;font-size:10pt;line-height:1.25;left:' +
+        '" style="position:absolute;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));white-space:pre-line;font-size:10pt;line-height:1.25;left:' +
         margins.left +
         "px;right:" +
         margins.right +
@@ -69,7 +70,7 @@ export function printMargins(page, margins) {
     .join("");
 }
 
-function marginMarkup(value, sheet, pageNumber, totalPages) {
+function marginMarkup(value, sheet, pageNumber, totalPages, picture) {
   const css = {};
   let underline = "", strike = false;
   function toggle(name, style) {
@@ -97,6 +98,7 @@ function marginMarkup(value, sheet, pageNumber, totalPages) {
     else if (key === "X" || key === "Y") toggle("vertical-align", key === "X" ? "super" : "sub");
     else if (key === "U" || key === "E") underline = underline === key ? "" : key;
     else if (key === "S") strike = !strike;
+    else if (key === "G") out += picture();
     else out += span(excelMarginText(token, sheet, pageNumber, totalPages));
   }
   return out;

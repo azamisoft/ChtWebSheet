@@ -1,3 +1,4 @@
+import { printArea, printRanges } from "./object-references.js";
 import { setNumberFormat } from "./typed-values.js";
 import { hiddenFormula } from "./excel-style-state.js";
 import { roundDecimal } from "../formula/display-precision.js";
@@ -1649,7 +1650,7 @@ function normalizedPageLayoutSettings(value = {}, sheet = activeSheet()) {
     },
     orientation: value.orientation === "landscape" ? "landscape" : "portrait",
     paperSize: paper,
-    printArea: value.printArea?.range ? { range: { ...value.printArea.range }, label: rangeToLabel(value.printArea.range) } : null,
+    printArea: printArea(printRanges(value.printArea), rangeToLabel),
     pageBreaks: {
       rows: [...new Set((value.pageBreaks?.rows || []).map(Number).filter((row) => row > 1))].sort((a, b) => a - b),
       cols: [...new Set((value.pageBreaks?.cols || []).map(Number).filter((col) => col > 1))].sort((a, b) => a - b),
@@ -2267,15 +2268,15 @@ function applyPaperSize(paperSize) {
 
 
 function setPrintAreaFromSelection() {
-  const range = activeSelectionRange();
-  const materialized = range ? materializeSelectionRange(range) : null;
-  if (!materialized) {
+  const ranges = materializedRangesForSheet(activeSheet(), activeSelectionRanges(), state.activeSheetIndex);
+  const area = printArea(ranges, rangeToLabel);
+  if (!area) {
     showMessageBox("印刷範囲に設定するセル範囲を選択してください。", { title: "Cht WebSheet" });
     return;
   }
   commitPageLayoutChange((layout) => {
-    layout.printArea = { range: { ...materialized }, label: rangeToLabel(materialized) };
-  }, "印刷範囲", `${rangeToLabel(materialized)} を印刷範囲に設定しました。`);
+    layout.printArea = area;
+  }, "印刷範囲", `${area.label} を印刷範囲に設定しました。`);
 }
 
 
@@ -2886,6 +2887,11 @@ function printPreviewPagesForDialog(dialog) {
 
 function printPreviewPagesForTarget(target, sheetOrder = 0) {
   if (!target?.sheet || !target.range) return [];
+  if (target.ranges?.length > 1) {
+    const pages = target.ranges.flatMap(range => printPreviewPagesForTarget({ ...target, range, ranges: null }, sheetOrder));
+    const first = Math.max(1, Math.round(Number(target.layout.firstPageNumber) || 1));
+    return pages.map((page, index) => ({ ...page, pageNumber: first + index, totalPages: pages.length }));
+  }
   const plan = pageBreakPreviewPlan(target.sheet, target.layout, target.range);
   const rows = plan.rows?.segments || [];
   const cols = plan.cols?.segments || [];
@@ -2923,8 +2929,12 @@ function printWorkbookFromDialog(dialog) {
   if (!prepareWorkbookPrintSurface(dialog)) return;
   closeDataDialog();
   setStatus("印刷を開始しました。");
-  requestAnimationFrame(() => {
+  const surface = document.getElementById("workbookPrintSurface");
+  requestAnimationFrame(async () => {
     try {
+      const pictures = surface.querySelectorAll("img[data-print-picture]");
+      await Promise.all([...pictures].map(image => image.decode()));
+      if (!surface.isConnected) return;
       window.print?.();
     } catch (error) {
       console.error("Print failed.", error);
@@ -3013,8 +3023,10 @@ function printTargetsForDialog(dialog) {
   const sheet = activeSheet();
   if (!sheet) return [];
   if (scope === "selection") {
-    const range = printRangeForSelection(sheet);
-    return range ? [{ sheet, range, layout: printLayoutForDialog(sheet, dialog) }] : [];
+    const selected = materializedRangesForSheet(sheet, activeSelectionRanges(), state.activeSheetIndex);
+    const ranges = selected.map(r => printRangeForSelection(sheet, r)).filter(Boolean);
+    const range = ranges[0] || printRangeForSelection(sheet);
+    return range ? [{ sheet, range, ranges, layout: printLayoutForDialog(sheet, dialog) }] : [];
   }
   return selectedSheetIndexesForPrint()
     .map((sheetIndex) => {
@@ -3042,7 +3054,8 @@ function selectedSheetIndexesForPrint() {
 function printTargetForSheet(sheet, dialog = null) {
   const layout = printLayoutForDialog(sheet, dialog);
   const range = printRangeForSheet(sheet, layout);
-  return range ? { sheet, range, layout: normalizedPageLayoutSettings(layout, sheet) } : null;
+  const ranges = printRanges(layout.printArea).map(area => normalizePrintRange(sheet, area)).filter(Boolean);
+  return range ? { sheet, range, ranges, layout: normalizedPageLayoutSettings(layout, sheet) } : null;
 }
 
 
@@ -3064,8 +3077,8 @@ function printRangeForSheet(sheet, layout = ensurePageLayoutSettings(sheet)) {
 
 
 
-function printRangeForSelection(sheet) {
-  const ranges = activeSelectionRanges();
+function printRangeForSelection(sheet, selection) {
+  const ranges = selection ? [selection] : activeSelectionRanges();
   const materialized = unionMaterializedRanges(materializedRangesForSheet(sheet, ranges, state.activeSheetIndex), state.activeSheetIndex);
   if (!materialized) return printRangeForSheet(sheet);
   const used = sheetUsedRangeForPrint(sheet);

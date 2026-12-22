@@ -50,6 +50,7 @@ import {
 import {
   cloneRelationships,
   openRelationshipsDialog,
+  validateCellInput,
 } from "../data/validation-and-consolidation.js";
 import {
   rangesOverlap1d,
@@ -90,6 +91,7 @@ import {
   rangeToLabel,
   rangesToLabel,
   refreshChartsForGroupedRanges,
+  showValidationErrorForCell,
   restoreGroupedSheetsAfterFailure,
   updateCellModel,
   updateSelectionUi,
@@ -862,6 +864,21 @@ function pasteTextAtRange(text, range) {
     { sheetIndex: state.activeSheetIndex, row: targetRows, col: targetCols },
   );
   if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け")) return;
+  // Plain text keeps destination rules. Check the entire paste before
+  // growing the grid or committing any cells from a rejected rectangle.
+  for (const [dy, values] of rows.entries()) {
+    for (const [dx, value] of values.entries()) {
+      const row = range.top + dy, col = range.left + dx;
+      const rule = sheet.cells[cellKey(row, col)]?.validation;
+      if (!rule || (rule.errorStyle && rule.errorStyle !== "stop")) continue;
+      const input = prepareCellInput(sheet, row, col, value, { preserveWhitespace: true });
+      const result = validateCellInput(sheet, row, col, input.content);
+      if (!result.valid) {
+        showValidationErrorForCell(row, col, input.content, result);
+        return;
+      }
+    }
+  }
   const hasPastedContent = rows.some((values) => values.some((value) => String(value ?? "") !== ""));
   const hasPastedFormula = rows.some((values) => values.some((value) => String(value ?? "").trim().startsWith("=")));
   const tableEditCandidate = tableRangeEditMayChangeMetadata(sheet, targetRange, {
@@ -1392,8 +1409,22 @@ function shiftMergesForColumnDelete(sheet, startCol, amount) {
 
 
 function shiftDeferredValidations(sheet, axis, start, amount, action, bandStart = 1, bandEnd = Infinity) {
-  if (!sheet.deferredDataValidations?.length) return;
   const rows = axis === "row";
+  // Inserting inside a continuous validation region extends it. Compare
+  // both sides *including the shared formula anchor* before moving anchors.
+  if (action === "insert" && start > 1) {
+    const end = Math.min(bandEnd, rows ? sheet.colCount : sheet.rowCount);
+    for (let cross = bandStart; cross <= end; cross++) {
+      const at = i => sheet.cells[cellKey(rows ? i : cross, rows ? cross : i)]?.validation;
+      const rule = at(start - 1);
+      if (!rule || JSON.stringify(rule) !== JSON.stringify(at(start + amount))) continue;
+      for (let i = start; i < start + amount; i++) {
+        const cell = ensureCellModel(sheet, rows ? i : cross, rows ? cross : i);
+        cell.validation ??= cloneJsonLikeValue(rule);
+      }
+    }
+  }
+  if (!sheet.deferredDataValidations?.length) return;
   const low = rows ? "left" : "top";
   const high = rows ? "right" : "bottom";
   const shift = rows ? shiftRangeRows : shiftRangeColumns;

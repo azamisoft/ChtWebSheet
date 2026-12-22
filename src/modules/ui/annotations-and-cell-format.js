@@ -2911,6 +2911,10 @@ function openHyperlinkTarget(hyperlink) {
     setStatus(`リンク先へ移動しました：${text}`);
     return true;
   }
+  if (text.startsWith("#")) {
+    setStatus("リンク先が見つかりません。" + text);
+    return false;
+  }
   window.open(text, "_blank", "noopener,noreferrer");
   setStatus(`リンクを開きました：${text}`);
   return true;

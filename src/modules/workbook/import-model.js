@@ -1,9 +1,10 @@
+import { printArea, printRanges } from "./object-references.js";
 import { axisFormula, containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
 import { dynamicCall } from "../formula/excel-arrays.js";
 import { restoreFontSizes } from "./excel-font-sizes.js";
 import {rememberBinary} from "./excel-binary.js";
 import {readPackage,releasePackage} from "./excel-package-reader.js";
-import { captureExcelParts } from "./excel-compatibility.js";
+import { captureExcelParts, recoverPrintAreas } from "./excel-compatibility.js";
 // Feature module; shared bindings are imported explicitly.
 import { ungzip } from "pako/lib/inflate.js";
 import {
@@ -1988,6 +1989,11 @@ function normalizePersistedWorkbookModel(model) {
     sheet.outlineSettings = normalizeOutlineSettings(sheet.outlineSettings);
     sheet.formulaAudits = normalizeFormulaAudits(sheet.formulaAudits);
     sheet.pageLayout = normalizedPageLayoutSettings(sheet.pageLayout, sheet);
+    recoverPrintAreas(sheet, text => {
+      const ranges = splitFormulaReferenceList(text).map(ref =>
+        decodeWorkbookRangeForModel(ref, { sheets: [sheet] })?.range);
+      return ranges.length > 1 && ranges.every(Boolean) ? printArea(ranges, rangeToLabel) : null;
+    });
     sheet.headerFooter = normalizedHeaderFooterSettings(sheet.headerFooter, sheet.pageLayout);
     sheet.hfData = Array.isArray(sheet.hfData) ? sheet.hfData : [];
     if (needsDrawingStarAdjustmentMigration) migratePersistedDrawingStarAdjustments(sheet);
@@ -3422,11 +3428,8 @@ function applyDefinedNamePrintSettingsToModel(model) {
       const sheet = sheets[decoded.sheetIndex];
       if (!sheet) return;
       sheet.pageLayout = normalizedPageLayoutSettings(sheet.pageLayout, sheet);
-      if (name === "_xlnm.Print_Area" && !sheet.pageLayout.printArea && decoded.kind === "cells") {
-        sheet.pageLayout.printArea = {
-          range: { ...decoded.range },
-          label: rangeToLabel(decoded.range),
-        };
+      if (name === "_xlnm.Print_Area") {
+        sheet.pageLayout.printArea = printArea([...printRanges(sheet.pageLayout.printArea), decoded.range], rangeToLabel);
       } else if (name === "_xlnm.Print_Titles") {
         sheet.pageLayout.printTitles = sheet.pageLayout.printTitles || { rows: null, cols: null };
         if (decoded.kind === "rows") {
