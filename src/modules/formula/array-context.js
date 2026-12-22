@@ -1,5 +1,5 @@
 import { parseStructuredReferenceSpec, transformTableReferences } from "../workbook/table-identity.js";
-import { matrixFunction, singleReference } from "./reference-compiler.js";
+import { mapsArgument, matrixFunction, singleReference } from "./reference-compiler.js";
 
 // Excel's unary @ consumes a reference or primary expression, including
 // ranges and spill suffixes. Keep table fields, sheet names and strings opaque.
@@ -50,7 +50,7 @@ export function explicitIntersection(text) {
 const reductionNames =
   "SUM|PRODUCT|AVERAGEA?|MINA?|MAXA?|COUNTA?|MEDIAN|(?:STDEV|VAR)(?:[AP]+|\\.[PS])?|GEOMEAN|HARMEAN|DEVSQ|AVEDEV|SUMSQ";
 const reductions = new RegExp("^(?:" + reductionNames + ")$");
-const arrayConsumer = new RegExp("\\b(?:" + reductionNames + "|(?:CWS)?INDEX|ROWS|COLUMNS|SUMPRODUCT)\\s*\\(", "i");
+const arrayConsumer = new RegExp("\\b(?:" + reductionNames + "|(?:CWS)?INDEX|ROWS|COLUMNS|SUMPRODUCT|X?MATCH|[XHV]?LOOKUP)\\s*\\(", "i");
 const scalar =
   /^(?:SINGLE|ROWS|COLUMNS|AREAS|ISREF|CELL|SHEET|SHEETS|FORMULATEXT|SUMPRODUCT|MATCH|XMATCH|COUNTIFS?|SUMIFS?|AVERAGEIFS?|MAXIFS|MINIFS)$/;
 // Reference producers consume complete ranges themselves. A negative offset
@@ -76,27 +76,39 @@ export function selectorSlot(name, index) {
 // function directly. Element-wise branches, bindings and operators need
 // array evaluation while producing that input, before the consumer runs.
 const vectorBranches = /^(?:IF|IFS|IFERROR|IFNA|SWITCH|CHOOSE|LET|LAMBDA|CWSINVOKE)$/;
-const newFrame = name => ({
-  name, vector: false, operation: false, computed: false, index: 0, array: false, selected: false, scoped: false,
-});
+const expressionShape = () => ({ vector: false, operation: false, computed: false, scoped: false, array: false });
+const newFrame = name => ({ name, index: 0, selected: false, arg: expressionShape(), result: expressionShape() });
 
-// Decide at argument boundaries. INDEX accepts a complete range, but a
-// computed source must retain its array evaluation before the selection.
-// Arithmetic in the row or column number is independent of that source.
-function finishArgument(frame) {
-  const { name, index, vector, operation } = frame;
-  if (frame.array && selectorSlot(name, index)) frame.selected = true;
-  frame.index++;
-  frame.array = false;
-  if (reductions.test(name)) {
-    frame.vector = frame.operation = frame.computed = false;
-    return vector && operation;
+// These slots already consume arrays. A LET binding inside them can still
+// intersect its input before the search or product receives the result.
+function consumesScopedVector(name, index) {
+  switch (name) {
+    case "SUMPRODUCT": return true;
+    case "MATCH": case "XMATCH": case "HLOOKUP": case "VLOOKUP": return index === 1;
+    case "LOOKUP": case "XLOOKUP": return index === 1 || index === 2;
+    default: return false;
   }
-  // SUMPRODUCT already evaluates plain arithmetic over arrays. A scoped
-  // expression can still be intersected before SUMPRODUCT receives it.
-  if (name === "SUMPRODUCT") return frame.scoped;
-  return index === 0 && vector && frame.computed &&
-    (name === "INDEX" || name === "CWSINDEX" || name === "ROWS" || name === "COLUMNS");
+}
+
+// Keep each argument separate until its role is known. A scalar offset,
+// fallback or format expression must not turn a sibling range into a map.
+function finishArgument(frame) {
+  const { name, index, arg, result } = frame;
+  if (arg.array && selectorSlot(name, index)) frame.selected = true;
+  if (reductions.test(name)) return arg.vector && arg.operation;
+  if (arg.scoped && consumesScopedVector(name, index)) return true;
+  if (index === 0 && arg.vector && arg.computed &&
+      (name === "INDEX" || name === "CWSINDEX" || name === "ROWS" || name === "COLUMNS")) return true;
+
+  result.vector ||= arg.vector;
+  result.operation ||= name ? arg.vector : arg.operation;
+  result.scoped ||= arg.scoped || (name === "LET" && arg.vector);
+  // Use the same scalar parameter metadata as live spill evaluation.
+  // Whole-range and native array arguments do not require a conversion.
+  result.computed ||= name
+    ? arg.vector && (arg.computed || vectorBranches.test(name) || mapsArgument(name, index))
+    : arg.computed;
+  return false;
 }
 
 // Only the shape is needed by the token scanner below. Treat a whole
@@ -133,33 +145,32 @@ export function scalarArrayFormula(text, resolve) {
     } else if (token === ")") {
       if (!stack.length) return false;
       if (finishArgument(frame)) return true;
-      const { name, vector, operation, computed, selected, scoped } = frame;
+      const { name, result, selected } = frame;
       frame = stack.pop();
-      if (reductions.test(name)) {
-        prev = token;
-        continue;
-      }
+      const parent = frame.arg;
       if (selected || ((name === "ROW" || name === "COLUMN") &&
           /^[\p{L}_\\]/u.test(prev) && !singleReference(prev))) {
         // A defined name can denote an entire axis without
         // a visible colon. Excel must evaluate it before the reduction.
-        frame.array = frame.vector = frame.operation = frame.computed = true;
+        parent.array = parent.vector = parent.operation = parent.computed = true;
       } else if (rangeCalls.test(name) || matrixFunction(name)) {
-        frame.vector = true;
-        frame.array ||= name === "ANCHORARRAY" || name === "CWSSPILL" || matrixFunction(name);
-      } else if (!scalar.test(name)) {
-        frame.scoped ||= scoped || (name === "LET" && vector);
-        frame.array ||= vector;
-        frame.vector ||= vector;
-        frame.operation ||= name ? vector : operation;
-        frame.computed ||= name ? vector && (computed || vectorBranches.test(name)) : computed;
+        parent.vector = true;
+        parent.array ||= name === "ANCHORARRAY" || name === "CWSSPILL" || matrixFunction(name);
+      } else if (!scalar.test(name) && !reductions.test(name)) {
+        parent.scoped ||= result.scoped;
+        parent.array ||= result.vector;
+        parent.vector ||= result.vector;
+        parent.operation ||= result.operation;
+        parent.computed ||= result.computed;
       }
     } else if (token === "," || token === ";") {
       if (finishArgument(frame)) return true;
+      frame.index++;
+      frame.arg = expressionShape();
     } else if ([":", "#", "{"].includes(token)) {
-      frame.vector = frame.array = true;
+      frame.arg.vector = frame.arg.array = true;
       literal = token === "{";
-    } else if (/^[-+*/^&%=<>]$/.test(token)) frame.operation = frame.computed = true;
+    } else if (/^[-+*/^&%=<>]$/.test(token)) frame.arg.operation = frame.arg.computed = true;
     prev = token;
   }
   return false;

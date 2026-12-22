@@ -365,6 +365,8 @@ test("Array evaluation / a lost array marker blocks download on cancel and prese
   sheet.getCell("A2").value = 5;
   sheet.getCell("B1").value = { formula: "SUM(A1:A2*2)" };
   sheet.getCell("B2").value = { formula: "SUM(INDEX(IFERROR(A1:A2,0),0))" };
+  sheet.getCell("B3").value = { formula: "INDEX(ABS(A1:A2),2)" };
+  sheet.getCell("B4").value = { formula: "MATCH(5,ABS(LET(nums,A1:A2,nums)),0)" };
   const e = await openEditor(t, () => book.xlsx.writeBuffer(), "array-warning");
   await e.p.evaluate(() => {
     const original = DOMParser.prototype.parseFromString;
@@ -375,6 +377,8 @@ test("Array evaluation / a lost array marker blocks download on cancel and prese
       const result = original.call(this, text, type);
       result.querySelector('c[r="B1"] f[ref="B1:B1"]')?.removeAttribute("t");
       result.querySelector('c[r="B2"] f[ref="B2:B2"]')?.removeAttribute("ref");
+      result.querySelector('c[r="B3"] f[ref="B3:B3"]')?.removeAttribute("t");
+      result.querySelector('c[r="B4"] f[ref="B4:B4"]')?.removeAttribute("ref");
       return result;
     };
   });
@@ -383,8 +387,14 @@ test("Array evaluation / a lost array marker blocks download on cancel and prese
   const warning = e.prompts.shift();
   assert.match(warning, /Sales!B1.*array B1:B1/);
   assert.match(warning, /Sales!B2.*array B2:B2/);
+  assert.match(warning, /Sales!B3.*array B3:B3/);
+  assert.match(warning, /Sales!B4.*array B4:B4/);
   await e.p.evaluate(() => window.undoFault());
-  await e.cycle({ B1: 18, B2: 9 }, cells => {
+  await e.cycle({ B1: 18, B2: 9, B3: 5, B4: 2 }, cells => {
+    saved(cells, "B3", 5);
+    saved(cells, "B4", 2);
+    assert.equal(cells.B3.ref, "B3:B3");
+    assert.equal(cells.B4.ref, "B4:B4");
     saved(cells, "B2", 9);
     assert.equal(cells.B2.ref, "B2:B2");
     saved(cells, "B1", 18);

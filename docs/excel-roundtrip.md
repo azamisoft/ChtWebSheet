@@ -10,6 +10,15 @@ The command builds the app, checks source sizes and runs the browser and module 
 
 The independent XlsxWriter sample in `scripts/tests/fixtures/excel-native-source.xlsx` has synthetic data. Keep it independent of the CWS exporter. The tests add examples of previously unsupported formulas, partial page breaks, new diagrams, pen strokes and embedded PNGs in memory.
 
+## Computed inputs to scalar formulas
+
+After building, run `node --test scripts/tests/excel-{array-operands,array-context}.test.mjs`. The operand tests cover 2,560 arithmetic and text cases plus 1,440 lookup and related calculations. Each of the 25 workbooks combines ten input forms with sixteen readers.
+
+- Check the displayed result, native formula, typed cache, reopened result and independent recalculation. For example, with −1, 2, −3 and 4 in B2:B5, `SUM(INDEX(ABS(B2:B5),0,1))` must return 10 even after removing all cached values.
+- Preserve array evaluation for scalar functions mapped over a range, including a range in a later parameter. A scalar row number, offset or fallback must not affect the other arguments. Test LET in both lookup and return arrays.
+- Keep the original formula in the exported file. On the tested Calc build, 16 nested LET expressions failed even with array metadata. Check all 4,000 original results in CWS. Independently recalculate 3,984 original formulas and use two sequential bindings in a separate copy for the 16 remaining results. Confirm the original nested expressions in desktop Excel before closing that difference.
+- Shrink and regrow horizontal and vertical spills, undo and redo changes, then save and reopen. Verify that the native spill references follow their anchors and that single-cell results own no neighbors. Remove array metadata in the save audit, cancel the download and retry with intact metadata.
+
 ## Changing arrays inside conditional expressions
 
 After building, run `node --test scripts/tests/excel-branch-arrays.test.mjs`. The 25 fixed fixtures contain 2,860 formulas and 510 spill followers. Additional tests exercise edits, obstructions and nested INDEX.
