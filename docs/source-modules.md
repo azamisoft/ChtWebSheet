@@ -31,7 +31,7 @@ This is a source-organization change, not yet a complete elimination of shared a
 - `cws-agent/api/agent-ops/`: response JSON, artifact contracts, operation validation against the planner's contract (the keyword matchers that guessed intent from the request wording were unreachable and are gone), shape layout, normalization and value/address utilities.
 - `cws-agent/api/ai/message.php`: HTTP authentication, request handling and response emission.
 - `cws-agent/api/ai/message/`: content routing, planning, document patches, template contracts, semantic review, source/repair, quality checks, provider sessions and prompts.
-- `cws-agent/api/ai/message/agent-loop.php` and `cws-agent/src/modules/agent-loop.js`: the model-driven tool loop. Each turn the model calls host tools (`read_sheets`, `read_range`, `find_text`, `aggregate`, `calculate`, `apply_ops`, `ask_user`, `delegate_to_pipeline`) or proposes a final result. The PHP side owns turn parsing, tool validation, read-before-write and sheet-target planning (`cws_ai_agent_loop_plan_targets`: copies, one rename per sheet, partly shown large sheets), budgets, loop state (`cws.agent_loop` task resource, or a signed token plus a durable per-operation turn count without a task store), transcript compaction (`cws_ai_agent_loop_compact`), decimal arithmetic (`cws_ai_agent_loop_calculate`, `cws_ai_agent_loop_calc_binary`, `cws_ai_agent_loop_calc_round`), the check that an answer about workbook content states only grounded numbers (`cws_ai_agent_loop_ungrounded_numbers`), the hand-off the host makes itself when its own classification of an answered request leaves the pipeline as the only way (`cws_ai_agent_loop_finalize` returns `handoff` for a look-up of registered templates, and for a workbook change that rests on attachments), the hand-off of a document request for which the provider selected a registered template, whether or not the request names one (the provider looks registered material up with every call; `cws_ai_reference_templates_selected` in `reference-outcome.php` reads its selection from the turn reply, `cws_ai_agent_loop_run` then sets the model's own attempt aside, records `cws.reference_selection` and hands over with `host_reference_template`; without a selection the loop works on and writes itself), the final review, and the return of a rendered-review rejection to the model on a resumed request (`cws_ai_agent_loop_run`; `_task_state.php` skips its own review for a result marked `_agentLoopReviewed`); the browser side only executes read-only workbook tools (`cwsAiAgentLoopAggregate` computes totals from the cells). `cws_ai_agent_dispatch` selects the loop or the document pipeline; `CWS_AI_AGENT_MODE=pipeline` disables the loop. Tests: `test/agent-loop.test.php`, `test/agent-loop.test.mjs`. `history-and-task-state.js` (`sendCwsAiChatMessage`) drives it; `test/agent-loop-stack.test.php` and `test/agent-loop-run.test.mjs` run the loop on the real server stack and the real browser send/resume code.
+- `cws-agent/api/ai/message/agent-loop.php` and `cws-agent/src/modules/agent-loop.js`: the model-driven tool loop. Each turn the model calls host tools (`read_sheets`, `read_range`, `find_text`, `aggregate`, `calculate`, `apply_ops`, `ask_user`, `delegate_to_pipeline`) or proposes a final result. The PHP side owns turn parsing, tool validation, read-before-write and sheet-target planning (`cws_ai_agent_loop_plan_targets`: copies, one rename per sheet, partly shown large sheets, which take cell-level operations and row heights where they were shown, keep their recorded merged ranges (`cws_ai_agent_loop_merge_overlap`), and lose only rows that `cws_ai_agent_loop_blank_rows_issue` finds blank and unreferenced on the complete record), budgets, loop state (`cws.agent_loop` task resource, or a signed token plus a durable per-operation turn count without a task store), transcript compaction (`cws_ai_agent_loop_compact`), decimal arithmetic (`cws_ai_agent_loop_calculate`, `cws_ai_agent_loop_calc_binary`, `cws_ai_agent_loop_calc_round`), the check that an answer about workbook content states only grounded numbers (`cws_ai_agent_loop_ungrounded_numbers`), the hand-off the host makes itself when its own classification of an answered request leaves the pipeline as the only way (`cws_ai_agent_loop_finalize` returns `handoff` for a look-up of registered templates, and for a workbook change that rests on attachments), the hand-off of a document request for which the provider selected a registered template, whether or not the request names one (the provider looks registered material up with every call; `cws_ai_reference_templates_selected` in `reference-outcome.php` reads its selection from the turn reply, `cws_ai_agent_loop_run` then sets the model's own attempt aside, records `cws.reference_selection` and hands over with `host_reference_template`; without a selection the loop works on and writes itself), the final review, and the return of a rendered-review rejection to the model on a resumed request (`cws_ai_agent_loop_run`; `_task_state.php` skips its own review for a result marked `_agentLoopReviewed`); the browser side only executes read-only workbook tools (`cwsAiAgentLoopAggregate` computes totals from the cells). `cws_ai_agent_dispatch` selects the loop or the document pipeline; `CWS_AI_AGENT_MODE=pipeline` disables the loop. Tests: `test/agent-loop.test.php`, `test/agent-loop.test.mjs`. `history-and-task-state.js` (`sendCwsAiChatMessage`) drives it; `test/agent-loop-stack.test.php` and `test/agent-loop-run.test.mjs` run the loop on the real server stack and the real browser send/resume code.
 - Stops that are not content verdicts: `cws-agent/api/_quota.php` holds the typed interrupts (`CwsAgentInterrupt`, `CwsInferenceUnavailable`, `cws_ai_rethrow_interrupt`, `cws_ai_public_error`), the per-request and per-task model-call budget and the single gate in front of every paid model call, `cws_ai_inference_gate` (`cws_ai_inference_guard` for chat requests, `cws_visual_guarded_send` in `api/_visual_review.php` for the rendered review, which has its own per-request call limit and a per-task allowance, `cws_ai_visual_task_call_take`, `CWS_AI_TASK_MAX_VISUAL_MODEL_CALLS`). The gate also holds the request's hard deadline (`cws_ai_request_deadline_check`, `cws_ai_model_call_timeout`): past it no model call starts, inside a step as well as between steps, and the stop is the resumable interrupt `request_time_budget`. `cws_task_time_budget_note` in `api/_task_state.php` counts consecutive deadline stops at the same position (resource `cws.time_budget`) and ends the task as `step_time_budget_exhausted` at the limit. A request that only reads content for a running task (`mode: chunk`) runs inside `cws_task_step`, so it holds the task lease, is charged to the task's budgets and is refused once the task has a result. Its deadline stops are counted apart (`cws_task_read_budget`, resource `cws.read_time_budget`): a read moves no checkpoint, so a read that completes ends the count and the limit in a row ends the reading, without using up the attempts of the step that follows. Releasing the lease never replaces what a read returned or why it stopped. In the planned runner the draft of a step (`cws.step_draft.<n>`) is retired only after the checkpoint that contains the step is saved (`test/planned-runner.test.php`). Tests: `test/task-interrupts.test.php`, `test/request-deadline.test.php`, `test/loop-deadline.test.php`, `test/visual-guard.test.php`. Every catch-all in `api/ai/message/` rethrows interrupts first (`test/interrupt-propagation.test.php`).
 - User stop and disconnects: `api/ai/task-state.php` action `interrupt` with the cancel marker in `api/_task_state.php` (`cws_task_user_interrupt`, `cws_task_cancel_requested`), and `cws_ai_stop_if_client_gone` in `api/ai/message/transport-and-content.php`. In the browser, run ownership, the abort signal and the stop button are `cwsAiLockRun`/`cwsAiRunSignal`/`cwsAiStopCurrentRun` in `src/modules/history-and-task-state.js`; the manual-edit guard starts in `src/agent-core.js`.
 - One Agent operation per workbook across tabs: `cws-agent/src/modules/tab-exclusion.js` (`cwsAiAcquireTabExclusion`, `cwsAiWithTabExclusion`). A Web Lock where the browser has them, otherwise a lease row in the recovery IndexedDB store that is checked and renewed in the same transaction as every record write (`cwsAiExclusiveRecoveryWrite`). Send, resume, stop, apply/cancel, compare, dismiss and recovery import all take the hold first; a refused tab changes nothing and shows a notice until the other tab is done. Saving or clearing a recovery record outside the hold throws `tab_not_held`. A committed change leaves a marker (`cwsAiNoteWorkbookChanged`); a tab that loaded the workbook earlier is told once, before its next send, that its content is older (`cwsAiAssertWorkbookCurrent`, code `tab_changed`), and sending again continues. Scope is one browser profile. Tests: `test/tab-exclusion.test.mjs` with `test/helpers/fake-browser.mjs`.
@@ -90,6 +90,8 @@ Existing shape edits share `src/modules/agent/existing-shape-model.js` between h
 
 Compound values in limited edits receive a focused source-fact audit when source fragments disappear. `_workbook_evidence.php` identifies candidate fragments; `ai/message/document-patches.php` asks the existing strict review contract to judge preservation or explicit authorization using only the request and affected values. Exact wording differences do not automatically reject an edit. Unavailable or malformed review stays incomplete without triggering speculative content repair; the cached acceptance key includes the gate version.
 
+A batch that inserts or deletes rows or columns moves the coordinates of its later operations. `_workbook_evidence.php` replays those shifts: a cell write is compared with the source cell it lands on (blank in a row or column the batch inserted), a later write to the same cell under its new number follows the earlier one, and on a shifted sheet each review entry carries `sourceCell` and `finalCell`. `_existing_artifacts.php` moves the cells of the candidate workbook the same way. The review describes a host row fit only for a batch that carries one, which is a batch made of bound cell and shape edits and nothing else.
+
 Existing-workbook planning with a confirmed workbook delivery uses `existing_edit_plan`, forwarded through Devlune to the Codex provider strict output schema. It cannot return execution operations during planning; the existing host validation and final semantic/visual/persistence gates still apply. Read-only and fresh-document planning retain their existing contracts. Hosted HTML imports await a durable snapshot before reporting ready, so an immediate reload cannot restore the previous workbook.
 
 For a CWS Codex task, `api/ai/message/local-cell-route.php` first checks whether the entire request is a supported sheet-qualified literal assignment with only preservation or delivery clauses. Attachments, unknown workbook dependencies, ambiguous bindings and unsupported clauses use the model router. Either route can identify one qualified cell and quoted text. `api/ai/message/literal-cell-intent.php` binds the candidate to the exact request and complete single-sheet evidence. Only an empty cell outside structured tables and merged regions is materialized locally. Hints are task-scoped, do not count as progress, and are rechecked at execution; all ordinary semantic, operation, render, persistence and completion gates remain active. Other edits retain ordinary model planning and generation.
@@ -108,7 +110,7 @@ Provider isolation disables `agents.enabled` as well as legacy multi-agent featu
 
 `history-and-task-state.js` marks resumed SSE operations that are received but deferred from the native preview. Final reconciliation in `chat-and-application.js` rebuilds such previews atomically rather than mistaking the logical operation list for applied content. `src/modules/agent/contracts.js` checks the expected operation count before committing; the Agent also verifies the host's actual applied count before saving or acknowledging completion.
 
-Existing-edit review ignores known blank-to-blank cell writes and groups consecutive new blank-cell writes by row, retaining every exact value. Existing facts retain individual checks. Both passing and failing reviews must bind to the host-extracted operation/target coverage; malformed rejection evidence retries only the read-only review and never authorizes a content rewrite. Requested creation permits necessary presentation operations, while actual rendering and persistence remain separate completion gates.
+Existing-edit review ignores known blank-to-blank cell writes and groups consecutive new blank-cell writes by row, retaining every exact value. Existing facts retain individual checks. Both passing and failing reviews must bind to the host-extracted operation/target coverage; malformed rejection evidence retries only the read-only review and never authorizes a content rewrite. Requested creation permits necessary presentation operations, while actual rendering and persistence remain separate completion gates. A batch from which the host extracts no change (layout operations, row removal) has nothing for a change check to bind to: the reviewer is told to return none, a list it sends anyway counts as empty, and the verdict with its missing requirements decides.
 
 Generated connector routing rejects shared middle segments even when their directions agree. Only genuine same-port fan-out and final fan-in trunks may overlap. Fractional bend candidates follow the native renderer's interpolation and separate lanes without changing directed topology; existing user diagrams are not silently rerouted.
 
@@ -241,3 +243,67 @@ would otherwise fill the 120000 characters `ai/message.php` accepts. Tests:
 `templates.test.php`, `review-evidence-integration.test.php`,
 `failure-issue-text.test.mjs` and `existing-edits.test.mjs` in `cws-agent/test`,
 with the saved live drafts under `cws-agent/test/fixtures/new-sheet-*.json`.
+
+A table the Agent writes into cells that held nothing gets a cell grid by
+default (`cws_agent_default_table_border_ops` in
+`agent-ops/intent-and-connectors.php`); a request need not ask for it. The table
+is recognised from the operations: rows in which two or more cells are written
+side by side, with the rectangle of a `setRange` as the table's width; a row with
+one written cell (a title, a heading, a note, a cell merged across the table) and
+an empty row belong to no table. Borders the operations already set stand: a
+block they touch is left alone, except that a grid (`all`) which covers only some
+of its rows is continued over the rest, so `setBorders` with preset `none` is how
+a table without lines is written. A sheet with a drawing, or with operations that
+move rows, columns or ranges, gets none. Where it applies:
+- a planned step, when its sheet had no content before the task: the workbook is
+  blank or the plan adds the sheet (`cws_ai_mark_empty_sheet_steps` in
+  `ai/message/document-patches.php` sets `_emptySheetTarget`, however many steps
+  share the sheet; the mark survives a resume). The planner turns it off with
+  `layoutContract.tableBorders=false` when the request asks for tables without
+  lines (`plan.layout`); a diagram step and a content-only retry get none;
+- the tool loop (`cws_ai_agent_loop_default_border_ops` in
+  `ai/message/agent-loop.php`), judged on everything the task has applied plus the
+  batch: on a sheet the task added or found empty, and on a sheet with content
+  only for a block that neither covers nor touches a cell, merge or table object
+  that was there (`cws_ai_agent_loop_cells_before` reads them from the sheet's
+  baseline record). The result of `apply_ops` names the borders the host added.
+The log tells the host's grid from borders the model wrote:
+`stream_step_default_table_borders` (a planned step; validation reports the added
+ranges as `autoRepairs` of type `defaultTableBorders` without marking the answer
+as repaired) and `agent_loop_default_table_borders` (the tool loop).
+Tests: `default-table-borders.test.php`, `agent-loop.test.php` and
+`templates.test.php` in `cws-agent/test`.
+
+Three rules of validation and review, each from a live run of 2026-12-23:
+- Sheet of an operation (`cws_agent_apply_sheet_target_hints` in
+  `agent-ops/artifact-contracts.php`). A planned step is bound to its sheet: every
+  cell-level operation of it goes to that sheet, or to the sheet the step itself
+  adds or activates. Without a step (the tool loop validates all accepted
+  operations together) the sheet an earlier `addSheet` or `activateSheet` made
+  current is only the default of operations that name no sheet. An operation that
+  names its sheet, by `sheetName` (any name, also one a new sheet could not get),
+  `sheetIndex` or a qualified address, keeps it. The exact-change list of the
+  review resolves sheets by name only, as before: a write that gives only a
+  `sheetIndex` is reviewed from the operation list, without its before value.
+- Files of the request in the final review (`cws_ai_task_request_attachments` in
+  `ai/message/document-patches.php`). `cws_ai_existing_edit_result_review` sends
+  the attachments its caller passes; when there are none it reads the ones stored
+  for the task's operation, the same files the plan and the generation steps got,
+  and names them in the prompt. The local proofs and the repair path of that
+  function still use what the caller passed. The store is read for
+  `cws_current_user()`: a session that ended while the task ran gives the review
+  no files and does not end the request.
+- A cell written more than once in one result (`cws_ai_existing_text_changes` in
+  `_workbook_evidence.php`). The exact changes given to the reviewer hold one
+  change per cell: from the value of the source workbook to the value its last
+  write leaves, under the number of that write. Earlier writes of the cell are
+  returned by `cws_ai_existing_superseded_writes`, and the review prompt says that
+  they never reach the workbook and that their values are no source facts. That
+  holds only while every operation between the two writes is of a type known to
+  leave cell values where they are (`cws_ai_ops_leave_values_in_place`: writes
+  of given values, formatting, sizes, row and column shifts, shapes). After any
+  other type (a sort, a sheet copy, a replace, a type added later) the first
+  write stays a change of its own and the next one starts from its value. Shape
+  operations are listed one by one as before.
+Tests: `agent-loop.test.php`, `review-evidence-integration.test.php`,
+`existing-shape-edits.test.php` and `templates.test.php` in `cws-agent/test`.
