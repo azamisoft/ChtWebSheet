@@ -47,6 +47,7 @@ import {
   activeSelectionRanges,
   autoFitCellDisplayText,
   autoFitCellTextHeight,
+  autoFitCellTextWidth,
   getDisplayForCell,
   getCellRawInput,
   materializeSelectionRangeForSheet,
@@ -59,6 +60,7 @@ import {
   roundCssNumber,
   shapeTextLayerHtml,
   shapeTextPlainValue,
+  sheetColumnsRightToLeft,
   worksheetImageRenderSource,
 } from "../editing/selection-and-cell-text.js";
 import {
@@ -141,6 +143,7 @@ import {
   getSheetId,
   paintCanvasBorders,
   standaloneModelScriptPayload,
+  textOverflowWidth,
 } from "./saving-and-export.js";
 import {
   cwsAiInstructionsScript,
@@ -2398,14 +2401,17 @@ async function captureCwsAgentVisualEvidence(sheetNames, cellFocus = null) {
     // making nearby cells independent work items. The sheet painter is shared.
     const left = focus ? Math.max(0,Math.floor(target.left)-12) : Math.min(origin.left,...boxes.map(b=>b.left));
     const top = focus ? Math.max(0,Math.floor(target.top)-8) : Math.min(origin.top,...boxes.map(b=>b.top));
-    const width = focus ? Math.max(32,Math.ceil(target.right-left)+12) : Math.ceil(Math.max(origin.right,...boxes.map(b=>b.left+b.width))-left+8);
     const height = focus ? Math.max(20,Math.ceil(target.bottom-top)+8) : Math.ceil(Math.max(origin.bottom,...boxes.map(b=>b.top+b.height))-top+8);
+    const maps=buildMergeMaps(sheet.merges), id=getSheetId(name);
+    // The picture reaches as far as the text of its cells does (cwsAgentTextSpillRight).
+    const spillRight = cwsAgentTextSpillRight(sheet,maps,id,focus,left,height);
+    const width = focus ? Math.max(32,Math.ceil(Math.max(target.right,spillRight)-left)+12) : Math.ceil(Math.max(origin.right,spillRight,...boxes.map(b=>b.left+b.width))-left+8);
     if (width > 8192 || height > 8192 || width*height > 25000000) throw new Error(`視覚確認の描画範囲が大きすぎます: ${name}`);
     const canvas = document.createElement('canvas'); canvas.width=width; canvas.height=height;
     const textLayout={version:1,checkedShapes:0,checkedCells:0,issues:[]};
     const ctx=canvas.getContext('2d'); if (!ctx) throw new Error('視覚確認用の描画に失敗しました。');
     ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.translate(-left,-top);
-    const maps=buildMergeMaps(sheet.merges), cache=createPixelPositionCache(sheet), id=getSheetId(name);
+    const cache=createPixelPositionCache(sheet);
     paintCanvasCells(ctx,sheet,maps,id,range,cache,'base');
     paintCanvasBorders(ctx,sheet,maps,range,cache);
     paintCanvasCells(ctx,sheet,maps,id,range,cache,'text');
@@ -2543,6 +2549,36 @@ function measureShapeTextLayout(host,width,height) {
   return {fits,width,height,preferredWidth,requiredHeight:Math.ceil(requiredHeight*100)/100,
     recommendedHeight:Math.ceil(Math.max(requiredHeight,height+overflowSides.top+overflowSides.bottom))+1,
     overflowSides,font:css.font,padding,singleLine,advanceWidth};
+}
+
+
+
+// Text longer than its cell runs on over the empty cells to its right, on screen
+// and in the picture alike (textOverflowWidth). A picture that ends at the last
+// used column cuts that text at its own edge, and a reviewer reads the cut as a
+// clipped cell. Returns how far right the farthest such text reaches, in sheet
+// pixels: 0 when no text runs on, and never beyond what a picture of this height
+// may hold (8192 px wide, 25 million pixels).
+function cwsAgentTextSpillRight(sheet,maps,sheetId,focus,left,height) {
+  if(sheetColumnsRightToLeft(sheet)) return 0;
+  const measure=document.createElement('canvas').getContext('2d');
+  if(!measure) return 0;
+  const limit=left+Math.min(8192,Math.floor(25000000/Math.max(1,height)))-12;
+  const entries=focus ? [[focus.row+':'+focus.col,sheet.cells?.[focus.row+':'+focus.col]]] : Object.entries(sheet.cells || {});
+  let right=0;
+  for(const [key,cell] of entries) {
+    if(!cell || maps.covered.has(key) || sheet.rows?.[cell.row-1]?.hidden || sheet.columns?.[cell.col-1]?.hidden) continue;
+    const text=autoFitCellDisplayText(sheet,{sheetId},cell.row,cell.col,cell);
+    if(!text) continue;
+    const merge=maps.master.get(key);
+    const rect=rangePixelRect(sheet,merge || {top:cell.row,bottom:cell.row,left:cell.col,right:cell.col});
+    const needed=autoFitCellTextWidth(sheet,{sheetId,measure},cell.row,cell.col,cell);
+    // Only text longer than its cell is followed across the row.
+    if(!(needed>rect.width)) continue;
+    const reach=textOverflowWidth(sheet,maps,cell.row,cell.col,merge ? merge.right-merge.left+1 : 1,cell,text);
+    if(reach) right=Math.max(right,rect.left+Math.min(reach,needed));
+  }
+  return Math.min(right,limit);
 }
 
 
