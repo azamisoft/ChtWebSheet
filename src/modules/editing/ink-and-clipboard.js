@@ -1,3 +1,5 @@
+import { bindTransparency, cancelTransparency, syncTransparency, transparencyControls } from "../ui/shape-transparency.js";
+import { svgColorParts } from "../drawing/shape-rendering.js";
 import { modelLiteral } from "../workbook/typed-values.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -1096,6 +1098,7 @@ function openShapeFormatPane() {
   state.shapeFormatPane = { previousFocus: document.activeElement };
   positionObjectPanes();
   $("body").append(shapeFormatPaneHtml(objects));
+  bindTransparency(document.querySelector("#shapeFormatPane"));
   syncShapeFormatPane();
   syncShapeSelectionPane();
   switchRibbonTab("shape-format");
@@ -1105,7 +1108,9 @@ function openShapeFormatPane() {
 
 
 function closeShapeFormatPane(options = {}) {
-  document.querySelector("#shapeFormatPane")?.remove();
+  const pane = document.querySelector("#shapeFormatPane");
+  cancelTransparency(pane);
+  pane?.remove();
   const previousFocus = state.shapeFormatPane?.previousFocus;
   state.shapeFormatPane = null;
   syncShapeSelectionPane();
@@ -1779,12 +1784,14 @@ function shapeFormatPaneHtml(objects) {
       <section class="${sectionClass("fill-line")}" data-shape-format-pane-section="fill-line">
         <h3>塗りつぶし</h3>
         <label><span>色</span><input type="color" data-shape-format-pane-field="fillColor" /></label>
+        ${transparencyControls("fill")}
         <label><span>パターン</span><select data-shape-format-pane-field="fillPattern">${SHAPE_FILL_PATTERN_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
         <button type="button" class="shape-format-pane-command" data-shape-format-pane-action="fill-none">塗りつぶしなし</button>
       </section>
       <section class="${sectionClass("fill-line")}" data-shape-format-pane-section="fill-line">
         <h3>線</h3>
         <label><span>色</span><input type="color" data-shape-format-pane-field="outlineColor" /></label>
+        ${transparencyControls("outline")}
         <label><span>幅</span><input type="number" min="0.6" max="6" step="0.25" data-shape-format-pane-field="outlineWidth" /></label>
         <label><span>実線/点線</span><select data-shape-format-pane-field="lineDash">${SHAPE_LINE_DASH_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
         <label><span>一重/多重</span><select data-shape-format-pane-field="lineCompound">${SHAPE_LINE_COMPOUND_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
@@ -2129,6 +2136,7 @@ function syncShapeFormatPane() {
   setShapePaneField("rotation", String(Math.round(imageRotationDegrees(image))));
   setShapePaneField("name", objects.length === 1 ? image.name || image.shape?.label || (image.shape ? "図形" : "画像") : `${objects.length} 個のオブジェクト`);
   setShapePaneControlAvailability({ hasShapeFields, hasPictureFields });
+  syncTransparency(pane, objects);
   const hasLineShape = objects.some(isLineShapeObject);
   setShapePaneFieldDisabled("arrow", !hasLineShape);
   setShapePaneFieldDisabled("lineStartArrowType", !hasLineShape);
@@ -2216,7 +2224,7 @@ function setShapePaneChecked(field, checked) {
 
 
 function shapeColorInputValue(value, fallback) {
-  const color = normalizeColorValue(value);
+  const color = normalizeColorValue(value) || (/^rgba\(/i.test(value) ? svgColorParts(value).color : "");
   return color && color !== "none" ? color : fallback;
 }
 

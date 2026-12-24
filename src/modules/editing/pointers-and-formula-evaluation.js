@@ -348,7 +348,7 @@ function autoFitHeaderFromDoubleClick(event, kind, index) {
 
 
 function startHeaderResize(event, kind, index) {
-  if (event.button !== 0 || !index) return;
+  if (state.headerResize || event.button !== 0 || !index) return;
   if (!ensureHeaderFormatAllowed(kind)) return;
   const sheet = activeSheet();
   const target = kind === "col" ? sheet.columns[index - 1] : sheet.rows[index - 1];
@@ -366,6 +366,9 @@ function startHeaderResize(event, kind, index) {
   const targets = headerResizeTargetsForRanges(sheet, kind, ranges);
   const startSize = kind === "col" ? target.width || sheet.defaultColumnWidth || 64 : target.height || sheet.defaultRowHeight || 20;
   state.headerResize = {
+    sheet,
+    pointerId: event.originalEvent?.pointerId ?? event.pointerId,
+    originalSize: kind === "col" ? target.width : target.height,
     kind,
     index,
     ranges,
@@ -376,6 +379,9 @@ function startHeaderResize(event, kind, index) {
     startSize,
   };
   document.body.classList.add("is-resizing-sheet");
+  window.addEventListener("pointercancel", cancelHeaderResize);
+  window.addEventListener("blur", cancelHeaderResize);
+  window.addEventListener("keydown", cancelHeaderResize, true);
 }
 
 
@@ -415,10 +421,22 @@ function headerResizeTargetsForRanges(sheet, kind, ranges) {
 
 
 
+function resizePointerMatches(job, event) {
+  return job.pointerId == null || event?.pointerId == null || event.pointerId === job.pointerId;
+}
+
+function resizeDimension(sheet, job, index) {
+  return (job.kind === "col" ? sheet?.columns : sheet?.rows)?.[index - 1];
+}
+
 function updateHeaderResize(event) {
   const job = state.headerResize;
-  if (!job || !state.model) return;
-
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (!state.model || activeSheet() !== job.sheet) return cancelHeaderResize(event);
+  // Only the grabbed edge follows the pointer. Changing earlier tracks here
+  // would also shift that edge by their cumulative width or height changes.
+  const target = resizeDimension(job.sheet, job, job.index);
+  if (!target) return cancelHeaderResize(event);
   const delta = job.kind === "col"
     ? (event.clientX - job.startPointer) * (sheetColumnsRightToLeft(activeSheet()) ? -1 : 1)
     : event.clientY - job.startPointer;
@@ -426,22 +444,35 @@ function updateHeaderResize(event) {
   const maxSize = job.kind === "col" ? 640 : 360;
   const nextSize = Math.max(minSize, Math.min(maxSize, Math.round(job.startSize + delta)));
   const property = job.kind === "col" ? "width" : "height";
-  let changed = false;
-  (job.sheetIndexes || [state.activeSheetIndex]).forEach((sheetIndex) => {
-    const sheet = state.model?.sheets?.[sheetIndex];
-    if (!sheet) return;
-    (job.targets || []).forEach((item) => {
-      const target = job.kind === "col" ? sheet.columns[item.index - 1] : sheet.rows[item.index - 1];
-      if (!target || target[property] === nextSize) return;
-      target[property] = nextSize;
-      changed = true;
-    });
-  });
-  if (!changed) return;
+  if (nextSize === (job.previewSize ?? job.startSize)) return;
+  job.previewSize = nextSize;
+  target[property] = nextSize === job.startSize ? job.originalSize : nextSize;
   scheduleHeaderResizeRender();
 }
 
+function clearHeaderResize() {
+  state.headerResize = null;
+  document.body.classList.remove("is-resizing-sheet");
+  window.removeEventListener("pointercancel", cancelHeaderResize);
+  window.removeEventListener("blur", cancelHeaderResize);
+  window.removeEventListener("keydown", cancelHeaderResize, true);
+}
 
+function cancelHeaderResize(event) {
+  const job = state.headerResize;
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (event?.type === "keydown") {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  clearHeaderResize();
+  const target = resizeDimension(job.sheet, job, job.index);
+  if (target && job.previewSize != null) {
+    target[job.kind === "col" ? "width" : "height"] = job.originalSize;
+    scheduleHeaderResizeRender();
+  }
+}
 
 function scheduleHeaderResizeRender() {
   if (state.headerResizeFrame) return;
@@ -454,84 +485,49 @@ function scheduleHeaderResizeRender() {
 
 
 
-function finishHeaderResize() {
+function finishHeaderResize(event) {
   const job = state.headerResize;
-  if (!job) return;
-  const sheet = activeSheet();
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (!state.model || activeSheet() !== job.sheet) return cancelHeaderResize(event);
+  if (event && job.previewSize != null) updateHeaderResize(event);
+  if (state.headerResize !== job) return;
+  clearHeaderResize();
+  const size = job.previewSize;
+  if (size == null || size === job.startSize) return;
   const property = job.kind === "col" ? "width" : "height";
-  const grouped = (job.sheetIndexes || []).length > 1 && job.sheetsBefore?.length;
-  const changedDimensions = (job.targets || [])
-    .map((item) => {
-      const target = job.kind === "col" ? sheet.columns[item.index - 1] : sheet.rows[item.index - 1];
-      const size = target?.[property];
-      if (!size || size === item.startSize) return null;
-      return {
-        before: { kind: job.kind, index: item.index, size: item.startSize },
-        after: { kind: job.kind, index: item.index, size },
-      };
-    })
-    .filter(Boolean);
-  const size = changedDimensions[0]?.after.size;
-  const groupSize = grouped
-    ? job.targets
-        .map((item) => (job.kind === "col" ? sheet.columns[item.index - 1]?.width : sheet.rows[item.index - 1]?.height))
-        .find((value) => Number.isFinite(Number(value)))
-    : null;
-  const groupChanged = grouped && headerResizeGroupChanged(job, property);
-  state.headerResize = null;
-  document.body.classList.remove("is-resizing-sheet");
-  if (grouped) {
-    if (groupChanged) {
-      const selection = activeSelectionRange();
-      pushHistory({
-        sheetIndex: state.activeSheetIndex,
-        sheetsBefore: job.sheetsBefore,
-        sheetsAfter: captureSheetsForHistory(job.sheetsBefore.map((snapshot) => snapshot.index)),
-        selectionBefore: selection,
-        selectionAfter: selection,
-        selectionBeforeRanges: activeSelectionRanges(),
-        selectionAfterRanges: activeSelectionRanges(),
-        label: `${rangesToLabel(job.ranges)} ${(job.sheetIndexes || []).length} シート${job.kind === "col" ? "列の幅" : "行の高さ"} 調整`,
-      });
+  const grouped = job.sheetIndexes.length > 1;
+  const changed = [];
+  for (const sheetIndex of job.sheetIndexes) {
+    const targetSheet = state.model.sheets[sheetIndex];
+    for (const item of job.targets) {
+      const target = resizeDimension(targetSheet, job, item.index);
+      if (!target) continue;
+      target[property] = size;
+      if (!grouped && item.startSize !== size) changed.push(item);
     }
-    if (groupSize) {
-      setStatus(`${(job.sheetIndexes || []).length} 個のシートの${rangesToLabel(job.ranges)} ${job.kind === "col" ? "列の幅" : "行の高さ"}を ${Math.round(groupSize)}px に調整しました。`);
-    }
-    return;
   }
-  if (size) {
-    const label = `${rangesToLabel(job.ranges)} ${job.kind === "col" ? "列宽" : "行高"}`;
-    if (changedDimensions.length) {
-      const selection = activeSelectionRange();
-      pushHistory({
-        sheetIndex: state.activeSheetIndex,
-        dimensionsBefore: changedDimensions.map((item) => item.before),
-        dimensionsAfter: changedDimensions.map((item) => item.after),
-        selectionBefore: selection,
-        selectionAfter: selection,
-        selectionBeforeRanges: activeSelectionRanges(),
-        selectionAfterRanges: activeSelectionRanges(),
-        label: `${label} 調整`,
-      });
-    }
-    setStatus(`${label} を ${Math.round(size)}px に調整しました。`);
-  }
-}
+  scheduleHeaderResizeRender();
 
-
-
-function headerResizeGroupChanged(job, property) {
-  const beforeByIndex = new Map((job.sheetsBefore || []).map((snapshot) => [snapshot.index, snapshot.sheet]));
-  return (job.sheetIndexes || []).some((sheetIndex) => {
-    const sheet = state.model?.sheets?.[sheetIndex];
-    const before = beforeByIndex.get(sheetIndex);
-    if (!sheet || !before) return false;
-    return (job.targets || []).some((item) => {
-      const current = job.kind === "col" ? sheet.columns[item.index - 1]?.[property] : sheet.rows[item.index - 1]?.[property];
-      const previous = job.kind === "col" ? before.columns?.[item.index - 1]?.[property] : before.rows?.[item.index - 1]?.[property];
-      return Number(current) !== Number(previous);
-    });
+  const selection = activeSelectionRange();
+  const ranges = activeSelectionRanges();
+  const label = rangesToLabel(job.ranges) + " " + (grouped ? job.sheetIndexes.length + " シート" : "")
+    + (job.kind === "col" ? "列の幅" : "行の高さ");
+  pushHistory({
+    sheetIndex: state.activeSheetIndex,
+    ...(grouped ? {
+      sheetsBefore: job.sheetsBefore,
+      sheetsAfter: captureSheetsForHistory(job.sheetsBefore.map((snapshot) => snapshot.index)),
+    } : {
+      dimensionsBefore: changed.map((item) => ({ kind: job.kind, index: item.index, size: item.startSize })),
+      dimensionsAfter: changed.map((item) => ({ kind: job.kind, index: item.index, size })),
+    }),
+    selectionBefore: selection,
+    selectionAfter: selection,
+    selectionBeforeRanges: ranges,
+    selectionAfterRanges: ranges,
+    label: label + " 調整",
   });
+  setStatus(label + " を " + size + "px に調整しました。");
 }
 
 
@@ -3837,7 +3833,6 @@ export {
   handleStatusBarMenuItem,
   hasCellLineBreak,
   headerAutoFitMeasureContext,
-  headerResizeGroupChanged,
   headerResizeTargetsForRanges,
   initialCellDisplayText,
   invalidateFormulaSpillAnchorCache,

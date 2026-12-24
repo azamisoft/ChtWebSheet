@@ -2970,10 +2970,10 @@ function drawingAlphaValue(node) {
 
 
 function applyDrawingColorAlpha(color, alpha = 1) {
-  if (!Number.isFinite(alpha) || alpha >= 0.999) return color;
+  if (!Number.isFinite(alpha) || alpha >= 1) return color;
   const rgb = hexToRgb(color);
   if (!rgb) return color;
-  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${Math.round(alpha * 1000) / 1000})`;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${Math.round(alpha * 100000) / 100000})`;
 }
 
 

@@ -2396,3 +2396,28 @@
   white-space: nowrap;
   cursor: default;
 }
+
+.shape-transparency {
+  display: grid;
+  grid-template-columns: minmax(72px, auto) minmax(48px, 1fr) 66px;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.shape-format-pane-section .shape-transparency label { display: block; min-height: 0; }
+.shape-transparency span { display: flex; gap: 3px; align-items: center; }
+.shape-transparency span input { width: 100%; text-align: right; appearance: textfield; }
+.shape-transparency span input::-webkit-inner-spin-button,
+.shape-transparency span input::-webkit-outer-spin-button { appearance: none; }
+.shape-transparency input[type="range"] {
+  width: 100%;
+  accent-color: #2563eb;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+.shape-transparency.is-mixed input[type="range"] { opacity: .55; }
+.shape-transparency:has(input:disabled) { opacity: .55; }
+.shape-transparency input:disabled { cursor: default; }

@@ -1,3 +1,4 @@
+import { svgColorParts } from "../drawing/shape-rendering.js";
 import { child, children, descendants, signature } from "./excel-xml.js";
 import { coordinateToPixels, imageBoxToPixels } from "../editing/selection-and-cell-text.js";
 import { groupAxes, localGroupAngle, groupLeaves, turn } from "../drawing/drawing-geometry.js";
@@ -12,6 +13,7 @@ const fields = [
   "flipV",
   "fillColor",
   "fillGradient",
+  "fillPattern",
   "outlineColor",
   "outlineWidth",
   "lineDash",
@@ -39,6 +41,36 @@ const fields = [
   "textItalic",
   "textUnderline",
 ];
+// Compare pigments independently of opacity. For an alpha-only edit retain
+// original theme references, transforms, geometry, arrows and vendor markup.
+function pigmentSignature(shape, channel) {
+  const rgb = (color) => !color || color === "none" ? color : svgColorParts(color).color.toUpperCase();
+  if (channel === "outline") return signature([rgb(shape.outlineColor)]);
+  const { fillGradient: gradient, fillPattern: pattern } = shape;
+  return signature([
+    rgb(shape.fillColor),
+    gradient && { ...gradient, stops: gradient.stops.map(s => ({ ...s, color: rgb(s.color) })) },
+    pattern && { ...pattern, foreground: rgb(pattern.foreground), background: rgb(pattern.background) },
+  ]);
+}
+
+function patchAlpha(original, next) {
+  const fills = ["solidFill", "gradFill", "pattFill"];
+  const before = children(original).find(n => fills.includes(n.localName));
+  const after = children(next).find(n => fills.includes(n.localName));
+  if (!before || before.localName !== after?.localName) return false;
+  const tones = (fill) => descendants(fill, "*").filter(n =>
+    ["schemeClr", "srgbClr", "scrgbClr", "prstClr", "sysClr", "hslClr"].includes(n.localName));
+  const target = tones(before), source = tones(after);
+  if (!target.length || target.length !== source.length) return false;
+  for (const [i, color] of target.entries()) {
+    children(color).filter(n => ["alpha", "alphaMod", "alphaOff"].includes(n.localName)).forEach(n => n.remove());
+    const value = child(source[i], "alpha");
+    if (value) color.insertBefore(value.cloneNode(true), child(color, "extLst") || null);
+  }
+  return true;
+}
+
 export function snapshot(image, sheet) {
   return {
     effects: signature([image.crop, image.opacity, image.flipH, image.flipV]),
@@ -46,6 +78,10 @@ export function snapshot(image, sheet) {
     angle: rot(image),
     groupId: image.groupId,
     box: imageBoxToPixels(sheet, image),
+    pigments: image.shape && {
+      fill: pigmentSignature(image.shape, "fill"),
+      outline: pigmentSignature(image.shape, "outline"),
+    },
     style: Object.fromEntries(fields.map((k) => [k, signature([image.shape?.[k]])])),
   };
 }
@@ -322,10 +358,19 @@ export function patchAnchor(anchor, saved, byId, sheet, make) {
       }
       replace(obj, fresh, ["txBody"]);
     }
-    if (changed("fillColor", "fillGradient"))
-      replace(pr, style, ["noFill", "gradFill", "solidFill", "pattFill"]);
-    if (changed("lineDash", "customDash", "outlineWidth", "outlineColor", "lineEndArrow", "lineStartArrow"))
+    const paints = ["noFill", "gradFill", "solidFill", "pattFill"];
+    const samePigments = (channel) => base.pigments?.[channel] === pigmentSignature(image.shape, channel);
+    if (changed("fillColor", "fillGradient") ||
+        (("fillPattern" in base.style || image.shape.fillPattern) && changed("fillPattern"))) {
+      if (!samePigments("fill") || !patchAlpha(pr, style)) replace(pr, style, paints);
+    }
+    if (changed("lineDash", "customDash", "outlineWidth", "lineEndArrow", "lineStartArrow")) {
       replace(pr, style, ["ln"]);
+    } else if (changed("outlineColor")) {
+      const prev = child(pr, "ln"), next = child(style, "ln");
+      if (!prev || !next) replace(pr, style, ["ln"]);
+      else if (!samePigments("outline") || !patchAlpha(prev, next)) replace(prev, next, paints);
+    }
     if (changed("shadow", "glow", "softEdges")) replace(pr, style, ["effectLst", "effectDag"]);
     if (changed("customPath", "points", "adjust", "route")) replace(pr, style, ["prstGeom", "custGeom"]);
     if (group && xf && changed("flipH", "flipV")) {

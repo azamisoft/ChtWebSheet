@@ -1,3 +1,4 @@
+import { recolor } from "./shape-transparency.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $sheetHost,
@@ -2443,7 +2444,7 @@ function applySelectedShapeStyle(style, label) {
       applyPictureStylePatch(image, pictureStyle);
       return;
     }
-    const nextShape = { ...(image.shape || {}), ...style };
+    const nextShape = { ...image.shape, ...recolor(image.shape, style) };
     const richTextOverrideKeys = ["textColor", "textFontSize", "textBold", "textItalic", "textUnderline", "textFontFamily", "textOutlineColor", "textOutlineWidth"];
     if (richTextOverrideKeys.some((key) => Object.prototype.hasOwnProperty.call(style, key))) {
       delete nextShape.textRuns;

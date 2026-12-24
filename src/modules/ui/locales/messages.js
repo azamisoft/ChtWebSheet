@@ -245,6 +245,16 @@ Web版で開く|Open web version|打开网页版
 マクロ|Macros|宏
 マクロ メニュー|Macro menu|宏菜单
 図形の書式|Shape format|形状格式
+透明度|Transparency|透明度
+塗りつぶしの透明度|Fill transparency|填充透明度
+線の透明度|Line transparency|线条透明度
+塗りつぶしと線|Fill & line|填充与线条
+色|Color|颜色
+線|Line|线条
+塗りつぶしなし|No fill|无填充
+線なし|No line|无线条
+図形の書式設定|Format Shape|设置形状格式
+パターン|Pattern|图案
 図形の挿入|Insert shapes|插入形状
 図形のスタイル|Shape styles|形状样式
 図形の塗りつぶし|Shape fill|形状填充

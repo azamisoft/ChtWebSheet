@@ -22,6 +22,12 @@ export function paint(color, opacity = 1, theme) {
   return "<a:solidFill>" + pigment(color, opacity, theme) + "</a:solidFill>";
 }
 export function surface(shape) {
+  const pattern = shape.fillPattern;
+  if (pattern && /^[a-zA-Z][a-zA-Z0-9]*$/.test(pattern.preset)) {
+    return '<a:pattFill prst="' + pattern.preset + '"><a:fgClr>' +
+      pigment(pattern.foreground, shape.opacity) + '</a:fgClr><a:bgClr>' +
+      pigment(pattern.background, shape.opacity) + '</a:bgClr></a:pattFill>';
+  }
   const gradient = shape.fillGradient;
   if (!gradient?.stops?.length) return paint(shape.fillColor, shape.opacity, shape.fillTheme);
   const stops = gradient.stops
