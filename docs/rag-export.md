@@ -80,6 +80,12 @@ and avoiding editor state changes during batch import.
 - Flowcharts use explicit connections first, then endpoint geometry. Separate text
   over a decision diamond is treated as that node's label. Linked line fragments
   can form one edge; mere crossings and ambiguous endpoints are not junctions.
+  A line end on or inside a shape ends at that shape, also where other lines end
+  at the same point; a shape drawn around others is no such end. A short text
+  without a frame (at most 40 half-width characters) within 64 px of a line is
+  that line's label: a line has one label, the nearest text wins, and texts that
+  cannot be told apart stay unattached. At a decision whose other ways out are
+  labelled, the one short text left beside the last way out is its label.
   Inferred edges are marked in diagram metadata and readable notes.
 - Unresolved line IDs are recorded with sheet names in JSONL and Markdown and
   counted in the completion message. A successful ZIP does not imply all drawing
