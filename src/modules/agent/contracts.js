@@ -564,15 +564,33 @@ function cwsAgentKeepForeignWorkbookRevision(revisionSnapshot) {
 
 function normalizeCwsAgentOpsBatch(ops = [], options = {}) {
   const indexOffset = Math.max(0, Math.floor(Number(options.indexOffset) || 0));
+  // A sheet operation holds the place of its sheet as a number. After an
+  // earlier operation of the list has added, moved or deleted a sheet, the
+  // number read here names another sheet: the same moveSheet sent twice moved
+  // a second sheet (live run of 2026-12-24), and a deleteSheet would delete
+  // one. Such an operation is read again when it runs, like every operation
+  // that is not about sheets. Its sheet may not exist yet either (addSheet,
+  // then moveSheet of the new sheet): then only its type is known here.
+  const rereadSheetOps = new Set();
+  let sheetsChanged = false;
   const normalizedOps = ops.map((op, index) => {
-    const normalized = normalizeCwsAgentOp(op, indexOffset + index);
+    const sheetOpType = sheetsChanged ? cwsAgentSheetOpTypeReadAtRun(op) : "";
+    let normalized;
+    try {
+      normalized = normalizeCwsAgentOp(op, indexOffset + index);
+    } catch (error) {
+      if (!sheetOpType) throw error;
+      normalized = { type: sheetOpType };
+    }
+    if (sheetOpType) rereadSheetOps.add(normalized);
+    if (cwsAgentOpsMayChangeSheetStructure([op])) sheetsChanged = true;
     const semantic = normalizeSemantic(op.semantic);
     if (semantic && ["addShape", "setCell", "setRange", "setBorders", "createTable"].includes(normalized.type)) normalized.semantic = semantic;
     return normalized;
   });
   if (cwsAgentOpsMayChangeSheetStructure(ops)) {
     normalizedOps.forEach((op, index) => {
-      if (!cwsAgentOpsMayChangeSheetStructure([ops[index]])) {
+      if (rereadSheetOps.has(op) || !cwsAgentOpsMayChangeSheetStructure([ops[index]])) {
         cwsAgentOperationSources.set(op, { source: cloneJsonLikeValue(ops[index]), index: indexOffset + index });
       }
     });
@@ -681,6 +699,20 @@ function cwsAgentSegmentCrossesBox(a, b, box) {
     }
   }
   return true;
+}
+
+
+
+// The sheet operations that name a sheet or a place among the sheets, by the
+// type they are normalized to. A workbook template builds its own sheets.
+function cwsAgentSheetOpTypeReadAtRun(op) {
+  const type = String(op?.type || op?.op || "").trim().toLowerCase().replace(/[_-]/g, "");
+  if (["addsheet", "createsheet", "insertsheet", "newworksheet", "addworksheet", "createworksheet"].includes(type)) return "addSheet";
+  if (["renamesheet", "renameworksheet"].includes(type)) return "renameSheet";
+  if (["duplicatesheet", "copysheet", "clonesheet", "duplicateworksheet", "copyworksheet", "cloneworksheet"].includes(type)) return "duplicateSheet";
+  if (["movesheet", "moveworksheet", "reordersheet", "reorderworksheet"].includes(type)) return "moveSheet";
+  if (["deletesheet", "removesheet", "deleteworksheet", "removeworksheet"].includes(type)) return "deleteSheet";
+  return "";
 }
 
 

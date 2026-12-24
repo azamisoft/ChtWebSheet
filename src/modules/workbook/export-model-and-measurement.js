@@ -2372,8 +2372,13 @@ function cwsAgentVisualDetailRegions(width, height, hasCanvas = false) {
 
 
 
-async function captureCwsAgentVisualEvidence(sheetNames, cellFocus = null) {
+// options.baseline: the workbook as it was before the task (captureCwsAgentTaskWorkbook),
+// given when the check is only about what the task changed. Text-fit findings that
+// were measured the same on that workbook are then listed apart
+// (cwsAgentSetAsideEarlierTextIssues) and are not findings of this check.
+async function captureCwsAgentVisualEvidence(sheetNames, cellFocus = null, options = null) {
   await document.fonts.ready;
+  const before = Array.isArray(options?.baseline?.sheets) ? options.baseline.sheets : null;
   const results = [];
   for (const name of sheetNames) {
     const original = state.model?.sheets?.find(sheet => sheet.name === name);
@@ -2452,6 +2457,8 @@ async function captureCwsAgentVisualEvidence(sheetNames, cellFocus = null) {
       continue;
     }
     appendCwsInlineTextSpacingIssues(textLayout);
+    const earlier = textLayout.issues.length ? before?.find(saved => saved?.name === name) : null;
+    if (earlier) cwsAgentSetAsideEarlierTextIssues(textLayout, await cwsAgentEarlierTextIssues(earlier));
     const details=[];
     for (const crop of cwsAgentVisualDetailRegions(width,height,(sheet.images || []).some(image=>!image.hidden && image.cwsLayout?.role==='canvas'))) {
       const detail=document.createElement('canvas');detail.width=crop.width;detail.height=crop.height;
@@ -2583,10 +2590,10 @@ function cwsAgentTextSpillRight(sheet,maps,sheetId,focus,left,height) {
 
 
 
-function measureCwsAgentCellTextLayout(sheet,maps,sheetId,measure,report,focus=null) {
+function measureCwsAgentCellTextLayout(sheet,maps,sheetId,measure,report,focus=null,accept=null) {
   const entries=focus ? [[focus.row+':'+focus.col,sheet.cells?.[focus.row+':'+focus.col]]] : Object.entries(sheet.cells || {});
   for(const [key,cell] of entries) {
-    if (!cell) continue;
+    if (!cell || (accept && !accept(cell))) continue;
     if(maps.covered.has(key) || sheet.rows?.[cell.row-1]?.hidden || sheet.columns?.[cell.col-1]?.hidden) continue;
     const text=autoFitCellDisplayText(sheet,{sheetId},cell.row,cell.col,cell);
     if(!text) continue;
@@ -2600,7 +2607,66 @@ function measureCwsAgentCellTextLayout(sheet,maps,sheetId,measure,report,focus=n
 
 
 
-async function renderedShapeTextEvidence(image,width,height,textLayout = null) {
+// The text-fit findings of a sheet as it was before the task, measured the way
+// captureCwsAgentVisualEvidence measures the sheet as it is now: the same boxes,
+// the same text layout, at 100%. A cell is measured when its text is its own
+// value. What a formula showed before the task cannot be told from the saved
+// sheet (the result depends on cells the task may have changed), so a formula
+// cell is never among these findings and one that does not fit now stays a
+// finding of the check.
+async function cwsAgentEarlierTextIssues(saved) {
+  const sheet = structuredClone(saved);
+  scaleSheetDisplay(sheet,1/Math.max(.01,Number(sheet.displayScale)||1));
+  sheet.zoomScale = 100; sheet.baseZoomScale = 100; sheet.displayScale = 1;
+  const report={version:1,checkedShapes:0,checkedCells:0,issues:[]};
+  const measure=document.createElement('canvas').getContext('2d');
+  if (!measure) return [];
+  measureCwsAgentCellTextLayout(sheet,buildMergeMaps(sheet.merges),null,measure,report,null,
+    cell=>!cell.formula && (cell.raw!=null || cell.cached!=null || cell.display!=null));
+  for (const image of sheet.images || []) {
+    if (image.hidden) continue;
+    const box=imageBoxToPixels(sheet,image); if (!box) continue;
+    await renderedShapeTextEvidence(image,box.width,box.height,report,true);
+    const measuredRun=report.inlineRuns?.at(-1);
+    if(measuredRun?.name===(image.name || image.id)) {measuredRun.left=box.left;measuredRun.top=box.top;}
+  }
+  appendCwsInlineTextSpacingIssues(report);
+  return report.issues;
+}
+
+// What was measured of a text that does not fit, without the name of its box or
+// where the box stands: a row the task inserts above a cell moves the cell and
+// changes neither its text nor its size.
+function cwsAgentTextIssueFacts(issue) {
+  if (issue.kind==='inline') return JSON.stringify(['inline',issue.text,issue.runs.map(run=>
+    [run.text,run.width,run.height,run.advanceWidth,run.font,run.left-issue.runs[0].left,run.top-issue.runs[0].top])]);
+  if (issue.kind==='shape') return JSON.stringify(['shape',issue.text,issue.width,issue.height,issue.requiredHeight,
+    issue.preferredWidth,issue.overflowSides,issue.font,issue.padding]);
+  return JSON.stringify(['cell',issue.text,issue.width,issue.height,issue.requiredHeight]);
+}
+
+// A check of what a task changed is not a check of what the task found. A text
+// that did not fit its box before the task, and is the same text in a box of the
+// same size now, is no effect of the task: on the live run of 2026-12-24 a task
+// that changed one shape was refused for the label of another that an earlier
+// task had left too low. Such findings leave report.issues and are named in
+// report.existing. Each earlier finding accounts for one finding now, so a
+// second box with the same fault that the task added is still a finding.
+function cwsAgentSetAsideEarlierTextIssues(report, earlier) {
+  const left=new Map();
+  for (const issue of earlier) { const facts=cwsAgentTextIssueFacts(issue); left.set(facts,(left.get(facts) || 0)+1); }
+  const issues=[],existing=[];
+  for (const issue of report.issues) {
+    const facts=cwsAgentTextIssueFacts(issue),count=left.get(facts) || 0;
+    if (count) { left.set(facts,count-1); existing.push({kind:issue.kind,name:issue.name}); }
+    else issues.push(issue);
+  }
+  report.issues=issues;
+  if (existing.length) report.existing=existing;
+}
+
+// measureOnly: the measurement alone, without the picture of the text.
+async function renderedShapeTextEvidence(image,width,height,textLayout = null,measureOnly = false) {
   const html=shapeTextLayerHtml(image,1);
   if(!html) return null;
   // Measure the same HTML layout used on screen and by SVG export, including
@@ -2622,6 +2688,7 @@ async function renderedShapeTextEvidence(image,width,height,textLayout = null) {
 
       if(!layout.fits) textLayout.issues.push({kind:'shape',name:image.name || image.id,text:shapeTextPlainValue(image.shape),...layout});
     }
+    if(measureOnly) return null;
     const clone=host.cloneNode(true);
     const properties=['position','inset','box-sizing','display','flex-direction','width','height','min-width','min-height','flex','padding','overflow','line-height','white-space','overflow-wrap','word-break','color','font-family','font-size','font-weight','font-style','text-align','justify-content','text-decoration-line','text-decoration-style','-webkit-text-stroke','transform','transform-origin'];
     const originals=host.querySelectorAll('*'),copies=clone.querySelectorAll('*');

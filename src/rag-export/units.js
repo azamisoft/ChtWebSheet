@@ -27,6 +27,7 @@ export const DEFAULTS = {
   includeStruck: false,    // text with a strike-through (in Japanese design documents: deleted)
   joinWrappedLines: false, // row width alone cannot prove two cells are one sentence
   snapPx: 18,              // an unconnected line end this close to a shape counts as attached to it
+  labelPx: 64,             // a short text without a frame this close to the run of a line can be that line's label
 };
 
 // ---------------------------------------------------------------- reading the file
@@ -67,9 +68,10 @@ const HEADINGS = [
   ["circled", /^[①-⑳]/],
   ["angle", /^(?:＜.+＞|<[^<>]+>|【.+】|[■◆●□▼][\s　]*\S.*)$/],
 ];
-/** The kind of heading a line is by the way it starts, or null. */
+const BRACKETED = /（[^（）]*）|\([^()]*\)/g;
+/** The kind of heading a line is by the way it starts, or null. A heading is short, but what it adds in brackets (a list of names, say) is not counted. */
 export function headingClass(text) {
-  if (!text || text.length > 80 || /[。､、,]$/.test(text)) return null;
+  if (!text || /[。､、,]$/.test(text) || text.replace(BRACKETED, "").length > 80) return null;
   for (const [name, re] of HEADINGS) if (re.test(text)) return name;
   return null;
 }
@@ -238,7 +240,10 @@ export function parseTable(rows, opts = DEFAULTS) {
   const shaded = (r) => r.cells.filter((c) => c.fill).length * 2 >= r.cells.length;
   const maxCol = Math.max(...rows.flatMap((r) => r.cells.map((c) => c.right)));
   // a first row with numbers or long texts in it, and not set apart by a fill: the table has no header
-  const headerless = depth === 1 && !(shaded(head) && second && !shaded(second)) && head.cells.some((c) => isNumeric(c.text) || width(c.text) > 60);
+  // every row starts with a cell set apart (bold or filled) and holds nothing else that is: the headings run down the side
+  const strong = (c) => c.bold || c.fill;
+  const sideways = rows.length >= 2 && rows.every((r) => r.cells.length >= 2 && strong(r.cells[0]) && !r.cells.slice(1).some(strong));
+  const headerless = sideways || (depth === 1 && !(shaded(head) && second && !shaded(second)) && head.cells.some((c) => isNumeric(c.text) || width(c.text) > 60));
   let headerRows = [head];
   if (headerless) headerRows = [];
   else if (depth > 1) headerRows = rows.filter((r) => r.row < head.row + depth);
@@ -300,8 +305,34 @@ export function parseTable(rows, opts = DEFAULTS) {
   return { columns, records, headerRows, headerless };
 }
 
+const BARE_NUMBER = new RegExp(`^([${DIGITS}]{1,2})[\\s　]+\\S`);
+/**
+ * The bare numbers that lines outside tables start with ("1 概要", but also "3 つのモード"), per column.
+ * A number with nothing after it but a space may count things instead of numbering a heading: it is taken as a
+ * heading number only where the column holds the number before it or the one after it as well, or in the first line
+ * of the sheet (the title of a chapter that has the sheet to itself).
+ */
+export function bareNumbersOf(rows) {
+  const out = new Map();
+  for (const row of rows) {
+    const first = row.cells[0], bare = row.cells.length <= 2 && !isTableRow(row) && first.text.match(BARE_NUMBER);
+    if (!bare) continue;
+    if (!out.has(first.col)) out.set(first.col, new Set());
+    out.get(first.col).add(Number(half(bare[1])));
+  }
+  return out;
+}
+
 /** Lines of running text out of rows: a marker cell and its text, lines wrapped by hand joined again. */
 export function linesOf(rows, opts = DEFAULTS) {
+  const numbers = opts.bareNumbers || bareNumbersOf(rows);
+  const firstRow = opts.firstRow ?? rows[0]?.row;
+  const inSeries = (text, col, row) => {
+    const bare = text.match(BARE_NUMBER);
+    if (!bare || row === firstRow) return true;
+    const n = Number(half(bare[1])), series = numbers.get(col);
+    return !!series && (series.has(n - 1) || series.has(n + 1));
+  };
   const raw = rows.map((row) => {
     const [first, ...rest] = row.cells;
     const marker = rest.length && MARKER.test(first.text) ? first.text : "";
@@ -325,7 +356,8 @@ export function linesOf(rows, opts = DEFAULTS) {
       }
     }
     const title = l.marker ? `${l.marker} ${l.text}` : l.text;
-    const heading = l.n <= 2 && (!l.marker || width(l.text) <= 60) ? headingClass(title) : null;
+    let heading = l.n <= 2 && (!l.marker || width(l.text) <= 60) ? headingClass(title) : null;
+    if (heading === "dotted" && !inSeries(title, l.indent, l.row)) heading = null;
     lines.push({ ...l, tail: l.text, heading, revs: new Set(l.rev != null ? [l.rev] : []) });
   }
   return lines;
@@ -379,8 +411,31 @@ export function objectsOf(sheet, opts = DEFAULTS) {
 
 const gap = (a, b) => Math.hypot(Math.max(b.x - (a.x + a.w), 0, a.x - (b.x + b.w)), Math.max(b.y - (a.y + a.h), 0, a.y - (b.y + b.h)));
 const gapPoint = (px, py, b) => gap({ x: px, y: py, w: 0, h: 0 }, b);
+const pointToRun = (px, py, [ax, ay], [bx, by]) => {
+  const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+};
+const turn = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+const runsCross = (a, b, c, d) => turn(a, b, c) !== turn(a, b, d) && turn(c, d, a) !== turn(c, d, b);
+/** Whether a box stands beside the run between two points: at least half of it (or of the run, if that is shorter) lies along the run. */
+function besideRun(box, [a, b]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+  if (!len) return false;
+  const at = [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]].map(([x, y]) => ((x - a[0]) * dx + (y - a[1]) * dy) / len);
+  const [lo, hi] = [Math.min(...at), Math.max(...at)];
+  return Math.min(len, hi) - Math.max(0, lo) >= Math.min(len, hi - lo) / 2;
+}
+/** How far a box is from the straight run between two points: 0 when the run touches or passes through it. */
+function gapRun(a, b, box) {
+  const corners = [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]];
+  const ends = [gapPoint(a[0], a[1], box), gapPoint(b[0], b[1], box)];
+  if (!ends[0] || !ends[1] || corners.some((c, i) => runsCross(a, b, c, corners[(i + 1) % 4]))) return 0;
+  return Math.min(...ends, ...corners.map((c) => pointToRun(c[0], c[1], a, b)));
+}
 const textOf = (n) => (n.shape && String(n.shape.text || "").trim()) || "";
 const nodeLabel = (n) => n.label || textOf(n) || (n.picture ? `${n.name || "画像"}（画像）` : n.name || "図形");
+const shapeKind = (n) => `${(n.shape && n.shape.sourcePreset) || ""} ${(n.shape && n.shape.type) || ""}`;
 
 /**
  * Diagrams of a sheet: shapes that hang together through lines, through a box drawn around others, or through a group.
@@ -421,6 +476,8 @@ export function diagramsOf(sheet, opts) {
     return node && !isLineShape(node.shape) ? node : null;
   };
   const semanticNodes = nodes.filter((node) => !frameless(node));
+  const inside = (a, b) => b.x >= a.x - 2 && b.y >= a.y - 2 && b.x + b.w <= a.x + a.w + 2 && b.y + b.h <= a.y + a.h + 2 && a.w * a.h > b.w * b.h * 1.2;
+  const holders = new Set(semanticNodes.filter((a) => a.shape && semanticNodes.some((b) => b !== a && inside(a, b))));
   // Follow explicit links to other lines and precisely touching endpoints.
   // A crossing alone is not a connection. Ambiguous branches remain unresolved.
   const resolveEnd = (line, side, seen = new Set(), excluded = null, budget = { remaining: 512 }) => {
@@ -437,6 +494,11 @@ export function diagramsOf(sheet, opts) {
       }
     }
     const [px, py] = endpoints.get(line)[side];
+    // An end that lies on or in one shape ends at that shape, also where other lines end at the same point: arrows
+    // that arrive at one point of a box, or leave from one, are not pieces of one line. A shape drawn around others
+    // is no such end, since lines meet in the open space inside it.
+    const on = semanticNodes.filter((node) => node !== excluded && !holders.has(node) && gapPoint(px, py, node) <= 2);
+    if (on.length === 1) return { node: on[0], how: "near", via: [line.id] };
     const nextLines = [];
     for (const other of lines) {
       if (visited.has(other)) continue;
@@ -472,6 +534,7 @@ export function diagramsOf(sheet, opts) {
     const objectIds = [...new Set(found.flatMap((end) => end.via))].sort();
     const edge = { a, b, kind: startArrow && endArrow ? "both" : startArrow || endArrow ? "to" : "none", label: flat(textOf(line)),
       guessed: found.some((end) => end.how === "near"), id: line.id, objectIds,
+      runs: objectIds.map((id) => endpoints.get(lineById.get(id))),
       mid: [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2],
       dx: ends[1][0] - ends[0][0], dy: ends[1][1] - ends[0][1] };
     const key = [a.id, b.id].sort().join("|") + ":" + objectIds.join("|");
@@ -484,16 +547,52 @@ export function diagramsOf(sheet, opts) {
   }
   const attached = new Set(edges.flatMap((edge) => edge.objectIds));
   const looseIds = lines.filter((line) => !attached.has(line.id)).map((line) => line.id);
-  // a short text without a frame at the middle of a line is that line's label
-  const labelOf = new Set();
-  for (const t of nodes.filter((n) => frameless(n) && !edges.some((e) => e.a === n || e.b === n))) {
-    const e = edges.filter((x) => !x.label).map((x) => ({ x, d: gapPoint(x.mid[0], x.mid[1], t) })).sort((p, q) => p.d - q.d)[0];
-    if (e && e.d <= 24 && width(textOf(t)) <= 24) { e.x.label = flat(textOf(t)); labelOf.add(t); }
+  // A short text without a frame beside a line is that line's label: a line has one label, and a text goes to the line
+  // it stands nearest to. Each text offers itself to the nearest line that has no label yet; where two texts offer
+  // themselves to one line, the nearer one is taken, and of two equally near the one nearer the middle of the line.
+  // What cannot be told apart (by half the snap distance) is left as it is: a wrong label is worse than none.
+  const labelOf = new Map();
+  const apart = opts.snapPx / 2;
+  const nearer = (p, q) => (Math.abs(p.d - q.d) >= apart ? p.d - q.d : Math.abs(p.m - q.m) >= apart ? p.m - q.m : 0);
+  const clearest = (list) => list.find((p) => list.every((q) => q === p || nearer(p, q) < 0));
+  const beside = [];
+  const short = nodes.filter((n) => frameless(n) && width(textOf(n)) <= 40 && !edges.some((e) => e.a === n || e.b === n));
+  for (const t of short) {
+    for (const e of edges.filter((x) => !x.label)) {
+      const d = Math.min(...e.runs.map(([a, b]) => gapRun(a, b, t)));
+      if (d <= opts.labelPx) beside.push({ t, e, d, m: gapPoint(e.mid[0], e.mid[1], t) });
+    }
+  }
+  for (let again = true; again;) {
+    again = false;
+    const offers = new Map();
+    for (const t of new Set(beside.map((p) => p.t))) {
+      if (labelOf.has(t)) continue;
+      const pick = clearest(beside.filter((p) => p.t === t && !p.e.label));
+      if (pick) offers.set(pick.e, [...(offers.get(pick.e) || []), pick]);
+    }
+    for (const [e, list] of offers) {
+      const pick = clearest(list);
+      if (pick) { e.label = flat(textOf(pick.t)); labelOf.set(pick.t, e); again = true; }
+    }
+  }
+  // The ways out of a decision are labelled as a set ("Yes" and "No"). Where every way out but one has its label and
+  // one short text is left standing at the decision, beside that last way out, the text is its label: on a grid such
+  // a text is often put a whole column past the decision, further from its own line than from the next.
+  const lastWays = [];
+  for (const node of semanticNodes.filter((n) => /Decision|diamond/i.test(shapeKind(n)))) {
+    const ways = edges.filter((e) => e.kind === "to" && e.a === node);
+    const bare = ways.filter((e) => !e.label);
+    if (ways.length < 2 || bare.length !== 1) continue;
+    const left = short.filter((t) => !labelOf.has(t) && gap(t, node) <= opts.snapPx && bare[0].runs.some((run) => besideRun(t, run)));
+    if (left.length === 1) lastWays.push({ e: bare[0], t: left[0] });
+  }
+  for (const { e, t } of lastWays) {
+    if (lastWays.filter((way) => way.t === t).length === 1) { e.label = flat(textOf(t)); labelOf.set(t, e); }
   }
   nodes = nodes.filter((n) => !labelOf.has(n));
   // a shape drawn around others holds them
   const parent = new Map();
-  const inside = (a, b) => b.x >= a.x - 2 && b.y >= a.y - 2 && b.x + b.w <= a.x + a.w + 2 && b.y + b.h <= a.y + a.h + 2 && a.w * a.h > b.w * b.h * 1.2;
   for (const b of nodes) {
     const holder = nodes.filter((a) => a !== b && a.shape && inside(a, b)).sort((p, q) => p.w * p.h - q.w * q.h)[0];
     if (holder) parent.set(b, holder);
@@ -530,7 +629,7 @@ export function diagramsOf(sheet, opts) {
 const mm = (s) => String(s).replace(/&/g, "#38;").replace(/"/g, "#quot;").replace(/</g, "#60;").replace(/>/g, "#62;").replace(/\|/g, "#124;").replace(/`/g, "#96;").replace(/\r?\n/g, "<br/>");
 function nodeMermaid(n, id) {
   const label = mm(nodeLabel(n));
-  const kind = `${(n.shape && n.shape.sourcePreset) || ""} ${(n.shape && n.shape.type) || ""}`;
+  const kind = shapeKind(n);
   if (/Decision|diamond/i.test(kind)) return `${id}{"${label}"}`;
   if (/Terminator|ellipse|oval/i.test(kind)) return `${id}(["${label}"])`;
   if (/MagneticDisk|MagneticDrum|\bcan\b|database|cylinder/i.test(kind)) return `${id}[("${label}")]`;
@@ -590,7 +689,18 @@ export function exportUnits(model, options = {}) {
     const tables = recognizeTables(sheet, rows, sequenceRanges);
     const withinSequence = (c) => sequenceRanges.some((r) => c.row >= r.top && c.row <= r.bottom && c.col >= r.left && c.col <= r.right);
     const remainingRows = rows.map((r) => ({ ...r, cells: r.cells.filter((c) => !tables.claimed.has(`${c.row}:${c.col}`)).map((c) => withinSequence(c) ? { ...c, box: false } : c) })).filter((r) => r.cells.length);
-    const blocks = blocksOf(remainingRows);
+    // text that goes on past a recognized table is two runs: what stands above the table and what stands below it
+    const blocks = blocksOf(remainingRows).flatMap((block) => {
+      if (block.kind !== "text") return [block];
+      const runs = [[]];
+      for (const row of block.rows) {
+        const above = runs[runs.length - 1][runs[runs.length - 1].length - 1];
+        if (above && tables.regions.some((r) => r.range.top > above.row && r.range.bottom < row.row)) runs.push([]);
+        runs[runs.length - 1].push(row);
+      }
+      return runs.map((run) => ({ kind: "text", rows: run }));
+    });
+    const lineOpts = { ...opts, bareNumbers: bareNumbersOf(remainingRows), firstRow: rows[0]?.row };
     for (const region of tables.regions) {
       const rowNumbers = [...new Set(region.cells.map((c) => c.row))].sort((a, b) => a - b);
       blocks.push({ kind: "table", recognition: region, rows: rowNumbers.map((row) => ({ row, cells: region.cells.filter((c) => c.row === row), rev: rows.find((r) => r.row === row)?.rev })) });
@@ -616,20 +726,23 @@ export function exportUnits(model, options = {}) {
     // ---- the sheet in reading order: lines, tables, figures
     const items = [];
     blocks.forEach((block, bi) => {
-      if (block.kind !== "table") { for (const l of block.lines || linesOf(block.rows, opts)) items.push({ t: "line", ...l }); return; }
+      if (block.kind !== "table") { for (const l of block.lines || linesOf(block.rows, lineOpts)) items.push({ t: "line", ...l }); return; }
       const first = block.rows[0].row;
       let last = block.rows[block.rows.length - 1].row;
       let row = first;
       let caption = "";
-      const prev = items[items.length - 1];        // the line right above is the caption
-      if (prev && prev.t === "line" && !prev.heading && !prev.marker && prev.n <= 2 && prev.last >= first - 2 && prev.last < first && prev.text.length <= 120 && !isNumeric(prev.text)
+      // the line right above is the caption; with an empty row between them only if the line stands alone, not as the
+      // last line of what is above it (a source or a remark under the table before)
+      const prev = items[items.length - 1];
+      const alone = (l) => l.last === first - 1 || !rows.some((r) => r.row === l.row - 1);
+      if (prev && prev.t === "line" && !prev.heading && !prev.marker && prev.n <= 2 && prev.last >= first - 2 && prev.last < first && alone(prev) && prev.text.length <= 120 && !isNumeric(prev.text)
         && (!block.recognition || (prev.cols[1] >= block.recognition.range.left && prev.cols[0] <= block.recognition.range.right))) {
         caption = flat(prev.text); row = prev.row; items.pop();
       }
       const notes = [];                            // "※1 ..." lines right below are its notes
       const next = blocks[bi + 1];
       if (next && next.kind === "text" && next.rows[0].row > last && next.rows[0].row <= last + 2) {
-        const ls = linesOf(next.rows, opts);
+        const ls = linesOf(next.rows, lineOpts);
         let k = 0;
         for (; k < ls.length; k++) {
           const l = ls[k];
@@ -685,6 +798,9 @@ export function exportUnits(model, options = {}) {
     // ---- tables: how each reads, and the large ones as units of their own
     let nTable = 0;
     const tableUnit = (it, path) => {
+      // a part stands at the rows of its own records; the first one starts at the caption, the last one ends with the notes
+      const rowsOf = (r) => r.rows || [r.row, r.last];
+      const partRows = (recs, k, n) => [k === 0 || !recs.length ? it.row : rowsOf(recs[0])[0], it.cols[0], k === n - 1 || !recs.length ? it.last : rowsOf(recs[recs.length - 1])[1]];
       const noteText = it.notes.length ? `\n\n${it.notes.map((n) => `${n.mark} ${n.text}`).join("\n")}` : "";
       const head = `${crumb(path)}\n\n`;
       const parts = pack(it.rowLines, opts.maxChars, head.length + it.title.length + 12 + it.headLine.length + noteText.length);
@@ -699,7 +815,7 @@ export function exportUnits(model, options = {}) {
         push({ id: uid("table", nTable), type: "table", doc, sheet: sheet.name, path, title: name,
           body: `${head}${path[path.length - 1] === it.title && parts.length === 1 ? "" : `**${name}**\n\n`}${it.headLine}\n${part.join("\n")}${noteText}`,
           search: [summary, ...recs.map((r) => it.sentence(r))],
-          anchor: anchor(it.row, it.cols[0], it.last, it.cols[1]),
+          anchor: anchor(...partRows(recs, k, parts.length), it.cols[1]),
           meta: { recognition: it.recognition ? { evidence: it.recognition.evidence, status: "recognized" } : undefined, part: parts.length > 1 ? [k + 1, parts.length] : undefined, rows: recs.length, columns: it.labels, notes: it.notes.length || undefined,
             revisions: [...new Set(recs.flatMap((r) => [...r.revs]))].sort((a, b) => a - b), header: header || undefined } });
       });
@@ -710,7 +826,9 @@ export function exportUnits(model, options = {}) {
         else if (it.t === "fig") it.path = path;
         else if (it.t === "table") {
           const t = it.table;
-          it.title = it.caption || (node.items[0] === it && node.title) || `${sheet.name} 表`;
+          // a table nothing names is called after the heading it stands under, and counted where it is not the only one there
+          const nth = node.items.filter((x) => x.t === "table").indexOf(it) + 1;
+          it.title = it.caption || (node.items[0] === it && node.title) || `${node.title || sheet.name} 表${nth > 1 ? ` ${nth}` : ""}`;
           it.labels = t.columns.map((c) => c.label);
           // a table whose rows each carry a change mark of their own (the change history): the mark is a column
           const marked = t.records.filter((r) => r.revs.size === 1);
@@ -780,9 +898,10 @@ export function exportUnits(model, options = {}) {
     const pending = [];
     const section = (path, node, bs, withHeading) => {
       if (!bs.some((x) => x.kind === "text" || x.kind === "table" || x.bare)) return;      // nothing but headings and pointers to other units
-      for (const part of pack(bs.map((b, i) => ({ length: b.text.length, i })), opts.maxChars, crumb(path).length + 12)) {
+      pack(bs.map((b, i) => ({ length: b.text.length, i })), opts.maxChars, crumb(path).length + 12).forEach((part, k) => {
         const own = part.map((p) => bs[p.i]);
-        const spot = [...own, ...(withHeading && node.row ? [{ r1: node.row, r2: node.last, c1: node.cols[0], c2: node.cols[1] }] : [])].filter((b) => b.c1 != null);
+        const atHeading = withHeading && k === 0;       // of a text in several parts, the first one starts at the heading's row
+        const spot = [...own, ...(atHeading && node.row ? [{ r1: node.row, r2: node.last, c1: node.cols[0], c2: node.cols[1] }] : [])].filter((b) => b.c1 != null);
         // search lines: what stands under one heading, with the headings above it
         const search = [];
         const local = [];
@@ -801,8 +920,8 @@ export function exportUnits(model, options = {}) {
         if (!search.length) search.push([near(path), ...local.map((h) => h.title)].join(" ＞ "));
         pending.push({ path, text: own.map((b) => b.text).join("\n\n"), search,
           rows: [Math.min(...spot.map((b) => b.r1)), Math.max(...spot.map((b) => b.r2))], cols: [Math.min(...spot.map((b) => b.c1)), Math.max(...spot.map((b) => b.c2))],
-          revs: [...new Set([...own.flatMap((b) => [...b.revs]), ...(withHeading && node.revs ? [...node.revs] : [])])].sort((a, b) => a - b) });
-      }
+          revs: [...new Set([...own.flatMap((b) => [...b.revs]), ...(atHeading && node.revs ? [...node.revs] : [])])].sort((a, b) => a - b) });
+      });
     };
     const emit = (node, path) => {
       // one heading and nothing beside it: the unit is that heading's, and says so in its first line

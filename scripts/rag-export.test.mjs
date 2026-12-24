@@ -345,6 +345,144 @@ test("a line crossing another is not a junction; equidistant nodes remain unreso
   assert.equal(diagramsOf(sheet("Tie", [], { images: ambiguous })).looseLines, 1);
 });
 
+const note = (id, x, y, w, h, text) => shape(id, x, y, w, h, text, "rect", { fillColor: "none", outlineColor: "none" });
+const edgesOf = (drawn) => drawn.diagrams.flatMap((d) => d.edges.map((e) => `${e.a.id}${e.kind === "both" ? "<>" : e.kind === "to" ? ">" : "-"}${e.b.id}${e.label ? `:${e.label}` : ""}`)).sort();
+
+test("arrows that arrive at one point of a box, or leave from one, each end at that box", () => {
+  const images = [shape("main", 0, 0, 100, 40, "Main", "rect"), shape("tool", 0, 200, 100, 40, "Tool", "rect"),
+    shape("proxy", 300, 100, 120, 40, "Proxy", "rect"), shape("x", 600, 40, 80, 40, "X", "rect"), shape("y", 600, 160, 80, 40, "Y", "rect"),
+    line("in1", 90, 20, 320, 120), line("in2", 90, 220, 320, 120),            // both end at one point inside the box
+    line("out1", 420, 120, 600, 60), line("out2", 420, 120, 600, 180)];       // both leave from one point on its edge
+  const drawn = diagramsOf(sheet("Fan", [], { images }));
+  assert.deepEqual(edgesOf(drawn), ["main>proxy", "proxy>x", "proxy>y", "tool>proxy"]);
+  assert.equal(drawn.diagrams.length, 1);
+  assert.equal(drawn.looseLines, 0);
+  assert.ok(drawn.diagrams[0].edges.every((e) => e.guessed && e.objectIds.length === 1));
+});
+
+test("pieces of a line that meet in the open space of a box drawn around others are one line", () => {
+  const images = [shape("server", 0, 0, 400, 200, "Server", "rect"), shape("a", 20, 80, 60, 40, "A", "rect"), shape("b", 300, 80, 60, 40, "B", "rect"),
+    line("p1", 80, 100, 200, 100, undefined, { lineEndArrow: false }), line("p2", 200, 100, 300, 100)];
+  const drawn = diagramsOf(sheet("Inside", [], { images }));
+  assert.deepEqual(edgesOf(drawn), ["a>b"]);
+  assert.deepEqual(drawn.diagrams[0].edges[0].objectIds, ["p1", "p2"]);
+  assert.equal(drawn.diagrams[0].parent.get(drawn.diagrams[0].nodes.find((n) => n.id === "a")).id, "server");
+});
+
+test("a short text beside a line is its label anywhere along the line, up to the label distance", () => {
+  const ends = (from, to) => ({ start: { imageId: from }, end: { imageId: to } });
+  const images = [shape("a", 0, 0, 80, 40, "A", "rect"), shape("b", 400, 0, 80, 40, "B", "rect"),
+    shape("c", 0, 200, 80, 40, "C", "rect"), shape("d", 400, 200, 80, 40, "D", "rect"),
+    shape("e", 0, 400, 80, 40, "E", "rect"), shape("f", 400, 400, 80, 40, "F", "rect"),
+    line("ab", 80, 20, 400, 20, ends("a", "b")), line("cd", 80, 220, 400, 220, ends("c", "d")), line("ef", 80, 420, 400, 420, ends("e", "f")),
+    note("t1", 100, 30, 60, 14, "送信"),                                       // at the start of its line, far from the middle
+    note("t2", 200, 150, 120, 25, "HTTPS / wss"),                              // a row and a half above its line
+    note("t3", 150, 426, 200, 20, "『アトリエを作成』クリック"),                  // thirteen full-width characters
+    note("far", 200, 300, 60, 14, "注記"),                                      // further than the label distance from every line
+    note("long", 90, 226, 300, 14, "この接続は夜間バッチの実行中だけ使われ、日中は閉じています。")];
+  const drawn = diagramsOf(sheet("Labels", [], { images }));
+  assert.deepEqual(edgesOf(drawn), ["a>b:送信", "c>d:HTTPS / wss", "e>f:『アトリエを作成』クリック"]);
+  assert.deepEqual(drawn.texts.map((t) => t.id).sort(), ["far", "long"]);
+});
+
+test("a text as near to one line as to another labels neither; of two texts at one line the one at its middle is the label", () => {
+  const between = [shape("a", 0, 0, 80, 40, "A", "rect"), shape("b", 400, 0, 80, 40, "B", "rect"),
+    shape("c", 0, 80, 80, 40, "C", "rect"), shape("d", 400, 80, 80, 40, "D", "rect"),
+    line("ab", 80, 20, 400, 20), line("cd", 80, 100, 400, 100), note("t", 200, 50, 60, 20, "どちら")];
+  const tied = diagramsOf(sheet("Between", [], { images: between }));
+  assert.deepEqual(edgesOf(tied), ["a>b", "c>d"]);
+  assert.deepEqual(tied.texts.map((t) => t.id), ["t"]);
+  // "back" belongs to the upward line, but stands as near to the slanted one as "home" does: "home" is at that line's middle
+  const images = [shape("h", 0, 0, 100, 40, "Home", "rect"), shape("j", 0, 120, 100, 40, "Join", "rect"), shape("f", 500, 120, 100, 40, "Finish", "rect"),
+    line("up", 80, 120, 80, 40), line("slant", 500, 130, 100, 30),
+    note("back", 110, 55, 60, 14, "戻る"), note("home", 270, 95, 60, 14, "トップへ")];
+  assert.deepEqual(edgesOf(diagramsOf(sheet("Two", [], { images }))), ["f>h:トップへ", "j>h:戻る"]);
+});
+
+test("the text left at a decision beside its one unlabelled way out is that way's label", () => {
+  const images = (...more) => [shape("q", 0, 100, 200, 80, "条件を満たすか", "flowChartDecision"), shape("n", 300, 120, 100, 40, "エラー", "rect"),
+    shape("y", 0, 240, 200, 60, "次の処理", "rect"), line("no", 200, 140, 300, 140), line("yes", 100, 180, 100, 240), ...more];
+  // on a grid "はい" was put a column past the decision: 100 px from its own line, 50 px from the other
+  const drawn = diagramsOf(sheet("Decision", [], { images: images(note("t1", 210, 118, 60, 14, "いいえ"), note("t2", 200, 190, 60, 40, "はい")) }));
+  assert.deepEqual(edgesOf(drawn), ["q>n:いいえ", "q>y:はい"]);
+  assert.deepEqual(drawn.texts, []);
+  const two = diagramsOf(sheet("Two", [], { images: images(note("t1", 210, 118, 60, 14, "いいえ"), note("t2", 200, 182, 60, 14, "はい"), note("t3", 200, 198, 60, 14, "再試行")) }));
+  assert.deepEqual(edgesOf(two), ["q>n:いいえ", "q>y"]);                       // two texts stand there: neither is taken
+  const none = diagramsOf(sheet("None", [], { images: images(note("t2", 200, 190, 60, 40, "はい")) }));
+  assert.deepEqual(edgesOf(none), ["q>n:はい", "q>y"].sort());                  // nothing says which way is which: the nearest line within reach, as for any text
+});
+
+const B = { box: true }, H = { box: true, css: { fontWeight: "700" } }, BOLD = { css: { fontWeight: "700" } };
+const grid = (top, head, ...records) => [head, ...records].flatMap((cells, r) => cells.map((text, c) => [top + r, c + 1, text, r ? B : H]));
+
+test("a heading is short, but a list in brackets after it does not make it a sentence", () => {
+  const names = "mix・rgba・smooth1d・PreState・preRgba・underlyingPaint・DrawEnv・DrawRange・seg・polyline・ribbon・bristles";
+  assert.ok(`5. 色と座標の補助（${names}）`.length > 80);
+  assert.equal(headingClass(`5. 色と座標の補助（${names}）`), "dotted");
+  assert.equal(headingClass(`5. Helpers (${names})`), "dotted");
+  assert.equal(headingClass(`5. ${"色と座標の補助を行う関数の一覧と、その使い方について述べる".repeat(3)}`), null);
+  // the long heading holds its table: the table is not put under the heading before it
+  const { units } = run(book(sheet("描画", [[1, 1, "4. にじみ"], ...grid(2, ["関数", "役割"], ["bleed", "にじませる"]),
+    [5, 1, `5. 色と座標の補助（${names}）`], ...grid(6, ["関数", "役割"], ["mix", "混ぜる"], ["rgba", "色を作る"])])), { inlineTableChars: 10 });
+  assert.deepEqual(units.filter((u) => u.type === "table").map((u) => u.path[0]), ["4. にじみ", `5. 色と座標の補助（${names}）`]);
+});
+
+test("a bare number is a heading number only where the column holds the number before or after it", () => {
+  const counted = run(book(sheet("概要", [[1, 1, "1. システム概要"], [2, 1, "目的を述べる。"],
+    [4, 1, "3 つのモード", BOLD], ...grid(5, ["モード", "役割"], ["1台で描く", "1台の端末で描く"])]))).units;
+  const text = unitsToMarkdown(counted);
+  assert.match(text, /\*\*3 つのモード\*\*\n\n\| モード \| 役割 \|/);                // the caption of its table
+  assert.doesNotMatch(text, /#+ 3 つのモード/);
+  const numbered = unitsToMarkdown(run(book(sheet("仕様", [[1, 1, "1 概要"], [2, 1, "全体を述べる。"], [4, 1, "2 機能"], [5, 1, "機能を述べる。"],
+    [7, 1, "3 画面"], [8, 1, "画面を述べる。"]]))).units);
+  for (const title of ["1 概要", "2 機能", "3 画面"]) assert.match(numbered, new RegExp(`#+ ${title}\n`));
+  // a chapter that has its sheet to itself: the first line is its title, whatever stands after the number
+  const chapter = run(book(sheet("2章", [[1, 1, "2 機能概要"], [2, 1, "機能を述べる。"], [4, 1, "7 画材を使う"], [5, 1, "画材を述べる。"]]))).units;
+  assert.match(unitsToMarkdown(chapter), /2章 ＞ 2 機能概要\n/);
+  assert.doesNotMatch(unitsToMarkdown(chapter), /#+ 7 画材を使う/);
+});
+
+test("the line above a recognized table is its caption; a line that ends what is above is not the caption of the table below", () => {
+  const native = sheet("機能", [[1, 1, "1. 概要"], [2, 1, "モードの一覧", BOLD], ...grid(3, ["モード", "役割"], ["solo", "1台で描く"], ["studio", "キャンバス側"]),
+    [7, 1, "主な機能", BOLD], ...grid(8, ["機能", "内容"], ["混色", "指で混ぜる"], ["保存", "端末に保存する"]), [11, 1, "※1 保存はブラウザごと"]],
+  { tables: [{ name: "Modes", range: { top: 3, left: 1, bottom: 5, right: 2 }, columns: [{ name: "モード" }, { name: "役割" }] },
+    { name: "Features", range: { top: 8, left: 1, bottom: 10, right: 2 }, columns: [{ name: "機能" }, { name: "内容" }] }] });
+  const text = unitsToMarkdown(run(book(native)).units);
+  assert.match(text, /\*\*モードの一覧\*\*\n\n\| モード \| 役割 \|/);
+  assert.match(text, /\*\*主な機能\*\*\n\n\| 機能 \| 内容 \|[^]*\| 保存 \| 端末に保存する \|\n\n※1 保存はブラウザごと/);
+  // "出典" hangs under the remark below the first table and an empty row parts it from the second: it names neither
+  const source = sheet("描画", [[1, 1, "4. にじみ"], ...grid(2, ["関数", "役割"], ["bleed", "にじませる"], ["update", "進める"]),
+    [5, 1, "補足: 経路は帯と同じ曲線に沿う。"], [6, 1, "出典: client/render.ts"], ...grid(8, ["関数", "役割"], ["edge", "縁の半径"], ["strip", "縁の帯"]),
+    [12, 1, "まとめ"], [14, 1, "一覧（つづき）"], ...grid(16, ["関数", "役割"], ["dry", "乾かす"], ["wet", "濡らす"])]);
+  const tables = run(book(source), { inlineTableChars: 10 }).units.filter((u) => u.type === "table");
+  assert.deepEqual(tables.map((u) => u.title), ["4. にじみ", "4. にじみ 表 2", "一覧（つづき）"]);       // a caption that stands alone may have an empty row under it
+  assert.deepEqual(tables.map((u) => u.anchor.range), ["A2:B4", "A8:B10", "A14:B18"]);
+});
+
+test("a table whose first cells alone are set apart has its headings down the side", () => {
+  const cover = sheet("表紙", [[2, 1, "設計書"], [4, 1, "システム名", H], [4, 2, "PadDraw", B], [5, 1, "文書名", H], [5, 2, "設計書", B], [6, 1, "版数", H], [6, 2, "0.1", B]]);
+  assert.match(unitsToMarkdown(run(book(cover)).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| システム名 \| PadDraw \|\n\| 文書名 \| 設計書 \|\n\| 版数 \| 0.1 \|/);
+  const usual = sheet("一覧", [...grid(1, ["項目", "内容"], ["版数", "0.1"], ["作成日", "12/22"])]);
+  assert.match(unitsToMarkdown(run(book(usual)).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| 版数 \| 0.1 \|/);
+});
+
+test("the parts of a long text and of a long table each stand at their own rows", () => {
+  const long = (n) => `${n} 番目の説明です。`.repeat(12);
+  const lines = Array.from({ length: 12 }, (_, i) => [3 + i * 2, 1, long(i + 1)]);
+  const records = Array.from({ length: 12 }, (_, i) => [`item-${i + 1}`, long(i + 1)]);
+  const { units } = run(book(sheet("通信", [[1, 1, "3. 通信仕様"], ...lines, [30, 1, "一覧", BOLD], ...grid(31, ["項目", "説明"], ...records)])), { maxChars: 900 });
+  const text = units.filter((u) => u.type === "section"), table = units.filter((u) => u.type === "table");
+  assert.ok(text.length >= 2 && table.length >= 2);
+  const rowsOf = (list) => list.map((u) => u.anchor.rows);
+  assert.equal(rowsOf(text)[0][0], 1);                                        // the first part starts at the heading
+  assert.equal(rowsOf(table)[0][0], 30);                                      // and the table's at its caption
+  for (const list of [rowsOf(text), rowsOf(table)]) for (let i = 1; i < list.length; i++) assert.ok(list[i][0] > list[i - 1][1], JSON.stringify(list));
+  assert.equal(rowsOf(table).at(-1)[1], 43);
+  for (const part of coverageOf(book(sheet("通信", [[1, 1, "3. 通信仕様"], ...lines, [30, 1, "一覧", BOLD], ...grid(31, ["項目", "説明"], ...records)])), units)) {
+    assert.deepEqual(part.missing, []); assert.equal(part.elsewhere, 0);
+  }
+});
+
 test("block arrows are nodes, hidden objects stay out, fractional anchors stay finite", () => {
   const s = sheet("Arrows", [], { images: [shape("block", 10, 10, 80, 30, "Next", "rightArrow", { type: "rightArrow" }),
     { ...shape("secret", 10, 80, 80, 30, "Hidden", "rect"), hidden: true },
