@@ -1,4 +1,3 @@
-import {setManualHidden} from "../data/row-visibility.js";
 import { imageBoxToPixels } from '../editing/selection-and-cell-text.js';
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -504,7 +503,6 @@ import {
   initDialogChromeObserver,
   readableLoadError,
   refreshServerVersionInfo,
-  rowHeightToPixels,
   safeJson,
   sanitizeFileName,
   setStatus,
@@ -2791,15 +2789,10 @@ function init() {
       const sheet = activeSheet();
       const targetIndex = Number(index);
       if (!sheet || !targetIndex) return false;
-      if (kind === "column") {
-        ensureSheetSize(sheet, sheet.rowCount, targetIndex);
-        sheet.columns[targetIndex - 1].hidden = Boolean(hidden);
-      } else {
-        ensureSheetSize(sheet, targetIndex, sheet.colCount);
-        setManualHidden(sheet.rows[targetIndex - 1],hidden);
-        if (hidden) sheet.rows[targetIndex - 1].height = 0;
-        else sheet.rows[targetIndex - 1].height = sheet.rows[targetIndex - 1].height || sheet.defaultRowHeight || rowHeightToPixels(15);
-      }
+      if (kind === "column") ensureSheetSize(sheet, sheet.rowCount, targetIndex);
+      else ensureSheetSize(sheet, targetIndex, sheet.colCount);
+      const range = { top: targetIndex, bottom: targetIndex, left: targetIndex, right: targetIndex };
+      applyHeaderHiddenToSheet(sheet, kind, [range], Boolean(hidden));
       renderSheet();
       updateSelectionUi();
       return true;

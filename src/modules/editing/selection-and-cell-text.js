@@ -143,7 +143,7 @@ import {
   cellEffectiveCss,
   cloneDefinedNames,
   cloneJsonLikeValue,
-  normalizeInkStrokes,
+  sheetInkStrokes,
   pushHistory,
   sheetDisplayCell,
 } from "./structure-and-history.js";
@@ -654,7 +654,7 @@ function renderImageLayer(sheet, visibleRange) {
 
 function renderInkLayer(sheet, visibleRange) {
   if (sheet?.showObjects === false) return "";
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   if (!strokes.length) return "";
   const visibleBounds = imageViewportBounds(sheet, visibleRange);
   const selectedIds = selectedInkStrokeIdSet();
@@ -1651,7 +1651,7 @@ function selectedInkStrokeIdSet() {
 function selectedInkStrokes(sheet = activeSheet()) {
   const selectedIds = selectedInkStrokeIdSet();
   if (!selectedIds.size) return [];
-  return normalizeInkStrokes(sheet?.inkStrokes).filter((stroke) => selectedIds.has(String(stroke.id)));
+  return sheetInkStrokes(sheet).filter((stroke) => selectedIds.has(String(stroke.id)));
 }
 
 

@@ -1,3 +1,4 @@
+import { positionedInk } from "../editing/ink-anchors.js";
 import { printArea } from "../workbook/object-references.js";
 import { splitFormulaReferenceList } from "../workbook/import-model.js";
 import { editIntent, planFormula } from "../workbook/edit-intent.js";
@@ -151,6 +152,7 @@ import {
   internCellsInRange,
   internCellsInRanges,
   normalizeInkStrokes,
+  sheetInkStrokes,
   pushHistory,
   stableObjectKey,
   storeCellModelForSheet,
@@ -427,7 +429,7 @@ function mapPrintAxisCoordinate(segments, value) {
 
 
 function printSheetInkHtml(sheet, range, layout, origin = printRangePixelBounds(sheet, range), renderScale = 1) {
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   if (!strokes.length) return "";
   const offsets = printHeadingOffsets(sheet, layout);
   const scaleValue = printRenderScale(renderScale);
@@ -840,8 +842,7 @@ function insertInkPathFromPoints(points, tool) {
   const stroke = createInkStrokeFromPoints(points, tool);
   if (!stroke) return;
   const before = captureSheetForHistory(sheet);
-  sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes);
-  sheet.inkStrokes.push(stroke);
+  (sheet.inkStrokes ??= []).push(...positionedInk(sheet, [stroke]));
   state.selectedInkStrokeIds = [];
   pushHistory({
     sheetIndex: state.activeSheetIndex,
@@ -1002,7 +1003,7 @@ function eraseInkStrokeAtSheetPoint(sheet, point, radius = 8) {
   if (!targetStroke && !targetLegacyImage) return { changed: false, before: null };
   const before = captureSheetForHistory(sheet);
   if (targetStroke) {
-    sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => stroke.id !== targetStroke.id);
+    sheet.inkStrokes = sheetInkStrokes(sheet).filter((stroke) => stroke.id !== targetStroke.id);
     state.selectedInkStrokeIds = (state.selectedInkStrokeIds || []).filter((id) => id !== targetStroke.id);
   } else {
     sheet.images = sheet.images.filter((image) => image.id !== targetLegacyImage.id);
@@ -1013,7 +1014,7 @@ function eraseInkStrokeAtSheetPoint(sheet, point, radius = 8) {
 
 
 function eraseInkPointAtSheetPoint(sheet, point, radius = 10) {
-  const strokes = normalizeInkStrokes(sheet.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   const nextStrokes = [];
   let changed = false;
   const changedIds = new Set();
@@ -1037,7 +1038,7 @@ function eraseInkPointAtSheetPoint(sheet, point, radius = 10) {
   if (!changed && !targetLegacyImage) return { changed: false, before: null };
   const before = captureSheetForHistory(sheet);
   if (changed) {
-    sheet.inkStrokes = normalizeInkStrokes(nextStrokes);
+    sheet.inkStrokes = positionedInk(sheet, normalizeInkStrokes(nextStrokes));
     const remainingIds = new Set(sheet.inkStrokes.map((stroke) => stroke.id));
     state.selectedInkStrokeIds = (state.selectedInkStrokeIds || []).filter((id) => remainingIds.has(id) && !changedIds.has(id));
   }
@@ -1110,6 +1111,7 @@ function eraseInkStrokePartAtPoint(stroke, center, radius) {
   if (!touched) return { changed: false, strokes: [stroke] };
   const strokes = runs.map((points, index) => normalizeInkStrokes([{
     ...stroke,
+    cellAnchor: undefined, // Each remaining fragment has its own leading cell.
     id: index === 0 ? stroke.id : uniqueWorksheetObjectId("ink"),
     points,
   }])[0]).filter(Boolean);
@@ -1148,7 +1150,7 @@ function interpolateInkPoint(start, end, t) {
 
 
 function hitTestInkStroke(sheet, point, tolerance = 6) {
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   for (let index = strokes.length - 1; index >= 0; index -= 1) {
     const stroke = strokes[index];
     const box = inkStrokeBoundingBox(stroke, tolerance);
@@ -1197,7 +1199,7 @@ function selectInkObjectsInsideLasso(points) {
   if (!points || points.length < 2) return;
   const sheet = activeSheet();
   const box = pointListBoundingBox(points, 0);
-  const strokeIds = normalizeInkStrokes(sheet.inkStrokes)
+  const strokeIds = sheetInkStrokes(sheet)
     .filter((stroke) => {
       const strokeBox = inkStrokeBoundingBox(stroke);
       const center = { x: strokeBox.left + strokeBox.width / 2, y: strokeBox.top + strokeBox.height / 2 };
@@ -1229,7 +1231,7 @@ function selectInkObjectsInsideLasso(points) {
 function convertSelectedInkToFreeformShape() {
   const sheet = activeSheet();
   const selectedStrokeIds = selectedInkStrokeIdSet();
-  const strokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => selectedStrokeIds.has(stroke.id));
+  const strokes = sheetInkStrokes(sheet).filter((stroke) => selectedStrokeIds.has(stroke.id));
   const legacyImages = selectedImageObjects().filter((image) => image?.shape?.ink);
   if (!strokes.length && !legacyImages.length) {
     setStatus("変換するインクを選択してください。");
@@ -1267,7 +1269,7 @@ function convertSelectedInkToFreeformShape() {
     refreshShapeSource(image);
     insertedIds.push(image.id);
   });
-  sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => !selectedStrokeIds.has(stroke.id));
+  sheet.inkStrokes = sheetInkStrokes(sheet).filter((stroke) => !selectedStrokeIds.has(stroke.id));
   legacyImages.forEach((image) => {
     image.name = image.name?.replace(/^インク/, "自由図形") || "自由図形";
     image.shape = { ...(image.shape || {}), ink: false, label: "自由図形", fillColor: "none" };
@@ -1295,7 +1297,7 @@ function convertSelectedInkToFreeformShape() {
 
 function clearInkObjects() {
   const sheet = activeSheet();
-  const strokes = normalizeInkStrokes(sheet.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   const targets = (sheet.images || []).filter((image) => image?.shape?.ink);
   if (!strokes.length && !targets.length) {
     setStatus("削除するインクがありません。");

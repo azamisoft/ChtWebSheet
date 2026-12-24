@@ -1873,8 +1873,10 @@ function applyHeaderHiddenToSheet(sheet, kind, ranges, hidden) {
       for (let index = range.top; index <= range.bottom; index += 1) {
         const targetRow = sheet.rows[index - 1];
         if (targetRow && manualHidden(targetRow) !== hidden) {
-          setManualHidden(targetRow,hidden);
-          targetRow.height = hidden ? 0 : targetRow.height || sheet.defaultRowHeight || rowHeightToPixels(15);
+          // Visibility collapses the track. Retain its measured size for
+          // unhide, including across save/reopen. Recover old zero-height rows.
+          setManualHidden(targetRow, hidden);
+          if (!hidden && !targetRow.height) targetRow.height = sheet.defaultRowHeight || rowHeightToPixels(15);
           changed += 1;
         }
       }

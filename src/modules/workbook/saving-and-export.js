@@ -1,3 +1,4 @@
+import { positionedInk } from "../editing/ink-anchors.js";
 import { includeFlag } from "../formula/array-records.js";
 import { textPartFormulaValue } from "../formula/text-delimiters.js";
 import { roundedClock } from "../formula/calendar.js";
@@ -2573,6 +2574,10 @@ async function exportStandaloneHtml() {
 async function modelForStandaloneSave(model, options = {}) {
   if (model === state.model) refreshWorkbookChartsFromSources();
   const snapshot = cloneJsonLikeValue(model);
+  // Keep absolute paths current for readers that predate cell anchors.
+  for (const sheet of snapshot.sheets) {
+    if (sheet.inkStrokes?.length) sheet.inkStrokes = positionedInk(sheet);
+  }
   if (model === state.model) {
     snapshot.activeSheetIndex = state.activeSheetIndex;
     snapshot.workbookView = { ...snapshot.workbookView, activeSheetIndex: state.activeSheetIndex };

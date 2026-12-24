@@ -1,3 +1,4 @@
+import { positionedInk } from "../editing/ink-anchors.js";
 import { errorBarDesign } from "./excel-chart-analysis.js";
 import { sliceStyledLine } from "../rendering/text-wrap.js";
 import { paint, surface, effects, dashXml, paragraph, textOptions } from "./excel-drawing-style.js";
@@ -28,6 +29,7 @@ import { inkStrokeBoundingBox } from "../ui/printing-and-home-tools.js";
 import { isLineShapeType, normalizeShapeCustomPath } from "../drawing/shape-rendering.js";
 import {
   coordinateToPixels,
+  sheetColumnsRightToLeft,
   imageBoxToPixels,
   shapeTextPlainValue,
 } from "../editing/selection-and-cell-text.js";
@@ -335,8 +337,19 @@ function freeformXml(shape) {
 const inkSource = Symbol("inkSource");
 function inkDrawing(sheet, stroke, index) {
   const box = inkStrokeBoundingBox(stroke);
-  const col = nativeAnchorFromSheetPixel(sheet, "col", box.left);
-  const row = nativeAnchorFromSheetPixel(sheet, "row", box.top);
+  // Inverting the displayed point loses the original cell when its track
+  // is hidden or narrower than the in-cell offset.
+  function marker(axis, pixel) {
+    const index = stroke.cellAnchor?.[axis] - 1;
+    if (Number.isInteger(index)) {
+      const edge = index + Number(axis === "col" && sheetColumnsRightToLeft(sheet));
+      const offset = pixel - coordinateToPixels(sheet, axis, edge);
+      if (offset >= 0) return { index, offsetEmu: emu(offset / (sheet.displayScale || 1)) };
+    }
+    return nativeAnchorFromSheetPixel(sheet, axis, pixel);
+  }
+  const col = marker("col", box.left);
+  const row = marker("row", box.top);
   const commands = stroke.points.map(({ x, y }, i) => ({
     cmd: i ? "L" : "M",
     points: [{ x: (x - box.left) / box.width, y: (y - box.top) / box.height }],
@@ -453,7 +466,7 @@ export async function writeDrawings(
 ) {
   const slicers = hasPivots ? sheet.excelSlicerAnchors || [] : [];
   const objects = [...(sheet.images || [])];
-  for (const [i, stroke] of (sheet.inkStrokes || []).entries()) {
+  for (const [i, stroke] of positionedInk(sheet).entries()) {
     if (stroke.points?.length > 1) objects.push(inkDrawing(sheet, stroke, i));
   }
   const images = objects.filter(nativeObject);

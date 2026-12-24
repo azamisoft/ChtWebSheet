@@ -112,7 +112,7 @@ import {
   internSheetCellStyles,
   internWorkbookCellStyles,
   materializeSheetStyleTable,
-  normalizeInkStrokes,
+  sheetInkStrokes,
   normalizeSheetStyleRanges,
   stableObjectKey,
 } from "../editing/structure-and-history.js";
@@ -1980,7 +1980,6 @@ function normalizePersistedWorkbookModel(model) {
     sheet.columns = Array.isArray(sheet.columns) ? sheet.columns : [];
     sheet.merges = Array.isArray(sheet.merges) ? sheet.merges : [];
     sheet.images = Array.isArray(sheet.images) ? sheet.images : [];
-    sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes);
     sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
     sheet.autoFilter = sheet.autoFilter?.range ? sheet.autoFilter : null;
     sheet.showGridLines = sheet.showGridLines !== false;
@@ -2026,6 +2025,7 @@ function normalizePersistedWorkbookModel(model) {
     materializeSheetStyleTable(sheet);
     normalizeSheetStyleRanges(sheet);
     ensureSheetSize(sheet, targetRows, targetCols);
+    sheet.inkStrokes = sheetInkStrokes(sheet);
     normalizePersistedSheetDateCells(sheet, sourceVersion < 9);
     compactSheetDefaultCellCss(sheet);
     internSheetCellStyles(sheet);

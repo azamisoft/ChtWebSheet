@@ -1,3 +1,4 @@
+import { copyInkAnchor, positionedInk, shiftInkAnchors } from "./ink-anchors.js";
 import { indexSheetTables } from "../workbook/sheet-references.js";
 import { deleteTableRows } from "../workbook/table-state.js";
 import { checkEdit, editIntent, planFormula } from "../workbook/edit-intent.js";
@@ -99,8 +100,6 @@ import {
 } from "./pointers-and-formula-evaluation.js";
 import {
   cellHasFontColor,
-  coordinateToPixels,
-  sheetColumnsRightToLeft,
   updateFormulaBarForCell,
   updateFormulaBarForSelection,
 } from "./selection-and-cell-text.js";
@@ -1245,7 +1244,7 @@ function deleteCellsShiftUp(sheet, range) {
 
 
 function insertEntireRows(sheet, startRow, amount) {
-  const moveInk = captureInkShift(sheet, "row", startRow, amount);
+  shiftInkAnchors(sheet, "row", startRow, amount);
   const oldRowCount = sheet.rowCount;
   const colCount = sheet.colCount;
   ensureSheetSize(sheet, oldRowCount + amount, colCount, { shiftingCells: true });
@@ -1262,7 +1261,6 @@ function insertEntireRows(sheet, startRow, amount) {
   shiftMergesForRowInsert(sheet, startRow, amount);
   shiftStyleRangesForRows(sheet, startRow, amount, "insert");
   shiftImagesForRows(sheet, startRow, amount, "insert");
-  moveInk?.();
   shiftTablesForRows(sheet, startRow, amount, "insert");
   shiftSheetFilterAndSortForRows(sheet, startRow, amount, "insert");
   syncSheetAutoFilterToTableRangesAfterStructureChange(sheet);
@@ -1272,7 +1270,7 @@ function insertEntireRows(sheet, startRow, amount) {
 
 
 function insertEntireColumns(sheet, startCol, amount) {
-  const moveInk = captureInkShift(sheet, "col", startCol, amount);
+  shiftInkAnchors(sheet, "col", startCol, amount);
   const oldColCount = sheet.colCount;
   const rowCount = sheet.rowCount;
   ensureSheetSize(sheet, rowCount, oldColCount + amount, { shiftingCells: true });
@@ -1289,7 +1287,6 @@ function insertEntireColumns(sheet, startCol, amount) {
   shiftMergesForColumnInsert(sheet, startCol, amount);
   shiftStyleRangesForColumns(sheet, startCol, amount, "insert");
   shiftImagesForColumns(sheet, startCol, amount, "insert");
-  moveInk?.();
   shiftTablesForColumns(sheet, startCol, amount, "insert");
   shiftSheetFilterAndSortForColumns(sheet, startCol, amount, "insert");
   syncSheetAutoFilterToTableRangesAfterStructureChange(sheet);
@@ -1303,7 +1300,7 @@ function deleteEntireRows(sheet, startRow, amount) {
   const colCount = sheet.colCount;
   const endRow = Math.min(oldRowCount, startRow + amount - 1);
   const actualAmount = endRow - startRow + 1;
-  const moveInk = captureInkShift(sheet, "row", startRow, -actualAmount);
+  shiftInkAnchors(sheet, "row", startRow, -actualAmount);
   for (let row = startRow; row <= oldRowCount - actualAmount; row += 1) {
     for (let col = 1; col <= colCount; col += 1) {
       writeClonedCellContent(sheet, row, col, cloneCellModel(sheet.cells[cellKey(row + actualAmount, col)] || null));
@@ -1317,7 +1314,6 @@ function deleteEntireRows(sheet, startRow, amount) {
   shiftMergesForRowDelete(sheet, startRow, actualAmount);
   shiftStyleRangesForRows(sheet, startRow, actualAmount, "delete");
   shiftImagesForRows(sheet, startRow, actualAmount, "delete");
-  moveInk?.();
   shiftTablesForRows(sheet, startRow, actualAmount, "delete");
   shiftSheetFilterAndSortForRows(sheet, startRow, actualAmount, "delete");
   syncSheetAutoFilterToTableRangesAfterStructureChange(sheet);
@@ -1331,7 +1327,7 @@ function deleteEntireColumns(sheet, startCol, amount) {
   const rowCount = sheet.rowCount;
   const endCol = Math.min(oldColCount, startCol + amount - 1);
   const actualAmount = endCol - startCol + 1;
-  const moveInk = captureInkShift(sheet, "col", startCol, -actualAmount);
+  shiftInkAnchors(sheet, "col", startCol, -actualAmount);
   for (let col = startCol; col <= oldColCount - actualAmount; col += 1) {
     for (let row = 1; row <= rowCount; row += 1) {
       writeClonedCellContent(sheet, row, col, cloneCellModel(sheet.cells[cellKey(row, col + actualAmount)] || null));
@@ -1345,7 +1341,6 @@ function deleteEntireColumns(sheet, startCol, amount) {
   shiftMergesForColumnDelete(sheet, startCol, actualAmount);
   shiftStyleRangesForColumns(sheet, startCol, actualAmount, "delete");
   shiftImagesForColumns(sheet, startCol, actualAmount, "delete");
-  moveInk?.();
   shiftTablesForColumns(sheet, startCol, actualAmount, "delete");
   shiftSheetFilterAndSortForColumns(sheet, startCol, actualAmount, "delete");
   syncSheetAutoFilterToTableRangesAfterStructureChange(sheet);
@@ -1478,40 +1473,6 @@ function shiftStyleRangesForColumns(sheet, startCol, amount, action) {
     .filter(Boolean);
   normalizeSheetStyleRanges(sheet);
   invalidateSheetUsedRangeCache(sheet);
-}
-
-
-
-// Ink points are sheet pixels, unlike the cell anchors of shapes. Measure both
-// boundaries before a deletion while custom and hidden track sizes still exist.
-// Work in reading order so the leading edge is on the right for RTL columns.
-function captureInkShift(sheet, axis, start, delta) {
-  if (!sheet.inkStrokes?.length || !delta) return null;
-  const row = axis === "row";
-  const key = row ? "y" : "x";
-  const direction = !row && sheetColumnsRightToLeft(sheet) ? -1 : 1;
-  const boundary = (offset) => coordinateToPixels(sheet, axis, start - 1 + offset);
-  const before = boundary(0);
-  const removed = delta < 0 ? direction * (boundary(-delta) - before) : 0;
-  const left = row ? coordinateToPixels(sheet, "col", 0) : 0;
-  return () => {
-    const after = boundary(0);
-    const inserted = delta > 0 ? direction * (boundary(delta) - after) : 0;
-    const gutter = row ? coordinateToPixels(sheet, "col", 0) - left : 0;
-    for (const stroke of sheet.inkStrokes) {
-      if (!stroke?.points?.length) continue;
-      // Move the whole stroke, never stretch a line crossing the edited edge.
-      let distance = Infinity;
-      for (const point of stroke.points) distance = Math.min(distance, direction * (point[key] - before));
-      if (!Number.isFinite(distance)) continue;
-      // Like a one-cell anchor, pin a stroke in a deleted band to its start.
-      const shift = after - before + (distance < 0 ? 0 : direction * (inserted - Math.min(removed, distance)));
-      const dx = row ? gutter : shift;
-      const dy = row ? shift : 0;
-      if (!dx && !dy) continue;
-      stroke.points = stroke.points.map(point => ({ ...point, x: point.x + dx, y: point.y + dy }));
-    }
-  };
 }
 
 
@@ -2252,7 +2213,7 @@ function captureSheetForHistory(sheet) {
     columns: (sheet.columns || []).map((column) => ({ ...column })),
     merges: cloneMerges(sheet.merges),
     images: cloneImages(sheet.images),
-    inkStrokes: cloneInkStrokes(sheet.inkStrokes),
+    inkStrokes: sheetInkStrokes(sheet),
     tables: cloneTables(sheet.tables),
     queries: cloneJsonLikeValue(sheet.queries),
     autoFilter: cloneJsonLikeValue(sheet.autoFilter),
@@ -2479,7 +2440,9 @@ function normalizeInkStrokes(strokes) {
         }))
         .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
       if (points.length < 2) return null;
+      const cellAnchor = copyInkAnchor(stroke.cellAnchor);
       return {
+        ...(cellAnchor && { cellAnchor }),
         id: String(stroke?.id || `ink-${Date.now()}-${index}`),
         name: String(stroke?.name || stroke?.label || "インク"),
         tool: String(stroke?.tool || "pen"),
@@ -2490,6 +2453,12 @@ function normalizeInkStrokes(strokes) {
       };
     })
     .filter(Boolean);
+}
+
+
+
+function sheetInkStrokes(sheet) {
+  return positionedInk(sheet, normalizeInkStrokes(sheet?.inkStrokes));
 }
 
 
@@ -3863,6 +3832,7 @@ export {
   mutableBordersObject,
   mutableCssObject,
   normalizeInkStrokes,
+  sheetInkStrokes,
   normalizePasteSpecialOptions,
   normalizeSheetModelAfterStructureChange,
   normalizeSheetStyleRanges,
