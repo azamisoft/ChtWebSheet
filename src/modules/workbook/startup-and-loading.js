@@ -366,6 +366,7 @@ import {
   startCellEdit,
   startColumnHeaderSelection,
   startEditAutoScroll,
+  sheetColumnsRightToLeft,
   startRowHeaderSelection,
   stopEditAutoScroll,
   syncEditableCellAlignment,
@@ -2394,6 +2395,8 @@ function init() {
   $toggleFormulasButton.on("click", toggleShowFormulasFromRibbon);
 
   window.addEventListener("resize", () => {
+    // Shrinking an RTL viewport changes its right edge without firing a scroll event.
+    if (sheetColumnsRightToLeft(activeSheet())) scheduleViewportRender();
     updateHorizontalScrollbar();
   });
   document.addEventListener("fullscreenchange", handleFullscreenChange);

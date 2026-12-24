@@ -345,6 +345,12 @@ test("RTL first activation, resize, keyboard, zoom, scroll and saved active tab 
   await rightEdge(p);
   await p.setViewportSize({ width: 820, height: 800 });
   await rightEdge(p);
+  // Let the initial scroll and delayed viewport trim finish before another resize.
+  await p.waitForTimeout(450);
+  await p.setViewportSize({ width: 760, height: 800 });
+  await rightEdge(p);
+  await p.setViewportSize({ width: 820, height: 800 });
+  await rightEdge(p);
   await p.click(cell("A4"));
   await p.keyboard.press("ArrowLeft");
   assert.equal(await p.locator("#selectedCellLabel").textContent(), "B4");
