@@ -112,7 +112,7 @@ committed. It is the comparison above with the writing added; it keeps no data o
 
 ```sh
 DIFY_API_BASE=http://127.0.0.1:8180/v1 DIFY_DATASET_API_KEY=... \
-node scripts/rag-sync.mjs --repo <git folder> --file <path in the repo> [--dataset <knowledge base>] [--to <rev>] [--language ja] [--dry-run] [--check] [--json]
+node scripts/rag-sync.mjs --repo <git folder> --file <path in the repo> [--dataset <knowledge base>] [--to <rev>] [--language ja] [--search-lines <n>] [--dry-run] [--check] [--json]
 ```
 
 What is where in Dify (`scripts/rag-sync-dify.mjs`, checked against Dify 1.21.0):
@@ -148,6 +148,54 @@ its text at the document's line mark and indexes them together, so a unit goes i
 lines joined by that mark and its body is put in its place right after. What Dify made is
 compared with the unit's lines and corrected line by line where it differs. Calls for one
 document go one after another; Dify refuses a change while the previous one is being indexed.
+
+A chunk whose lines differ is corrected a line at a time only while that takes few calls. A
+line costs a call to add it and a call to take the old one out, each about 2.4 s on Dify
+1.21: a book whose 945 lines had all changed (other export rules) took 75 minutes that way.
+So a chunk that needs more than `REPLACE_ABOVE` (4) such calls is not corrected: its unit is
+put in anew with the bulk load, and the old chunk is taken out after that (the same 945
+lines: two and a half minutes). When a run stops between the two, both chunks have the
+unit's text; the next run takes the one with the unit's lines as the unit and removes the
+other.
+
+Dify answers the removal of a chunk at once and takes its lines out of the vector index
+afterwards, in a background task (103 chunks: four and a half minutes). Until then a search
+still matches those lines, drops them because their chunk is gone, and returns fewer
+results than were asked for: a measurement taken in that time is not valid. The command
+says so when it removed ten chunks or more.
+
+A knowledge base has a retrieval setting of its own, and a search made inside Dify uses it:
+the knowledge retrieval node of a workflow (and so the MCP server of that workflow, which is
+how a coding assistant asks) takes from each knowledge base as many search lines as the
+knowledge base's own Top K says, 4 when it was never set; the Top K written on the node only
+limits the merged result (Dify 1.21.0, `candidate_search.py`). The service API takes the
+number from the call instead, so the two paths differ without a sign. With the same 110
+questions the workflow returned 2.7 units to a question and had the right one in the first
+five for 0.89 of them; the service API asking for 10 lines returned 5.5 and 0.97. So a
+knowledge base this tool makes is created with `SEARCH_LINES` (10) and semantic search; with
+10 the workflow gives the same results as the service API, question by question. For a
+knowledge base that exists the tool changes nothing by itself: it prints the number in force
+as a note, and `--search-lines <n>` sets it (only the Top K; the rest of the setting is kept).
+
+A workflow for a coding assistant should hand back text, not the retrieval node's records:
+those carry Dify's own fields (ids, positions, hit counts) and were 9,000 to 23,000
+characters for one search, of which the chunks were about 60%. A template node that writes
+each result as a heading with the document name, the first seven characters of `git_commit`
+and the score, then the chunk, with a line of dashes between results, gave 4,000 to 14,600.
+The version in the heading is what lets the assistant say which state of the book it read.
+
+How the lines to index were chosen was measured on a real book in Dify with 110 questions
+(RAGTuning, D4 in its `docs/analysis_2026-12-04.md`). In a parent-child knowledge base the
+number of results asked for counts child chunks, and the children of one parent come back
+as one result: of 10 asked for, 5.3 units came back on average. Rows of tables were found
+(75 questions, all within the first five). Text under a heading was packed into lines of
+up to 700 characters, several unrelated points to a line, and was found less well; with a
+paragraph or bullet to a line (`lineChars`, 320) the 19 questions on such text were
+answered by the first result more often (0.63 to 0.79), the others unchanged. The unit of
+the contents had a line for every sheet, each beginning with the book's name, and took the
+places of other units whenever a question named the book: its lines are packed into a few.
+Putting the name of the diagram in front of each of its lines made questions on diagrams
+worse and was not kept.
 
 ## Extraction rules and limits
 

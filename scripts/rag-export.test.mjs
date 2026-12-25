@@ -2,7 +2,7 @@
 // The workbooks here are written by hand in the shape CWS saves (cells by "row:col", merges, images with a shape).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modelFromHtml, exportUnits, coverageOf, unitsToMarkdown, formatValue, headingClass, headingNumbers, formOf, namesOf, diagramsOf, objectsOf } from "../src/rag-export/units.js";
+import { DEFAULTS, modelFromHtml, exportUnits, coverageOf, unitsToMarkdown, formatValue, headingClass, headingNumbers, formOf, namesOf, diagramsOf, objectsOf } from "../src/rag-export/units.js";
 import { createRagExport, createRagArchive, ragBaseName } from "../src/rag-export/export.js";
 import { ragMessage, ragPreferredLanguage, ragLanguagePreference } from "../src/rag-export/messages.js";
 import JSZip from "jszip";
@@ -489,6 +489,34 @@ test("a table of items, each cell a named value of its own, has no header; a fir
   // names over names: nothing says the first row is not a header
   const plain = all([[1, 1, "項目"], [1, 2, "内容"], [2, 1, "版数"], [2, 2, "初版"], [3, 1, "作成者"], [3, 2, "設計担当"]]);
   assert.match(unitsToMarkdown(run(book(sheet("一覧", plain))).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| 版数 \| 初版 \|/);
+});
+
+test("the lines to index: a paragraph or bullet each under a heading, and the book's contents in a few lines", () => {
+  // Measured on a real book in Dify (parent-child, 110 questions): with 700 characters to a line a fact stood in the
+  // middle of a line about three other things and was not found; a line each put the questions on sections first
+  // more often (0.63 to 0.79). And a line for every sheet in the unit of the contents took the places of other units
+  // whenever a question named the book.
+  const facts = ["・接続先はページの場所から組み立てる。", "・ペアリングコードは 6 文字で、0・O・1・I は使わない。", "・招待は 10 分で期限切れになる。", "・ツール席は 1 ルームに 1 つである。"]
+    .map((text) => text + "補足の説明をここに書く。".repeat(12));
+  const cells = [[1, 1, "3. 通信仕様"], ...facts.map((text, i) => [2 + i, 1, text])];
+  const section = (opts) => run(book(sheet("通信", cells)), opts).units.find((u) => u.type === "section");
+  const lead = "通信 ＞ 3. 通信仕様\n";
+  assert.deepEqual(section().search, facts.map((text) => lead + text));                     // each found by itself, under its heading
+  assert.equal(DEFAULTS.lineChars, 320);
+  assert.deepEqual(section({ lineChars: 700 }).search, [lead + facts.join("\n")]);          // as it was: the four in one line
+  assert.equal(section().body, section({ lineChars: 700 }).body);                          // what is handed to the reader does not change
+  // short paragraphs still share a line
+  const short = run(book(sheet("概要", [[1, 1, "1. 目的"], [2, 1, "設計を示す。"], [3, 1, "対象は画面である。"]]))).units.find((u) => u.type === "section");
+  assert.deepEqual(short.search, ["概要 ＞ 1. 目的\n設計を示す。\n対象は画面である。"]);
+
+  // the contents: one line while it is short, each beginning with the book
+  const few = run(book(sheet("概要", [[1, 1, "1. 目的"], [2, 1, "設計を示す。"]]), sheet("通信", cells))).units[0];
+  assert.equal(few.type, "document");
+  assert.deepEqual(few.search, ["設計書 ＞ 概要：1. 目的 ／ 通信：3. 通信仕様"]);
+  const many = run(book(...Array.from({ length: 40 }, (_, i) => sheet(`第${i + 1}章 画面と処理の仕様`, [[1, 1, `${i + 1}. 画面と処理の仕様を定める章`], [2, 1, "本文。"]])))).units[0];
+  assert.ok(many.search.length >= 2 && many.search.length <= 4, String(many.search.length));   // not a line a sheet
+  assert.ok(many.search.every((text) => text.startsWith("設計書 ＞ 第") && text.length <= 720));
+  for (let i = 1; i <= 40; i++) assert.equal(many.search.filter((text) => text.includes(`第${i}章 画面と処理の仕様：${i}. 画面と処理の仕様を定める章`)).length, 1, String(i));
 });
 
 test("the title of a sheet holds the headings written like it; a number that goes deeper stands under the shorter one", () => {

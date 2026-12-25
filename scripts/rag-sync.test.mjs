@@ -16,7 +16,7 @@ import { compareUnits } from "../src/rag-export/compare.js";
 import { linesOf, planLines, planSync } from "../src/rag-export/sync-plan.js";
 import { exporterId } from "./rag-diff.mjs";
 import { DifyIndex, LINE_MARK, UNIT_MARK } from "./rag-sync-dify.mjs";
-import { syncBook, report } from "./rag-sync.mjs";
+import { syncBook, report, REPLACE_ABOVE } from "./rag-sync.mjs";
 
 // ---------------------------------------------------------------- the plan
 
@@ -46,6 +46,21 @@ test("a record is the unit whose body is its text; the rest is made, removed or 
   const twice = planSync([unit("A", "same", ["x"]), unit("A #2", "same", ["x"])], [record("r1", "same", ["x"])]);
   assert.deepEqual([twice.keep, twice.create.map((u) => u.key), twice.remove], [1, ["A #2"], []]);
   assert.deepEqual(planSync([], [record("r1", "t", [])]).remove.map((r) => r.id), ["r1"]);
+});
+
+test("of several records with a unit's text, the one with the unit's lines is the unit", () => {
+  const unit = { key: "k", body: "本文", search: ["行 1", "行 2"] };
+  const line = (text, i) => ({ id: `c${i}`, text });
+  const old = { id: "old", text: "本文", lines: ["旧 1", "旧 2"].map(line) };
+  const fresh = { id: "new", text: "本文", lines: ["行 1", "行 2"].map(line) };
+  for (const records of [[old, fresh], [fresh, old]]) {
+    const plan = planSync([unit], records);
+    assert.deepEqual([plan.keep, plan.lines.length, plan.remove.map((r) => r.id), plan.create.length], [1, 0, ["old"], 0]);
+  }
+  // none has them: the nearest is corrected
+  const half = { id: "half", text: "本文", lines: ["行 1", "旧 2"].map(line) };
+  const plan = planSync([unit], [old, half]);
+  assert.deepEqual([plan.lines.map((item) => [item.record.id, item.add, item.remove.map((l) => l.text)]), plan.remove.map((r) => r.id)], [[["half", ["行 2"], ["旧 2"]]], ["old"]]);
 });
 
 test("a record with the older body of a modified unit is changed in place", () => {
@@ -97,6 +112,7 @@ class FakeDify {
     const { pathname, searchParams } = new URL(url, "http://dify");
     const route = pathname.replace(/^\/v1/, "");
     this.calls.push({ method, route });
+    if (this.failOn?.(method, route)) return [500, { code: "internal_server_error", message: "stopped by the test" }];
     if (auth !== `Bearer ${this.key}`) return [401, { code: "unauthorized", message: "Access token is invalid" }];
     const page = (list) => {
       const limit = Math.min(Number(searchParams.get("limit") || 20), this.pageCap), n = Number(searchParams.get("page") || 1);
@@ -105,10 +121,19 @@ class FakeDify {
       return { data: all.slice((n - 1) * limit, n * limit), total: all.length, has_more: n * limit < all.length, page: n, limit };
     };
     const parts = route.split("/").filter(Boolean);
-    if (route === "/datasets" && method === "GET") return [200, page(this.datasets.map(({ id, name }) => ({ id, name })))];
-    if (route === "/datasets" && method === "POST") { const made = { id: this.id("ds"), name: body.name, documents: [], fields: [] }; this.datasets.push(made); return [200, { id: made.id, name: made.name }]; }
+    // A knowledge base that was given no retrieval setting shows Dify's listing default (2 lines; its search takes 4).
+    const listed = ({ id, name, retrieval }) => ({ id, name, retrieval_model_dict: { search_method: "semantic_search", reranking_enable: false, reranking_mode: null, weights: null, top_k: 2, score_threshold_enabled: false, score_threshold: null, ...retrieval } });
+    if (route === "/datasets" && method === "GET") return [200, page(this.datasets.map(listed))];
+    if (route === "/datasets" && method === "POST") { const made = { id: this.id("ds"), name: body.name, documents: [], fields: [], retrieval: body.retrieval_model }; this.datasets.push(made); return [200, listed(made)]; }
     const dataset = this.datasets.find((item) => item.id === parts[1]);
     if (!dataset) return [404, { code: "not_found", message: "Dataset not found." }];
+    if (parts.length === 2 && method === "PATCH") {
+      const unknown = Object.keys(body).filter((key) => !["name", "description", "permission", "retrieval_model"].includes(key));
+      const r = body.retrieval_model;
+      if (unknown.length || (r && !(typeof r.search_method === "string" && typeof r.reranking_enable === "boolean" && Number.isInteger(r.top_k) && typeof r.score_threshold_enabled === "boolean"))) return [400, { code: "invalid_param", message: "Invalid request." }];
+      if (r) dataset.retrieval = r;
+      return [200, listed(dataset)];
+    }
     const shown = (d) => ({ id: d.id, name: d.name, doc_form: d.form, doc_metadata: dataset.fields.filter((f) => f.id in d.values).map((f) => ({ id: f.id, name: f.name, type: f.type, value: d.values[f.id] })) });
     if (parts[2] === "metadata" && method === "GET") return [200, { doc_metadata: dataset.fields.map((f) => ({ ...f, count: 0 })), built_in_field_enabled: false }];
     if (parts[2] === "metadata" && method === "POST") {
@@ -405,6 +430,70 @@ test("child chunks that Dify cut another way are put right line by line", async 
   assert.ok(dify.writes().some((call) => /\/child_chunks$/.test(call.route)));
 });
 
+test("a unit most of whose lines differ is put in anew by the batch, not corrected a line at a time", async () => {
+  // a table long enough to be a unit of its own, with a line per row; and a section of two lines
+  const rows = ["太さ", "色", "濃さ", "にじみ", "紙", "筆", "水", "油", "下地", "乾き", "混色", "保存"].map((name) => [name, "数値", long(`${name}を指定する。`)]);
+  const tools = () => book(overview(), sheet("道具", [[1, 1, "4. 道具一覧"], [2, 1, "道具の設定項目を示す。"], ...table(4, [["項目", "型", "説明"], ...rows])]));
+  const units = unitsOf(tools());
+  const unitOf = (type, prefix) => units.find((u) => u.type === type && u.key.startsWith(prefix));
+  const prepare = async () => {
+    const { repo, commit } = folder();
+    const c1 = commit(tools(), "first");
+    const dify = new FakeDify();
+    await sync(repo, dify);
+    const d = dify.doc(FILE);
+    const chunkOf = (type, prefix) => d.segments.find((s) => s.content === unitOf(type, prefix).body);
+    // as other export rules would have left it: every line of the table's unit reads otherwise, one line of another unit too
+    const [big, small] = [chunkOf("table", "道具"), chunkOf("section", "概要")];
+    for (const child of big.child_chunks) child.content = `旧 ${child.content}`;
+    small.child_chunks[0].content = `旧 ${small.child_chunks[0].content}`;
+    d.values[dify.datasets[0].fields.find((f) => f.name === "exporter").id] = "older rules";
+    return { repo, c1, dify, d, chunkOf, big, small };
+  };
+  const { repo, c1, dify, d, chunkOf, big, small } = await prepare();
+  const lines = big.child_chunks.length;
+  assert.deepEqual([lines, lines * 2 > REPLACE_ABOVE, 2 <= REPLACE_ABOVE], [13, true, true]);
+  dify.calls = [];
+  const result = await sync(repo, dify);
+  assert.deepEqual([result.action, result.from, result.to, result.drift], ["updated", c1, c1, false]);
+  assert.deepEqual([result.plan.create, result.plan.update, result.plan.remove, result.plan.keep], [0, 0, 0, units.length - 2]);
+  assert.deepEqual([result.plan.linesAdded, result.plan.linesRemoved], [lines + 1, lines + 1]);
+  assert.deepEqual(result.replaced, [unitOf("table", "道具").key]);
+  assert.deepEqual(dify.held(FILE), wanted(units));
+  assert.deepEqual(dify.version(FILE).exporter, exporterId());
+  // The table's unit: one batch call, its text put in place, and the old chunk taken out after the new one was in.
+  // The other unit: its own chunk still, one line out and one in. 5 calls and the version, where line by line took 28.
+  const writes = dify.writes().map((call) => `${call.method} ${call.route}`);
+  const D = `/datasets/${dify.datasets[0].id}/documents/${d.id}/segments`;
+  const made = chunkOf("table", "道具");
+  assert.notEqual(made.id, big.id);
+  assert.equal(chunkOf("section", "概要").id, small.id);
+  assert.deepEqual(writes.slice(0, -1), [
+    `POST ${D}`, `POST ${D}/${made.id}`,
+    `DELETE ${D}/${small.id}/child_chunks/${writes[2].split("/").at(-1)}`, `POST ${D}/${small.id}/child_chunks`,
+    `DELETE ${D}/${big.id}`,
+  ]);
+  assert.match(report(result), /\n1 of them had most of their lines changed: each was put in anew and its old chunk taken out\n/);
+  // Dify takes removed chunks out of its search index later: said when they are many, so that a search right after is not misread
+  assert.equal(result.note, "");
+  assert.doesNotMatch(report(result), /note: Dify takes/);
+  const note = dify.index().removalNote(103);
+  assert.equal(dify.index().removalNote(9), "");
+  assert.match(report({ ...result, note }), /written\nnote: Dify takes the 103 removed chunks out of its search index in the background \(minutes for a hundred\); until it has, a search returns fewer results$/);
+
+  // Stopped after the new chunk went in and before the old one came out: both are there, the old version stays written,
+  // and the next run takes the old one out.
+  const twice = await prepare();
+  twice.dify.failOn = (method, route) => method === "DELETE" && route.endsWith(`/segments/${twice.big.id}`);
+  await assert.rejects(sync(twice.repo, twice.dify), /Dify DELETE .*: 500 stopped by the test/);
+  assert.equal(twice.d.segments.filter((s) => s.content === unitOf("table", "道具").body).length, 2);
+  assert.equal(twice.dify.version(FILE).exporter, "older rules");
+  twice.dify.failOn = null;
+  const again = await sync(twice.repo, twice.dify);
+  assert.deepEqual([again.action, again.plan.remove, again.plan.keep, again.replaced], ["updated", 1, units.length, []]);
+  assert.deepEqual(twice.dify.held(FILE), wanted(units));
+});
+
 test("a Dify that did not do what it answered is noticed, and the version is not written", async () => {
   const { repo, commit } = folder();
   const c1 = commit(first(), "first");
@@ -426,6 +515,34 @@ test("a Dify that did not do what it answered is noticed, and the version is not
   const altered = Object.assign(new FakeDify(), structuredClone({ datasets: dify.datasets, n: dify.n }), { alterText: (text) => text.trim() + " " });
   await assert.rejects(sync(repo, altered), /Dify did not keep a chunk's text as given/);
   assert.equal(altered.version(FILE).git_commit, c1);
+});
+
+test("a knowledge base this tool makes gives 10 search lines to a search inside Dify; one that gives fewer is told, and set when asked", async () => {
+  const { repo, commit } = folder();
+  commit(first(), "first");
+  const made = new FakeDify();
+  const fresh = await sync(repo, made);
+  assert.deepEqual([made.datasets[0].retrieval, fresh.searchLines], [{ search_method: "semantic_search", reranking_enable: false, top_k: 10, score_threshold_enabled: false }, { now: 10, set: false }]);
+  assert.doesNotMatch(report(fresh), /search lines/);
+
+  // One that was made without the setting, and one whose owner chose another way to search.
+  const dify = new FakeDify();
+  dify.datasets.push({ id: "ds-1", name: "books", fields: [], documents: [] });
+  const told = await sync(repo, dify);
+  assert.deepEqual([told.action, told.searchLines, dify.datasets[0].retrieval], ["added", { now: 2, set: false }, undefined]);
+  assert.match(report(told), /\nnote: a search inside Dify \(a workflow, an MCP server\) takes only 2 to 4 search lines from this knowledge base, whatever Top K it names; --search-lines 10 sets it$/);
+  const planned = await sync(repo, dify, { searchLines: 10, dryRun: true, check: true });
+  assert.deepEqual([planned.searchLines, dify.writes().filter((call) => call.method === "PATCH").length], [{ now: 2, set: false }, 0]);
+  const set = await sync(repo, dify, { searchLines: 10 });
+  assert.deepEqual([set.action, set.searchLines, dify.datasets[0].retrieval], ["current", { now: 10, set: true }, { search_method: "semantic_search", reranking_enable: false, top_k: 10, score_threshold_enabled: false }]);
+  assert.match(report(set), /\nthe knowledge base now gives 10 search lines to a search inside Dify$/);
+  const before = dify.writes().length;
+  const again = await sync(repo, dify, { searchLines: 10 });
+  assert.deepEqual([again.searchLines, dify.writes().length - before], [{ now: 10, set: false }, 0]);
+
+  dify.datasets[0].retrieval = { search_method: "hybrid_search", reranking_enable: true, reranking_mode: "weighted_score", weights: { vector_setting: { vector_weight: 0.7 } }, top_k: 6, score_threshold_enabled: true, score_threshold: 0.2 };
+  const other = await sync(repo, dify, { searchLines: 12 });
+  assert.deepEqual([other.searchLines, dify.datasets[0].retrieval], [{ now: 12, set: true }, { search_method: "hybrid_search", reranking_enable: true, reranking_mode: "weighted_score", weights: { vector_setting: { vector_weight: 0.7 } }, top_k: 12, score_threshold_enabled: true, score_threshold: 0.2 }]);
 });
 
 test("the knowledge base and the document are the ones of exactly that name", async () => {
@@ -518,6 +635,10 @@ test("the command syncs through Dify's address and key, and says what it lacks",
     assert.deepEqual([wrong.status, /401 Access token is invalid/.test(wrong.err), wrong.err.includes("wrong-key")], [1, true, false]);
     const usage = await run(["--repo", repo], env);
     assert.deepEqual([usage.status, /^usage: rag-sync\.mjs /.test(usage.err)], [1, true]);
+    const lines = await run(["--repo", repo, "--file", FILE, "--search-lines", "8"], env);
+    assert.deepEqual([lines.status, /\nthe knowledge base now gives 8 search lines to a search inside Dify\n$/.test(lines.out), dify.datasets[0].retrieval.top_k], [0, true, 8]);
+    const none = await run(["--repo", repo, "--file", FILE, "--search-lines", "0"], env);
+    assert.deepEqual([none.status, /unknown argument --search-lines/.test(none.err)], [1, true]);
     const odd = await run(["--repo", repo, "--file", FILE, "--what"], env);
     assert.deepEqual([odd.status, /unknown argument --what/.test(odd.err)], [1, true]);
   } finally { server.close(); }

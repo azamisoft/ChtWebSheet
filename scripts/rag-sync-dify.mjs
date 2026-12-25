@@ -15,6 +15,13 @@
 export const UNIT_MARK = "⟦unit⟧";
 export const LINE_MARK = "⟦line⟧";
 export const VERSION_FIELDS = ["git_commit", "exporter"];
+/**
+ * How many search lines a search inside Dify takes from a knowledge base this tool makes. A workflow's knowledge
+ * search - and so an application's MCP server - takes what the knowledge base itself says, whatever Top K the search
+ * names; a knowledge base that says nothing gives 4 lines, which is 2 or 3 units (Dify 1.21.0; measured on a design
+ * book: 2.7 units and 0.89 of the answers in them, against 5.5 units and 0.97 with 10 lines).
+ */
+export const SEARCH_LINES = 10;
 
 const PLACEHOLDER = "…";
 const PAGE = 100;
@@ -60,7 +67,21 @@ export class DifyIndex {
   async dataset(name, { create = false } = {}) {
     const found = (await this.pages(`/datasets?keyword=${encodeURIComponent(name)}`)).find((item) => item.name === name);
     if (found || !create) return found || null;
-    return this.call("POST", "/datasets", { name, description: "Documents of a git folder, kept in step with it by CWS rag-sync.", indexing_technique: "high_quality", permission: "only_me" });
+    return this.call("POST", "/datasets", { name, description: "Documents of a git folder, kept in step with it by CWS rag-sync.", indexing_technique: "high_quality", permission: "only_me",
+      retrieval_model: { search_method: "semantic_search", reranking_enable: false, top_k: SEARCH_LINES, score_threshold_enabled: false } });
+  }
+
+  /** How many search lines the knowledge base says a search inside Dify takes from it (one that says nothing shows 2 and gives 4). */
+  searchLines(dataset) {
+    const lines = dataset?.retrieval_model_dict?.top_k;
+    return Number.isInteger(lines) ? lines : null;
+  }
+
+  /** Sets that number; the rest of the knowledge base's retrieval setting stays as it is. */
+  async setSearchLines(dataset, lines) {
+    const now = dataset.retrieval_model_dict || {};
+    const kept = Object.fromEntries(Object.entries(now).filter(([, value]) => value !== null && value !== undefined));
+    await this.call("PATCH", `/datasets/${dataset.id}`, { retrieval_model: { search_method: "semantic_search", reranking_enable: false, score_threshold_enabled: false, ...kept, top_k: lines } });
   }
 
   /** The document of this name: {id, name, version: {commit, exporter}}, or null. */
@@ -141,6 +162,16 @@ export class DifyIndex {
 
   async removeRecord(datasetId, documentId, recordId) {
     await this.call("DELETE", `/datasets/${datasetId}/documents/${documentId}/segments/${recordId}`);
+  }
+
+  /**
+   * What a reader has to know after `count` chunks were removed. Dify answers the removal at once and takes the
+   * chunk's lines out of its vector index afterwards, in a background task (1.21: 103 chunks took four and a half
+   * minutes). Until then a search still matches those lines, drops them because their chunk is gone, and so returns
+   * fewer results than were asked for. A few chunks are gone within seconds: nothing is said of fewer than ten.
+   */
+  removalNote(count) {
+    return count >= 10 ? `note: Dify takes the ${count} removed chunks out of its search index in the background (minutes for a hundred); until it has, a search returns fewer results` : "";
   }
 
   async addLine(datasetId, documentId, recordId, text) {

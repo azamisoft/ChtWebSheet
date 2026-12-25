@@ -53,7 +53,16 @@ export function planSync(units, records = [], changes = null) {
     if (!byText.has(record.text)) byText.set(record.text, []);
     byText.get(record.text).push(record);
   }
-  const take = (text) => { const list = byText.get(text); return list && list.length ? list.shift() : null; };
+  // Several records can have one text (a run stopped after it put a unit in anew and before it took the old record
+  // out): the one whose lines are nearest to the unit's is the unit, and the others are removed.
+  const take = (text, unit) => {
+    const list = byText.get(text);
+    if (!list || !list.length) return null;
+    if (list.length === 1) return list.shift();
+    const wanted = linesOf(unit);
+    const cost = list.map((record) => { const { add, remove } = planLines(wanted, record.lines); return add.length + remove.length; });
+    return list.splice(cost.indexOf(Math.min(...cost)), 1)[0];
+  };
   const plan = { create: [], update: [], remove: [], lines: [], keep: 0, drift: false };
   const pending = [];
   const settle = (record, unit) => {
@@ -62,14 +71,14 @@ export function planSync(units, records = [], changes = null) {
     return add.length || remove.length;
   };
   for (const unit of units) {
-    const record = take(unit.body);
+    const record = take(unit.body, unit);
     if (!record) { pending.push(unit); continue; }
     if (!settle(record, unit)) plan.keep += 1;
   }
   const older = new Map((changes?.modified || []).map((change) => [change.key, change.before]));
   for (const unit of pending) {
     const before = older.get(unit.key);
-    const record = before ? take(before.body) : null;
+    const record = before ? take(before.body, unit) : null;
     if (record) { plan.update.push({ record, unit }); settle(record, unit); }
     else plan.create.push(unit);
   }

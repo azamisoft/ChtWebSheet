@@ -23,6 +23,7 @@ export const DEFAULTS = {
   maxChars: 3000,          // a unit's body above this is cut at a structural boundary (headings, rows of a table, blank lines)
   targetChars: 1500,       // short neighbours under one heading are put into one unit until it is about this long
   inlineTableChars: 900,   // a table whose Markdown is shorter stays inside its section; a longer one is a unit of its own
+  lineChars: 320,          // the text under a heading is indexed in lines of about this length: one paragraph or bullet each
   includeHidden: false,    // hidden sheets, rows and columns
   includeStruck: false,    // text with a strike-through (in Japanese design documents: deleted)
   joinWrappedLines: false, // row width alone cannot prove two cells are one sentence
@@ -976,7 +977,7 @@ export function exportUnits(model, options = {}) {
         const flush = () => {
           if (!buf.length) return;
           const lead = [near(path), ...local.map((h) => h.title)].join(" ＞ ");
-          for (const piece of pack(buf, 700)) search.push(`${lead}\n${piece.join("\n")}`);
+          for (const piece of pack(buf, opts.lineChars)) search.push(`${lead}\n${piece.join("\n")}`);
           buf = [];
         };
         for (const b of own) {
@@ -1095,7 +1096,8 @@ export function exportUnits(model, options = {}) {
     const body = `${doc}\n\n**構成**\n\n${text}`;
     units.unshift({ id: `${doc}#0:document:1`, type: "document", doc, sheet: "", path: [], title: doc, body,
       // a sheet under one title (a chapter that has the sheet to itself) is found by the headings under that title too
-      search: [doc, ...toc.map((t) => `${doc} ＞ ${t.sheet}${t.header ? `（${t.header}）` : ""}：${t.outline.filter((o) => o.depth <= (t.outline.filter((x) => x.depth === 0).length === 1 ? 1 : 0)).map((o) => o.title).join("、")}`.slice(0, 700))],
+      search: pack(toc.map((t) => { const heads = t.outline.filter((o) => o.depth <= (t.outline.filter((x) => x.depth === 0).length === 1 ? 1 : 0)).map((o) => o.title).join("、"); return `${t.sheet}${t.header ? `（${t.header}）` : ""}${heads ? `：${heads}` : ""}`.slice(0, 300); }), 700)
+        .map((piece) => `${doc} ＞ ${piece.join(" ／ ")}`),
       anchor: { sheet_index: -1, sheet: "", rows: [1, 3], cols: [1, 1], range: "" }, meta: { sheets: toc.length, chars: body.length } });
   }
   assignUnitKeys(units);
