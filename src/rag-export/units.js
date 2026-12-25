@@ -14,7 +14,7 @@
 // Based on RAGTuning/tools/cws_export/cws-units.mjs; CWS owns this copy so the
 // installed app and future batch exports do not depend on a local tools folder.
 
-import { recognizeSequences, recognizeTables, recognizedTableData, sequenceMermaid } from "./recognition.js";
+import { normalizeSemantic, recognizeSequences, recognizeTables, recognizedTableData, sequenceMermaid } from "./recognition.js";
 import { ragMessage } from "./messages.js";
 
 const EMU_PER_PX = 9525;
@@ -74,6 +74,43 @@ export function headingClass(text) {
   if (!text || /[。､、,]$/.test(text) || text.replace(BRACKETED, "").length > 80) return null;
   for (const [name, re] of HEADINGS) if (re.test(text)) return name;
   return null;
+}
+/** The numbers a heading starts with: "8." is [8], "8.1 ..." is [8, 1], "(3)" is [3]; none where it has no number in digits. */
+export function headingNumbers(cls, text) {
+  const t = half(String(text || ""));
+  if (cls === "dotted") return ((t.match(/^\d{1,2}(?:[.．]\d{1,2})*/) || [""])[0]).split(/[.．]/).filter(Boolean).map(Number);
+  if (cls === "circled") return [t.codePointAt(0) - 0x2460 + 1];
+  if (cls === "chapter" || cls === "bracket" || cls === "paren" || cls === "fullparen") { const n = t.match(/\d+/); return n ? [Number(n[0])] : []; }
+  return [];
+}
+/**
+ * The form of a text and the names in it. A literal is a colour code or a number that stands by itself; a digit
+ * inside a name ("灰色1", "10件", "2024年") is part of the name. The form says which kinds of thing the text holds,
+ * whatever they say and however many there are: "gray-1 灰色1 #2a2a2a、gray-2 灰色2 #353535" is one item of the
+ * form "name, colour code" given twice. The names are the words left when the literals are taken out.
+ */
+const COLOUR = "\u0001", NUMBER = "\u0002";
+const NAME = /[\p{L}\p{N}_][\p{L}\p{N}_.\-]*/gu;
+const literals = (text) => half(String(text))
+  .replace(/#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}])/gu, ` ${COLOUR} `)
+  .replace(/(?<![\p{L}\p{N}_.\-])[-+−]?\d+(?:[.,]\d+)*%?(?![\p{L}\p{N}_\-])/gu, ` ${NUMBER} `);
+export function formOf(text) {
+  const one = (part) => literals(part).replace(NAME, "w").replace(/\s+/g, "").replace(/w+/g, "w");
+  return [...new Set(String(text).split(/[、，,;；／/\n]+/).map(one).filter(Boolean))].sort().join("|");
+}
+export const namesOf = (text) => [...new Set(literals(text).match(NAME) || [])].sort().join(" ");
+/**
+ * A table whose every cell is an item of its own: all cells have one form, a name with a literal value, and no two
+ * of them are about the same names. A colour chart, or a list laid out over several columns to save rows. Its first
+ * row is a row like the others; a header would name what stands under it, not be one more of the same.
+ * ("10 月 | 11 月" over "5 件 | 6 件" is not such a table: the cells of a row share their name.)
+ */
+function gridOfItems(rows) {
+  const texts = rows.flatMap((r) => r.cells.map((c) => c.text)).filter((t) => String(t).trim());
+  if (rows.length < 2 || rows[0].cells.length < 2 || texts.length < 4) return false;
+  const forms = new Set(texts.map(formOf));
+  const form = [...forms][0];
+  return forms.size === 1 && form.includes("w") && (form.includes(COLOUR) || form.includes(NUMBER)) && new Set(texts.map(namesOf)).size === texts.length;
 }
 const glue = (a, b) => (/[A-Za-z0-9,.;:]$/.test(a) && /^[A-Za-z0-9]/.test(b) ? `${a} ${b}` : a + b);
 const flat = (s) => String(s).replace(/\s+/g, " ");
@@ -243,7 +280,10 @@ export function parseTable(rows, opts = DEFAULTS) {
   // every row starts with a cell set apart (bold or filled) and holds nothing else that is: the headings run down the side
   const strong = (c) => c.bold || c.fill;
   const sideways = rows.length >= 2 && rows.every((r) => r.cells.length >= 2 && strong(r.cells[0]) && !r.cells.slice(1).some(strong));
-  const headerless = sideways || (depth === 1 && !(shaded(head) && second && !shaded(second)) && head.cells.some((c) => isNumeric(c.text) || width(c.text) > 60));
+  // a first row that nothing sets apart (no fill, no bold of its own) in a table of items: a row like the others
+  const apart = !!second && ((shaded(head) && !shaded(second)) || (head.cells.every((c) => c.bold) && !second.cells.some((c) => c.bold)));
+  const headerless = sideways || (depth === 1 && !(shaded(head) && second && !shaded(second)) && head.cells.some((c) => isNumeric(c.text) || width(c.text) > 60))
+    || (depth === 1 && !apart && gridOfItems(rows));
   let headerRows = [head];
   if (headerless) headerRows = [];
   else if (depth > 1) headerRows = rows.filter((r) => r.row < head.row + depth);
@@ -552,6 +592,22 @@ export function diagramsOf(sheet, opts) {
   // themselves to one line, the nearer one is taken, and of two equally near the one nearer the middle of the line.
   // What cannot be told apart (by half the snap distance) is left as it is: a wrong label is worse than none.
   const labelOf = new Map();
+  // A text that says which line it labels: CWS writes this marker (role "edge-label", with the names of the two
+  // shapes the line joins) on a label the Agent placed for one line and checked beside it. A marker is evidence, to
+  // be checked against the drawing as it is now: the two names are still one shape each, one line joins them and
+  // has no text of its own, and the text still stands by that line. Then the marker settles whose label the text
+  // is, also where another line passes nearer to it, which the place alone would get wrong. A marker the drawing
+  // no longer fits (a shape renamed or removed, the text moved away to another line) is left aside, and the text
+  // is read by its place like any other.
+  for (const t of nodes) {
+    const tag = normalizeSemantic(t.semantic);
+    if (tag?.role !== "edge-label" || !tag.from || !tag.to || !textOf(t) || edges.some((e) => e.a === t || e.b === t)) continue;
+    const [from, to] = [tag.from, tag.to].map((name) => semanticNodes.filter((n) => n !== t && n.name === name));
+    if (from.length !== 1 || to.length !== 1) continue;
+    const own = edges.filter((e) => (e.a === from[0] && e.b === to[0]) || (e.a === to[0] && e.b === from[0]));
+    if (own.length !== 1 || own[0].label || Math.min(...own[0].runs.map(([a, b]) => gapRun(a, b, t))) > opts.labelPx) continue;
+    own[0].label = flat(textOf(t)); own[0].declared = true; labelOf.set(t, own[0]);
+  }
   const apart = opts.snapPx / 2;
   const nearer = (p, q) => (Math.abs(p.d - q.d) >= apart ? p.d - q.d : Math.abs(p.m - q.m) >= apart ? p.m - q.m : 0);
   const clearest = (list) => list.find((p) => list.every((q) => q === p || nearer(p, q) < 0));
@@ -771,17 +827,28 @@ export function exportUnits(model, options = {}) {
     const seen = new Map();      // per column: the kinds of heading in the order they first came
     const outline = [];
     const nodes = [];
+    const titleOf = (it) => flat(it.marker ? `${it.marker} ${it.text}` : it.text);
+    const headings = ordered.filter((it) => it.t === "line" && it.heading);
+    // Headings of one kind in one column are of one level, with two exceptions the numbers show. A number that goes
+    // deeper ("8.1" after "8.") stands under the shorter one. And the heading in the first line of a sheet is the
+    // title of the sheet, holding the rest, where the next heading of its kind does not go on from its number: a
+    // chapter "8. ..." that has the sheet to itself, with its sections "1. ...", "2. ..." written the same way.
+    const under = (open, it, numbers) => open.cls === it.heading && open.numbers.length > 0 && (open.numbers.length < numbers.length || open.sheetTitle);
     for (const it of ordered) {
       if (nodes.length && nodes[nodes.length - 1].gap == null) nodes[nodes.length - 1].gap = it.row - nodes[nodes.length - 1].last - 1;
       if (it.t !== "line" || !it.heading) { stack[stack.length - 1].items.push(it); continue; }
       if (!seen.has(it.indent)) seen.set(it.indent, []);
       const order = seen.get(it.indent);
       if (!order.includes(it.heading)) order.push(it.heading);
+      const numbers = headingNumbers(it.heading, titleOf(it));
       while (stack.length > 1) {
         const open = stack[stack.length - 1];
-        if (open.col > it.indent || (open.col === it.indent && order.indexOf(open.cls) >= order.indexOf(it.heading))) stack.pop(); else break;
+        if (open.col > it.indent || (open.col === it.indent && order.indexOf(open.cls) >= order.indexOf(it.heading) && !under(open, it, numbers))) stack.pop(); else break;
       }
-      const node = { t: "node", title: flat(it.marker ? `${it.marker} ${it.text}` : it.text), col: it.indent, cls: it.heading, row: it.row, last: it.last, cols: it.cols, revs: it.revs, items: [] };
+      const next = headings.find((h) => h.row > it.row && h.heading === it.heading && h.indent === it.indent);
+      const nextNumbers = next ? headingNumbers(next.heading, titleOf(next)) : [];
+      const sheetTitle = it === headings[0] && it.row === rows[0]?.row && numbers.length === 1 && nextNumbers.length === 1 && nextNumbers[0] !== numbers[0] + 1;
+      const node = { t: "node", title: titleOf(it), col: it.indent, cls: it.heading, numbers, sheetTitle, row: it.row, last: it.last, cols: it.cols, revs: it.revs, items: [] };
       if (stack.length <= 2) outline.push({ depth: stack.length - 1, title: node.title });
       stack[stack.length - 1].items.push(node);
       stack.push(node);
@@ -999,7 +1066,7 @@ export function exportUnits(model, options = {}) {
           ...d.edges.map((e) => `${name}｜${edgeSentence(e)}`),
           ...holders.map((h) => `${name}｜${flat(nodeLabel(h))} の中: ${d.nodes.filter((k) => d.parent.get(k) === h).map((k) => flat(nodeLabel(k))).join("、")}`)],
         anchor: anchor(d.rows[0], d.cols[0], d.rows[1], d.cols[1], { objects: [...d.nodes.map((n) => n.id), ...d.edges.flatMap((e) => e.objectIds || [e.id])] }),
-        meta: { nodes: d.nodes.length, edges: d.edges.length, guessed_edges: guessed || undefined, unread_pictures: unnamed || undefined, header: header || undefined } });
+        meta: { nodes: d.nodes.length, edges: d.edges.length, guessed_edges: guessed || undefined, declared_labels: d.edges.filter((e) => e.declared).length || undefined, unread_pictures: unnamed || undefined, header: header || undefined } });
     }
     mine.sort((a, b) => a.anchor.rows[0] - b.anchor.rows[0]);          // in reading order
     if (drawn.texts.length) {
@@ -1027,7 +1094,8 @@ export function exportUnits(model, options = {}) {
     if (text.length > opts.maxChars) text = `${text.slice(0, opts.maxChars)}\n…`;
     const body = `${doc}\n\n**構成**\n\n${text}`;
     units.unshift({ id: `${doc}#0:document:1`, type: "document", doc, sheet: "", path: [], title: doc, body,
-      search: [doc, ...toc.map((t) => `${doc} ＞ ${t.sheet}${t.header ? `（${t.header}）` : ""}：${t.outline.filter((o) => o.depth === 0).map((o) => o.title).join("、")}`.slice(0, 700))],
+      // a sheet under one title (a chapter that has the sheet to itself) is found by the headings under that title too
+      search: [doc, ...toc.map((t) => `${doc} ＞ ${t.sheet}${t.header ? `（${t.header}）` : ""}：${t.outline.filter((o) => o.depth <= (t.outline.filter((x) => x.depth === 0).length === 1 ? 1 : 0)).map((o) => o.title).join("、")}`.slice(0, 700))],
       anchor: { sheet_index: -1, sheet: "", rows: [1, 3], cols: [1, 1], range: "" }, meta: { sheets: toc.length, chars: body.length } });
   }
   report.units = units.length;

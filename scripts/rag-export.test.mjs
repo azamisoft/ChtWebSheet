@@ -2,7 +2,7 @@
 // The workbooks here are written by hand in the shape CWS saves (cells by "row:col", merges, images with a shape).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { modelFromHtml, exportUnits, coverageOf, unitsToMarkdown, formatValue, headingClass, diagramsOf, objectsOf } from "../src/rag-export/units.js";
+import { modelFromHtml, exportUnits, coverageOf, unitsToMarkdown, formatValue, headingClass, headingNumbers, formOf, namesOf, diagramsOf, objectsOf } from "../src/rag-export/units.js";
 import { createRagExport, createRagArchive, ragBaseName } from "../src/rag-export/export.js";
 import { ragMessage, ragPreferredLanguage, ragLanguagePreference } from "../src/rag-export/messages.js";
 import JSZip from "jszip";
@@ -464,6 +464,87 @@ test("a table whose first cells alone are set apart has its headings down the si
   assert.match(unitsToMarkdown(run(book(cover)).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| システム名 \| PadDraw \|\n\| 文書名 \| 設計書 \|\n\| 版数 \| 0.1 \|/);
   const usual = sheet("一覧", [...grid(1, ["項目", "内容"], ["版数", "0.1"], ["作成日", "12/22"])]);
   assert.match(unitsToMarkdown(run(book(usual)).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| 版数 \| 0.1 \|/);
+});
+
+test("a table of items, each cell a named value of its own, has no header; a first row set apart still is one", () => {
+  assert.equal(formOf("gray-1 灰色1 #2a2a2a、gray-2 灰色2 #353535"), formOf("white-powder 白粉 #F2EFE6"));
+  assert.notEqual(formOf("色 ID / 名称（日）/ HEX"), formOf("gray-1 灰色1 #2a2a2a"));
+  assert.equal(formOf("10件"), formOf("項目"));                 // a digit inside a name is part of the name
+  assert.equal(namesOf("5 件"), namesOf("6 件"));
+  const all = (cells) => cells.map(([row, col, text]) => [row, col, text, B]);          // every cell boxed alike, none bold
+  const chart = [[1, 1, "MANGA_COLORS — 各マスの左から「色 ID / 名称 / HEX」", BOLD],
+    ...all([[2, 1, "manga-black 黒 #191919、gray-1 灰色1 #2a2a2a"], [2, 2, "gray-2 灰色2 #353535、gray-3 灰色3 #404040"],
+      [3, 1, "gray-4 灰色4 #4b4b4b、gray-5 灰色5 #565656"], [3, 2, "gray-6 灰色6 #616161、manga-white 白 #FAFAF8"]])];
+  const text = unitsToMarkdown(run(book(sheet("色", chart))).units);
+  assert.match(text, /\| 項目 \| 内容 \|\n\|---\|---\|\n\| manga-black 黒 #191919、gray-1 灰色1 #2a2a2a \| gray-2[^\n]*\|\n\| gray-4/);
+  // three columns: the columns are named by their letters, and the first row is a record
+  const wide = all([[1, 1, "timeout 30"], [1, 2, "retry 3"], [1, 3, "limit 10"], [2, 1, "burst 5"], [2, 2, "depth 8"], [2, 3, "width 12"]]);
+  assert.match(unitsToMarkdown(run(book(sheet("設定", wide))).units), /\| A列 \| B列 \| C列 \|\n\|---\|---\|---\|\n\| timeout 30 \| retry 3 \| limit 10 \|\n\| burst 5 /);
+  // the same cells under a first row set apart by its fill or its bold: that row is the header
+  const headed = unitsToMarkdown(run(book(sheet("設定", [...grid(1, ["timeout 30", "retry 3"], ["burst 5", "depth 8"], ["limit 10", "width 12"])]))).units);
+  assert.match(headed, /\| timeout 30 \| retry 3 \|\n\|---\|---\|\n\| burst 5 \| depth 8 \|/);
+  // the cells of a row share their name: months over counts, a header and its values
+  const months = all([[1, 1, "10 月"], [1, 2, "11 月"], [2, 1, "5 件"], [2, 2, "6 件"], [3, 1, "7 件"], [3, 2, "9 件"]]);
+  assert.match(unitsToMarkdown(run(book(sheet("件数", months))).units), /\| 10 月 \| 11 月 \|\n\|---\|---\|\n\| 5 件 \| 6 件 \|/);
+  // names over names: nothing says the first row is not a header
+  const plain = all([[1, 1, "項目"], [1, 2, "内容"], [2, 1, "版数"], [2, 2, "初版"], [3, 1, "作成者"], [3, 2, "設計担当"]]);
+  assert.match(unitsToMarkdown(run(book(sheet("一覧", plain))).units), /\| 項目 \| 内容 \|\n\|---\|---\|\n\| 版数 \| 初版 \|/);
+});
+
+test("the title of a sheet holds the headings written like it; a number that goes deeper stands under the shorter one", () => {
+  assert.deepEqual([headingNumbers("dotted", "8. 描画"), headingNumbers("dotted", "８．１ 概要"), headingNumbers("dotted", "10.2.3 x"), headingNumbers("circled", "③ x"),
+    headingNumbers("fullparen", "（12） x"), headingNumbers("angle", "■ x")], [[8], [8, 1], [10, 2, 3], [3], [12], []]);
+  // the headings of the sheet as the document unit lists them: two levels, the second indented under the first
+  const listed = (cells) => run(book(sheet("章", cells))).units[0].body.split("\n").filter((l) => /^ +- /.test(l)).map((l) => l.replace(/^  /, ""));
+  const paths = (cells, opts) => [...new Set(run(book(sheet("章", cells)), opts).units.filter((u) => u.type === "section").map((u) => u.path.join(" ＞ ").replace(/（\d+\/\d+）$/, "")))];
+  // a chapter that has the sheet to itself: its sections are numbered from 1 again, in the same column and style
+  const chapter = [[1, 1, "8. 描画処理仕様"], [3, 1, "1. ストロークモデル"], [4, 1, "点の列を持つ。"], [6, 1, "2. 紙・下地"], [7, 1, "紙の色を決める。"],
+    [9, 1, "9. 油絵"], [10, 1, "厚みを持つ。"]];
+  assert.deepEqual(listed(chapter), ["- 8. 描画処理仕様", "  - 1. ストロークモデル", "  - 2. 紙・下地", "  - 9. 油絵"]);
+  const units = run(book(sheet("章", chapter))).units;
+  assert.deepEqual(units.slice(1).map((u) => u.path.join(" ＞ ")), ["8. 描画処理仕様"]);    // short enough to stay one unit, under the chapter
+  assert.match(units[1].body, /#+ 1\. ストロークモデル\n\n点の列を持つ。/);
+  assert.match(units[0].search.join("\n"), /章：8\. 描画処理仕様、1\. ストロークモデル、2\. 紙・下地、9\. 油絵/);   // found by its sections too
+  // a sheet continued from another: the sections go on from 6
+  assert.deepEqual(listed([[1, 1, "9. パレット（続き）"], [3, 1, "6. データ"], [4, 1, "色を持つ。"], [6, 1, "7. 操作"], [7, 1, "足す。"]]),
+    ["- 9. パレット（続き）", "  - 6. データ", "  - 7. 操作"]);
+  // sections that go on from the first: all of one level, as before
+  assert.deepEqual(listed([[1, 1, "1. 概要"], [2, 1, "述べる。"], [4, 1, "2. 構成"], [5, 1, "述べる。"], [7, 1, "3. 運用"], [8, 1, "述べる。"]]), ["- 1. 概要", "- 2. 構成", "- 3. 運用"]);
+  // the first heading is not in the first line of the sheet: nothing says it is the title
+  assert.deepEqual(listed([[1, 1, "設計メモ"], [3, 1, "8. 描画"], [4, 1, "述べる。"], [6, 1, "1. 点"], [7, 1, "述べる。"]]), ["- 8. 描画", "- 1. 点"]);
+  // numbers that go deeper: every heading is a unit of its own here, at its place under the shorter numbers
+  const long = "述べる。".repeat(30);
+  assert.deepEqual(paths([[1, 1, "1. 概要"], [2, 1, long], [4, 1, "1.1 目的"], [5, 1, long], [7, 1, "1.2 範囲"], [8, 1, long],
+    [10, 1, "1.2.1 対象"], [11, 1, long], [13, 1, "2. 構成"], [14, 1, long], [16, 1, "2.1 全体"], [17, 1, long]], { maxChars: 200 }),
+    ["1. 概要", "1. 概要 ＞ 1.1 目的", "1. 概要 ＞ 1.2 範囲", "1. 概要 ＞ 1.2 範囲 ＞ 1.2.1 対象", "2. 構成", "2. 構成 ＞ 2.1 全体"]);
+});
+
+test("a text that says which line it labels is that line's label while the drawing still fits what it says", () => {
+  const ends = (from, to) => ({ start: { imageId: from }, end: { imageId: to } });
+  const says = (from, to) => ({ semantic: { version: 1, kind: "flowchart", regionId: `edge-label:${from}>${to}`, role: "edge-label", from, to, source: "cws-agent" } });
+  const marked = (id, x, y, text, from, to) => ({ ...note(id, x, y, 40, 14, text), ...says(from, to) });
+  // two lines 40 px apart; each text stands nearer to the other line than to its own
+  const boxes = [shape("a", 0, 0, 80, 40, "A", "rect"), shape("b", 400, 0, 80, 40, "B", "rect"), shape("c", 0, 60, 80, 40, "C", "rect"), shape("d", 400, 60, 80, 40, "D", "rect"),
+    line("ab", 80, 30, 400, 30, ends("a", "b")), line("cd", 80, 70, 400, 70, ends("c", "d"))];
+  const byPlace = diagramsOf(sheet("Place", [], { images: [...boxes, note("t1", 200, 52, 40, 14, "承認"), note("t2", 300, 34, 40, 14, "却下")] }));
+  assert.deepEqual(edgesOf(byPlace), ["a>b:却下", "c>d:承認"]);                              // read by place alone: each goes to the nearer line
+  const drawn = diagramsOf(sheet("Said", [], { images: [...boxes, marked("t1", 200, 52, "承認", "a", "b"), marked("t2", 300, 34, "却下", "c", "d")] }));
+  assert.deepEqual(edgesOf(drawn), ["a>b:承認", "c>d:却下"]);
+  assert.equal(drawn.texts.length, 0);
+  assert.equal(drawn.diagrams.flatMap((d) => d.edges).filter((e) => e.declared).length, 2);
+  const said = run(book(sheet("Said", [], { images: [...boxes, marked("t1", 200, 52, "承認", "a", "b"), marked("t2", 300, 34, "却下", "c", "d")] }))).units.filter((u) => u.type === "diagram");
+  assert.deepEqual(said.map((u) => u.meta.declared_labels), [1, 1]);
+  assert.match(said.map((u) => u.body).join("\n"), /承認/);
+  // what a marker says must still be so: a name that is no shape, no line between the two, or a text moved away from its line
+  const stale = (image) => edgesOf(diagramsOf(sheet("Stale", [], { images: [...boxes, image] })));
+  assert.deepEqual(stale(marked("t", 200, 52, "承認", "a", "gone")), ["a>b", "c>d:承認"]);       // by place: nearer to c>d
+  assert.deepEqual(stale(marked("t", 200, 52, "承認", "a", "d")), ["a>b", "c>d:承認"]);
+  assert.deepEqual(stale(marked("t", 200, 110, "承認", "a", "b")), ["a>b", "c>d:承認"]);         // 80 px from a>b: moved to the other line
+  const twice = [...boxes, shape("a2", 0, 200, 80, 40, "A2", "rect")].map((image) => (image.id === "a2" ? { ...image, name: "a" } : image));
+  assert.deepEqual(edgesOf(diagramsOf(sheet("Twice", [], { images: [...twice, marked("t", 200, 52, "承認", "a", "b")] }))), ["a>b", "c>d:承認"]);
+  // a line that has its own text keeps it
+  const own = boxes.map((image) => (image.id === "ab" ? { ...image, shape: { ...image.shape, text: "自分の文字" } } : image));
+  assert.deepEqual(edgesOf(diagramsOf(sheet("Own", [], { images: [...own, marked("t", 200, 40, "承認", "a", "b")] }))), ["a>b:自分の文字", "c>d:承認"]);
 });
 
 test("the parts of a long text and of a long table each stand at their own rows", () => {

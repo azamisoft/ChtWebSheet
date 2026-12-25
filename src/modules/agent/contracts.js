@@ -664,23 +664,28 @@ function validateCwsAgentAppliedBranchGeometry(ops, results) {
     const label = images.find(image => image.id === results[index]?.shapeId);
     const from = images.filter(image => image.name === op.branchRelation.fromShape);
     const to = images.filter(image => image.name === op.branchRelation.toShape);
-    const fail = () => { throw new Error(`図形の適用後検証に失敗しました: 分岐ラベル「${op.style?.text || ""}」が接続線に重なる、離れすぎる、または接続先がありません。作業を完了できません。`); };
-    if (!label || from.length !== 1 || to.length !== 1) fail();
+    // The reason goes back to the model that placed the label: it says which
+    // of the conditions failed, with the numbers, so the label can be corrected.
+    const said = `分岐ラベル「${op.style?.text || ""}」（branchRelation: ${op.branchRelation.fromShape} → ${op.branchRelation.toShape}）`;
+    // A label that fails does not keep the relation it claimed. (A preview is undone as a whole; a direct apply leaves its shapes.)
+    const fail = (reason) => { if (label?.semantic?.role === "edge-label") delete label.semantic; throw new Error(`図形の適用後検証に失敗しました: ${said}${reason}作業を完了できません。`); };
+    if (!label) fail("の図形がシートに見つかりません。");
+    if (from.length !== 1 || to.length !== 1) fail(`が指す図形がシート上で 1 つに決まりません（fromShape の名前の図形 ${from.length} 個、toShape の名前の図形 ${to.length} 個）。`);
     const lines = images.filter(image => image.shape?.connections?.start && image.shape?.connections?.end);
     const own = lines.filter(image => image.shape.connections.start.imageId === from[0].id && image.shape.connections.end.imageId === to[0].id);
-    if (own.length !== 1) fail();
+    if (own.length !== 1) fail(`が指す向きの接続線が ${own.length} 本です（その 2 つの図形を結ぶ接続線が 1 本だけ必要です）。`);
     const box = imageBoxToPixels(sheet, label);
     const padded = { left: box.left - 4, top: box.top - 4, width: box.width + 8, height: box.height + 8 };
     for (const line of lines) {
       for (const [a, b] of lineShapeSegmentsInSheetPixels(sheet, line)) {
-        if (cwsAgentSegmentCrossesBox(a, b, padded)) fail();
+        if (cwsAgentSegmentCrossesBox(a, b, padded)) fail(`に接続線「${line.name || line.id}」が重なっています（ラベルの周囲 4px 以内を線が通っています）。ラベルを線の横へ離してください。`);
       }
     }
     const distance = Math.min(...lineShapeSegmentsInSheetPixels(sheet, own[0]).map(([a, b]) => Math.hypot(
       Math.max(box.left - Math.max(a.x, b.x), Math.min(a.x, b.x) - box.left - box.width, 0),
       Math.max(box.top - Math.max(a.y, b.y), Math.min(a.y, b.y) - box.top - box.height, 0),
     )));
-    if (distance > 64) fail();
+    if (distance > 64) fail(`が自分の接続線から ${Math.round(distance)}px 離れています（64px 以内に置いてください）。`);
   }
 }
 

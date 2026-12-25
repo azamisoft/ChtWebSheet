@@ -86,7 +86,28 @@ and avoiding editor state changes during batch import.
   that line's label: a line has one label, the nearest text wins, and texts that
   cannot be told apart stay unattached. At a decision whose other ways out are
   labelled, the one short text left beside the last way out is its label.
+  A text that carries the marker `role: "edge-label"` (below) is the label of the
+  line the marker names, also where another line passes nearer, while the drawing
+  still fits the marker: the two names are one shape each, one line joins them and
+  has no text of its own, and the text stands within the same 64 px of that line.
+  Such labels are counted in the diagram's `declared_labels`.
   Inferred edges are marked in diagram metadata and readable notes.
+- Headings of one kind in one column are of one level, with two exceptions the
+  numbers show. A number that goes deeper stands under the shorter one ("8.1"
+  under "8."). And the heading in the first line of a sheet is the title of the
+  sheet, holding the rest, where the next heading of its kind does not go on from
+  its number: a chapter "8. ..." that has the sheet to itself, with its sections
+  "1. ...", "2. ..." written in the same column and style. The document unit's
+  search text of such a sheet lists the sections under the title too.
+- The first row of a table is its header unless the table has none: a first row
+  with numbers or long texts in it and no fill of its own, headings that run down
+  the side, or a table of items. A table of items is one whose every cell has the
+  same form, a name with a literal value (a number that stands by itself, or a
+  colour code), with no two cells about the same names, and whose first row is not
+  set apart by a fill or by bold: a colour chart, or a list laid out over several
+  columns. Its columns are named by their letters (`A列`, ...; `項目`/`内容` for
+  two). "10 月 | 11 月" over "5 件 | 6 件" is not such a table: the cells of a row
+  share their name, and the first row stays the header.
 - Unresolved line IDs are recorded with sheet names in JSONL and Markdown and
   counted in the completion message. A successful ZIP does not imply all drawing
   relationships have been understood.
@@ -113,6 +134,18 @@ and avoiding editor state changes during batch import.
 CWS and CWS Agent store an optional versioned `semantic` property on drawings,
 table objects and anchor cells. Fields are `version: 1`, `kind`, `regionId`, `role`,
 and optional participant keys, message `from`/`to`/`order`, or `hasHeaders`.
+A flowchart's roles are `node`, `edge` and `edge-label`. The last is written by the
+CWS page itself, on a text the Agent placed as the label of one connector: `from`
+and `to` are the names of the two shapes that connector joins. The Agent's
+operation says so with `branchRelation`; a planned step derives it from the plan's
+branches, and the tool loop takes it from the model after checking that the names
+are one connector of the task in that direction. The page checks the label when
+it applies the batch (exactly that connector exists, the label is within 64 px of
+it, and no line runs through the label or within 4 px of it) and refuses the batch
+otherwise, saying which condition failed; a label that fails keeps no marker.
+Diagrams drawn before
+this, and labels the model did not declare, carry no such marker and are read by
+place as before.
 Cell anchors also store `rowSpan`/`colSpan`; their current position, rather than an
 absolute address in the marker, locates the range. Markers survive cell compaction,
 preview rollback/commit, HTML export and reopen. The public workbook schema includes

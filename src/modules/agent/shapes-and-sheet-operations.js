@@ -878,6 +878,17 @@ function applyCwsAgentAddShapeOp(op) {
   }
   if (op.layoutRole || op.componentId || op.parentShape) image.cwsLayout={role:op.layoutRole,componentId:op.componentId,parentShape:op.parentShape,componentLabelShape:op.componentLabelShape};
   if (op.semantic) image.semantic = { ...op.semantic, source: "cws-agent" };
+  // A label placed for one line says which: the names of the two shapes that
+  // line joins. The check after the batch (validateCwsAgentAppliedBranchGeometry)
+  // refuses the batch unless exactly that line exists and the label stands
+  // beside it, so this is a fact of the drawing as it was made. It is kept on
+  // the label, where the RAG export reads it: a label drawn nearer to another
+  // line is still the label of its own.
+  if (op.branchRelation) {
+    const { fromShape, toShape } = op.branchRelation;
+    image.semantic = { version: 1, kind: "flowchart", regionId: `edge-label:${fromShape}>${toShape}`.slice(0, 160), role: "edge-label",
+      from: fromShape.slice(0, 160), to: toShape.slice(0, 160), source: "cws-agent" };
+  }
 
   state.selected = null;
   state.selectionRange = null;

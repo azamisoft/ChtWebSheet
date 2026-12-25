@@ -105,7 +105,7 @@
       "oneOf": [
         { "properties": { "kind": { "const": "sequence" }, "role": { "enum": ["participant", "lifeline", "message", "message-label", "activation", "fragment"] } } },
         { "properties": { "kind": { "const": "table" }, "role": { "enum": ["table", "header", "data"] } } },
-        { "properties": { "kind": { "const": "flowchart" }, "role": { "enum": ["node", "edge"] } } }
+        { "properties": { "kind": { "const": "flowchart" }, "role": { "enum": ["node", "edge", "edge-label"] } } }
       ]
     },
     "positiveInteger": {

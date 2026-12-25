@@ -3,7 +3,7 @@
 // missing messages or to discard the original text.
 export function normalizeSemantic(value) {
   if (!value || value.version !== 1 || !["sequence", "table", "flowchart"].includes(value.kind)) return null;
-  const roles = { sequence: ["participant", "lifeline", "message", "message-label", "activation", "fragment"], table: ["table", "header", "data"], flowchart: ["node", "edge"] };
+  const roles = { sequence: ["participant", "lifeline", "message", "message-label", "activation", "fragment"], table: ["table", "header", "data"], flowchart: ["node", "edge", "edge-label"] };
   if (!roles[value.kind].includes(value.role) || typeof value.regionId !== "string" || !value.regionId.trim()) return null;
   const result = { version: 1, kind: value.kind, regionId: Array.from(value.regionId).slice(0, 160).join(""), role: value.role };
   for (const key of ["key", "participant", "from", "to"]) if (typeof value[key] === "string") result[key] = Array.from(value[key]).slice(0, 160).join("");
