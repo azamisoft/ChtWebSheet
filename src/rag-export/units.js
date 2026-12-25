@@ -1098,8 +1098,29 @@ export function exportUnits(model, options = {}) {
       search: [doc, ...toc.map((t) => `${doc} ＞ ${t.sheet}${t.header ? `（${t.header}）` : ""}：${t.outline.filter((o) => o.depth <= (t.outline.filter((x) => x.depth === 0).length === 1 ? 1 : 0)).map((o) => o.title).join("、")}`.slice(0, 700))],
       anchor: { sheet_index: -1, sheet: "", rows: [1, 3], cols: [1, 1], range: "" }, meta: { sheets: toc.length, chars: body.length } });
   }
+  assignUnitKeys(units);
   report.units = units.length;
   return { units, report };
+}
+
+/**
+ * Gives every unit its key: where it stands in the document by its names (the sheet, the headings above it, its
+ * kind and its title). The id counts sheets and units, so a sheet or a table added before a unit gives it another
+ * id although nothing in it changed. The key stays, and tells one unit in two versions of a workbook from a new one
+ * (compare.js). Units with the same names are told apart by their order: " #2", " #3".
+ */
+export function assignUnitKeys(units) {
+  const seen = new Map();
+  units.forEach((unit, i) => {
+    const names = unit.type === "document" ? ["document"] : [unit.sheet, ...(unit.path || []), unit.type, unit.title];
+    const base = names.map((name) => String(name ?? "").replace(/\s+/g, " ").trim()).join(" ＞ ");
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    const { id, ...rest } = unit;
+    delete rest.key;
+    units[i] = { id, key: n > 1 ? `${base} #${n}` : base, ...rest };
+  });
+  return units;
 }
 
 /**

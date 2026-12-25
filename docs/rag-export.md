@@ -68,6 +68,87 @@ in memory. `modules/workbook/import-model.js` shares the Excel import adapter wi
 including legacy XLS drawings and strikethrough, while isolating style intern pools
 and avoiding editor state changes during batch import.
 
+## Comparing two versions
+
+A design book that is kept in git is brought into an index by its changes, not as a
+whole. A change counts once it is committed: both versions are read from git, never
+from the folder or a browser, so an edit that is only in the page or not committed
+yet is not part of any version.
+
+```sh
+node scripts/rag-diff.mjs --repo <git folder> --file <path in the repo> [--from <rev>] [--to <rev>] [--language ja] [--json]
+```
+
+`--to` defaults to `HEAD`. Without `--from` (a book that is not in the index yet)
+every unit is added. git cannot say which units changed, because a CWS file keeps its
+workbook as one line of JSON; so both versions are exported and their units compared
+(`src/rag-export/compare.js`, `compareUnits(before, after)`):
+
+- `added`, `removed`: units only one version has.
+- `modified`: the body or the search lines differ. These are indexed again.
+- `relocated`: the same body and search lines at another place (other rows) or with
+  other metadata. The index keeps its text.
+- `unchanged`: a count.
+
+Every unit carries a `key` next to its `id`: the sheet name, the headings above it,
+its kind and its title, joined by ` ＞ ` (`document` for the document unit; units with
+the same names get ` #2`, ` #3` in their order). The `id` counts sheets and units, so
+a sheet or a table added in front gives every unit behind it another `id` although
+nothing in it changed; the `key` stays, and it is what tells one unit in two versions
+from a new one. The `id` and the anchor's `sheet_index` are therefore not compared.
+Renaming a sheet or a heading gives the units under it new keys: they are removed and
+added, and their bodies, which start with those names, differ anyway.
+
+The JSON output also carries the two commits, whether the file has uncommitted
+changes (a note only), and `exporter`: a hash of the files that make the units. Two
+versions can be compared only when the same rules made both. An index that holds the
+units of other rules has to be compared with what it holds, not with an export of its
+commit made now.
+
+## Keeping an index in step with git
+
+`scripts/rag-sync.mjs` brings a Dify knowledge base in line with a design book as it is
+committed. It is the comparison above with the writing added; it keeps no data of its own.
+
+```sh
+DIFY_API_BASE=http://127.0.0.1:8180/v1 DIFY_DATASET_API_KEY=... \
+node scripts/rag-sync.mjs --repo <git folder> --file <path in the repo> [--dataset <knowledge base>] [--to <rev>] [--language ja] [--dry-run] [--check] [--json]
+```
+
+What is where in Dify (`scripts/rag-sync-dify.mjs`, checked against Dify 1.21.0):
+
+| In the export | In Dify |
+|---|---|
+| the git folder | one knowledge base, named after the folder unless `--dataset` says otherwise |
+| a design book | one document, named by its path in the folder, with parent-child chunks |
+| a unit's `body` | a parent chunk: the text handed to the reader |
+| a unit's `search` lines | the child chunks of that parent: what is searched |
+| the commit and the export rules | the document's metadata `git_commit` and `exporter` |
+
+The only thing the index keeps about a book is that version. When it is the book's commit
+(the newest commit that changed the file, so commits to other files do not count) there is
+nothing to do and nothing is read. Otherwise both versions are read from git, compared, and
+only the units that were added, removed or modified are written; a modified unit keeps its
+chunk and gets the new text and the lines that differ.
+
+No list of which chunk belongs to which unit is stored anywhere. Dify keeps a chunk's text
+exactly as given and does not cut what comes in chunk by chunk, so a chunk is found again by
+its text (`src/rag-export/sync-plan.js`, `planSync(units, records, changes)`). The same
+comparison by contents is used on its own when git cannot say what changed: the index was
+made by other export rules, or names a commit the folder does not have.
+
+The version is written last, after the document was read back and holds exactly the units of
+the commit. A run that stopped half-way leaves the old version in place and is finished by
+running it again. `--check` compares the document with the commit even when the versions
+agree, and reports when someone changed it by hand. `--dry-run` prints what would be done.
+A book that is no longer in the commit has its document taken out of the knowledge base.
+
+New units are loaded in bulk: Dify makes the child chunks of a new chunk itself by cutting
+its text at the document's line mark and indexes them together, so a unit goes in as its
+lines joined by that mark and its body is put in its place right after. What Dify made is
+compared with the unit's lines and corrected line by line where it differs. Calls for one
+document go one after another; Dify refuses a change while the previous one is being indexed.
+
 ## Extraction rules and limits
 
 - Hidden sheets/rows/columns/objects and struck cell text are excluded by default.
@@ -174,7 +255,7 @@ a vision model is an optional aid, not a guarantee of the intended meaning.
 ## Verification
 
 ```sh
-node --test scripts/rag-batch.test.mjs scripts/rag-export.test.mjs scripts/rag-recognition.test.mjs scripts/legacy-xls-drawings.test.mjs
+node --test scripts/rag-batch.test.mjs scripts/rag-export.test.mjs scripts/rag-recognition.test.mjs scripts/rag-diff.test.mjs scripts/rag-sync.test.mjs scripts/legacy-xls-drawings.test.mjs
 node scripts/verify-rag-export.mjs /path/to/design.xls /path/to/sketch.html
 node scripts/verify-rag-batch.mjs /path/to/design.xls /path/to/sketch.html
 node scripts/verify-rag-recognition.mjs /path/to/cws-agent
