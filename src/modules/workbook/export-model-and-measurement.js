@@ -41,6 +41,7 @@ import {
   autoFilterDynamicDatePeriodType,
   escapeRegExp,
   normalizeAutoFilterCriterion,
+  isAutoFilterHeaderCell,
 } from "../data/filter-and-text-tools.js";
 import {
   sortCustomListById,
@@ -2743,6 +2744,12 @@ function measureCwsAgentCellTextLayout(sheet,maps,sheetId,measure,report,focus=n
     const css=cellEffectiveCss(sheet,cell);
     const requiredHeight=autoFitCellTextHeight(sheet,{sheetId,measure},cell.row,cell.col,cell,merge)-4+(['top','bottom'].includes(css.verticalAlign)?2:0);
     if(requiredHeight>rect.height+.75) report.issues.push({kind:'cell',name:'R'+cell.row+'C'+cell.col,text,width:rect.width,height:rect.height,requiredHeight});
+    // The filter button stands on the header of a table, so a header that is too
+    // long for its column does not run on over the next cell: it is cut.
+    else if(!cell.excelTextAlignment?.shrinkToFit && css.whiteSpace!=='pre-wrap' && !css.textRotation && isAutoFilterHeaderCell(sheet,cell.row,cell.col)) {
+      const requiredWidth=autoFitCellTextWidth(sheet,{sheetId,measure},cell.row,cell.col,cell);
+      if(requiredWidth-6>rect.width) report.issues.push({kind:'cell',name:'R'+cell.row+'C'+cell.col,text,width:rect.width,height:rect.height,requiredHeight:Math.max(0,requiredHeight),requiredWidth});
+    }
   }
 }
 
@@ -2783,7 +2790,7 @@ function cwsAgentTextIssueFacts(issue) {
     [run.text,run.width,run.height,run.advanceWidth,run.font,run.left-issue.runs[0].left,run.top-issue.runs[0].top])]);
   if (issue.kind==='shape') return JSON.stringify(['shape',issue.text,issue.width,issue.height,issue.requiredHeight,
     issue.preferredWidth,issue.overflowSides,issue.font,issue.padding]);
-  return JSON.stringify(['cell',issue.text,issue.width,issue.height,issue.requiredHeight]);
+  return JSON.stringify(['cell',issue.text,issue.width,issue.height,issue.requiredHeight,issue.requiredWidth]);
 }
 
 // A check of what a task changed is not a check of what the task found. A text

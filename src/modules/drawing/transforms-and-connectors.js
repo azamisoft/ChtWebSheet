@@ -1852,12 +1852,35 @@ function pruneDetachedLineShapeConnectionsForIds(sheet, imageIds) {
 
 import {detour,rotatedBounds,routeFrame} from "./orthogonal-route.js";
 
-function updateConnectedLinesForTargets(sheet, targetIds) {
+// How far the box of a line is from the one it has between the shapes it is
+// attached to, in pixels; null for a line that is attached to nothing.
+function attachedLineBoxDistance(sheet, image) {
+  const connections = isLineShapeObject(image) ? normalizeLineShapeConnections(image.shape?.connections) : null;
+  const box = connections ? imageBoxToPixels(sheet, image) : null;
+  if (!box) return null;
+  const ends = { ...lineEndpointPixelsFromBox(box, normalizeShapeLinePoints(image.shape?.points)) };
+  let attached = false;
+  ["start", "end"].forEach((side) => {
+    const target = connections[side] ? sheet.images?.find((item) => item.id === connections[side].imageId) : null;
+    const point = target ? shapeConnectionPointForSite(sheet, target, connections[side].site) : null;
+    if (!point) return;
+    ends[side] = point;
+    attached = true;
+  });
+  if (!attached) return null;
+  const between = lineBoxAndPointsFromEndpoints(ends.start, ends.end, { shape: image.shape }).box;
+  return Math.max(Math.abs(box.left - between.left), Math.abs(box.top - between.top),
+    Math.abs(box.left + box.width - between.left - between.width), Math.abs(box.top + box.height - between.top - between.height));
+}
+
+// `only` limits the update to one line. A line in `bothEnds` is redrawn at both
+// its ends, not only at the shape that moved.
+function updateConnectedLinesForTargets(sheet, targetIds, { only = "", bothEnds = null } = {}) {
   const targetSet = new Set((targetIds || []).filter(Boolean));
   if (!sheet?.images?.length || !targetSet.size) return 0;
   let updated = 0;
   sheet.images.forEach((image) => {
-    if (!isLineShapeObject(image)) return;
+    if (!isLineShapeObject(image) || (only && image.id !== only)) return;
     const connections = normalizeLineShapeConnections(image.shape?.connections);
     if (!connections) return;
     const touchesTarget = ["start", "end"].some((side) => targetSet.has(connections[side]?.imageId));
@@ -1873,7 +1896,7 @@ function updateConnectedLinesForTargets(sheet, targetIds) {
     let changed = false;
     ["start", "end"].forEach((side) => {
       const connection = connections[side];
-      if (!connection||(!elbow&&!targetSet.has(connection.imageId))) return;
+      if (!connection||(!elbow&&!bothEnds?.has(image.id)&&!targetSet.has(connection.imageId))) return;
       const target = sheet.images?.find((item) => item.id === connection.imageId);
       const point = target ? shapeConnectionPointForSite(sheet, target, connection.site) : null;
       if (!point) return;
@@ -3565,6 +3588,7 @@ export {
   ungroupSelectedShapes,
   ungroupSelectedShapesForSheetGroup,
   unionPixelBoxes,
+  attachedLineBoxDistance,
   updateConnectedLinesForTargets,
   updateLineConnectionPreviewOverlay,
   updateLineHandlePositions,

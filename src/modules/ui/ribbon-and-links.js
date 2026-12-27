@@ -5,6 +5,7 @@ import { openRagExportDialog } from "../../rag-export/dialog.js";
 import { saveAsBaseFileName } from "../workbook/saving-and-export.js";
 import { columnBounds, columnViewportOffset } from "../rendering/column-viewport.js";
 import { recordScope } from "../data/record-operations.js";
+import { tableKey } from "../workbook/table-identity.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $fileSideMenu,
@@ -3175,9 +3176,20 @@ function applyExcelTableStyle(sheet, range, options = {}) {
 
 
 
+// Table names are unique in a workbook, as in Excel: a formula names a table
+// without its sheet. They share the names of defined names too.
+function workbookTableNames(model = state.model) {
+  const names = [...(model?.definedNames || []).map((item) => item?.name)];
+  for (const sheet of model?.sheets || []) for (const table of sheet.tables || []) names.push(table.name, table.displayName);
+  return new Set(names.filter(Boolean).map(tableKey));
+}
+
+
+
 function nextTableName(sheet) {
-  const existing = new Set((sheet.tables || []).map((table) => String(table.name || "").toLowerCase()));
-  let index = (sheet.tables || []).length + 1;
+  const existing = workbookTableNames();
+  for (const table of sheet?.tables || []) for (const name of [table.name, table.displayName]) if (name) existing.add(tableKey(name));
+  let index = (sheet?.tables || []).length + 1;
   while (existing.has(`table${index}`)) index += 1;
   return `Table${index}`;
 }
@@ -3952,6 +3964,7 @@ export {
   loadRibbonDisplayPreferences,
   minimumSheetExtent,
   nextTableName,
+  workbookTableNames,
   normalizeAutoSumFunctionName,
   normalizeDefinedNameRefersTo,
   normalizeEmailHyperlinkUrl,

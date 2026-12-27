@@ -1646,6 +1646,7 @@ function init() {
       getDisplayForCell,
       getCellValidationInfo: cwsAgentCellValidationInfo,
       shapeEvidenceBounds: imageBoxToPixels,
+      cellEvidenceBounds: (sheet, row, col) => rangePixelRect(sheet, { top: row, left: col, bottom: row, right: col }),
       columnName,
       rangeToLabel,
       escapeHtml,

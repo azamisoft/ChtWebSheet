@@ -1141,24 +1141,31 @@ function translateStructuredReferencesForFormulaEngine(formula, model, sheetInde
   if (!model.sheets.some(s => s.tables?.length)) return formula;
   const resolve = structuredReferenceOwner(model, sheetIndex, context);
   return transformTableReferences(formula, (name, spec, qualifier) => {
-    const ref = resolve(name, spec);
+    const ref = resolve(name, spec, qualifier);
     if (!ref) return;
     if (qualifier && tableKey(qualifier) !== tableKey(ref.sheet.name)) return "#REF!";
     return structuredReferenceToA1(spec || "[#Data]", ref, context) || "#REF!";
   }, true);
 }
 
-// Bind both formula tokens and INDIRECT addresses to the same table.
+// Bind both formula tokens and INDIRECT addresses to the same table. Names are
+// unique in a workbook, but older files may hold one name on several sheets: the
+// table of the formula's own sheet is meant then, or else the first one. A table
+// added later never changes what an existing formula reads.
 function structuredReferenceOwner(model, sheetIndex, context) {
   const refs = workbookStructuredTableRefs(model);
   const owners = new Map();
   for (const ref of refs) {
-    for (const name of [ref.name, ref.table.name]) {
-      if (name) owners.set(tableKey(name), ref);
+    for (const name of new Set([ref.name, ref.table.name].filter(Boolean).map(tableKey))) {
+      if (!owners.has(name)) owners.set(name, []);
+      owners.get(name).push(ref);
     }
   }
-  return (name, spec) => {
-    const ref = name ? owners.get(tableKey(name)) : structuredReferenceContextTable(refs, sheetIndex, context);
+  return (name, spec, qualifier = "") => {
+    const named = name ? owners.get(tableKey(name)) || [] : [];
+    const ref = name
+      ? (named.length > 1 && named.find((item) => qualifier ? tableKey(item.sheet.name) === tableKey(qualifier) : item.sheetIndex === sheetIndex)) || named[0]
+      : structuredReferenceContextTable(refs, sheetIndex, context);
     if (!ref || (!spec && (ref.table.pivotSource || ref.table.pivotNative))) return null;
     return ref;
   };

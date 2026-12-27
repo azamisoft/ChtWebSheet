@@ -1,4 +1,6 @@
+import { enteredPercentFormat } from "../formula/numeric-text.js";
 import { recordScope, recordConflict } from "../data/record-operations.js";
+import { tableKey } from "../workbook/table-identity.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   COLUMN_HEADER_HEIGHT,
@@ -199,6 +201,7 @@ import {
   commitDataOperationForSheet,
   ensureSheetSize,
   nextTableName,
+  workbookTableNames,
   normalizeHyperlinkForKind,
   rowHeaderWidthForSheet,
   validateDefinedName,
@@ -976,20 +979,6 @@ function cwsAgentSingleCharacter(value, fallback = "") {
 
 
 
-function cwsAgentTableName(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return "";
-  let name = raw
-    .replace(/\s+/g, "_")
-    .replace(/[^A-Za-z0-9_]/g, "_")
-    .replace(/^([^A-Za-z_])/, "_$1")
-    .slice(0, 120);
-  name = name.replace(/_+/g, "_").replace(/^_+$/g, "");
-  return name || "";
-}
-
-
-
 function cwsAgentTableStyle(value) {
   const text = String(value ?? "").trim();
   if (!text) return "TableStyleMedium2";
@@ -1007,15 +996,18 @@ function cwsAgentTableStyle(value) {
 
 
 
+// A name that is taken is refused, not changed: the formulas the model writes
+// next name the table as it was asked for, and would read the other one. The
+// message is what the model reads, so it says where the name is and what to do.
 function cwsAgentUniqueTableName(sheet, preferredName = "") {
-  const existing = new Set((sheet?.tables || []).map((table) => String(table.displayName || table.name || "").toLowerCase()));
-  const base = preferredName || nextTableName(sheet);
-  if (!existing.has(base.toLowerCase())) return base;
-  for (let index = 2; index < 10000; index += 1) {
-    const candidate = `${base}_${index}`;
-    if (!existing.has(candidate.toLowerCase())) return candidate;
+  if (!preferredName) return nextTableName(sheet);
+  const wanted = tableKey(preferredName);
+  const owner = state.model.sheets.find((item) => (item.tables || []).some((table) =>
+    [table.name, table.displayName].some((name) => name && tableKey(name) === wanted)));
+  if (owner || workbookTableNames().has(wanted)) {
+    throw new Error(`テーブル名「${preferredName}」は${owner ? `シート「${owner.name}」のテーブル` : "名前の定義"}で使われています。テーブル名はブック全体で重複できません。別の名前を付け、数式でもその名前を使ってください。`);
   }
-  return nextTableName(sheet);
+  return preferredName;
 }
 
 
@@ -2405,6 +2397,15 @@ function cwsAgentCoerceInputForCell(sheet, row, col, value) {
   const cell = sheet?.cells?.[cellKey(row, col)] || null;
   const existingFormat = String(cell?.numFmt || "");
   const header = cwsAgentNearestColumnHeaderText(sheet, row, col);
+  // The heading decides how a number is written only where the column has none
+  // yet; a number written over, or the one beside it, shows how it is done here.
+  const columnNumber = [row, row - 1, row + 1].map((at) => sheet?.cells?.[cellKey(at, col)]).find((item) => typeof item?.raw === "number");
+  if (formatted.percent && !formatted.currency) {
+    // As for typed input, "12%" is 0.12 shown as a percentage.
+    const entered = enteredPercentFormat(String(value).trim()) || "0%", column = String(columnNumber?.numFmt || "");
+    return { content: formatted.number, numFmt: column.includes("%") && column.length >= entered.length ? column : entered };
+  }
+  if (columnNumber && !formatted.currency) return { content: formatted.number, numFmt: String(columnNumber.numFmt || "") };
   const currency = formatted.currency || currencySymbol(existingFormat) || (cwsAgentLooksLikeCurrencyHeader(header) ? "¥" : "");
   const shouldCoerce = typeof content !== "number" || currencySymbol(existingFormat) || cwsAgentLooksLikeNumericHeader(header);
   if (!shouldCoerce) return { content, numFmt: "" };
@@ -3632,7 +3633,6 @@ export {
   cwsAgentSingleCharacter,
   cwsAgentSmallText,
   cwsAgentSortDirection,
-  cwsAgentTableName,
   cwsAgentTableStyle,
   cwsAgentTextToColumnsColumnFormat,
   cwsAgentTextToColumnsColumnFormats,

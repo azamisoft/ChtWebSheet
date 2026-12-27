@@ -15,6 +15,13 @@ export function tableIdentifier(value) {
     .slice(0, 255)
     .join("");
 }
+// The name a request gives a table, made legal, or "" when it has no letter or
+// digit. Letters of any script stay, so "受注Table" and "集計Table" are two
+// names. The server has the same rule: cws_agent_table_name() of the Agent's API.
+export function requestedTableName(value) {
+  const text = String(value ?? "").trim();
+  return /[\p{L}\p{N}]/u.test(text) ? tableIdentifier(text.replace(/\s+/g, "_")) : "";
+}
 export function uniqueTableIdentifier(value, used) {
   const base = tableIdentifier(value);
   let name = base;

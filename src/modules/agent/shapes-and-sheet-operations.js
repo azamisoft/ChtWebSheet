@@ -2,7 +2,7 @@ import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels 
 import { assertStructureWritable } from "../workbook/write-policy.js";
 import {detachCopiedSheet} from "../workbook/pivot-dependencies.js";
 import { registerDeclaredTable } from "./declared-table-ranges.js";
-import { cwsApplyExistingShapeEdit } from './existing-shape-model.js';
+import { cwsApplyExistingShapeEdit, cwsFollowAttachedLines } from './existing-shape-model.js';
 // Feature module; shared bindings are imported explicitly.
 import {
   $formulaInput,
@@ -79,6 +79,7 @@ import {
   shapeDescriptorForType,
 } from "../drawing/shape-rendering.js";
 import {
+  attachedLineBoxDistance,
   refreshShapeSource,
   setImagePixelBox,
   updateConnectedLinesForTargets,
@@ -804,6 +805,34 @@ function applyCwsAgentDataTableOp(op) {
 
 
 
+// Lines an edit gave a box away from the shapes they are attached to. A list
+// that moves box, line and box in turn passes through that state, and the move
+// of the second box would otherwise bring back only its own end of the line.
+const linesOffTheirShapes = new Set();
+// The margin around the stroke of a line, which a reader of its box may or may
+// not have counted, and the rounding of whoever worked the box out.
+const ATTACHED_LINE_BOX_TOLERANCE_PX = 16;
+
+function followShapeEdit(sheet, image) {
+  if (!image.shape?.connections) {
+    updateConnectedLinesForTargets(sheet, [image.id], { bothEnds: linesOffTheirShapes });
+    (sheet.images || []).forEach((line) => {
+      if (Object.values(line.shape?.connections || {}).some((end) => end?.imageId === image.id)) linesOffTheirShapes.delete(line.id);
+    });
+    return;
+  }
+  // A box that is the one between its shapes means the line that joins them.
+  const distance = attachedLineBoxDistance(sheet, image);
+  if (distance === null) return;
+  if (distance > ATTACHED_LINE_BOX_TOLERANCE_PX) {
+    linesOffTheirShapes.add(image.id);
+    return;
+  }
+  const ends = Object.values(image.shape.connections).map((end) => end?.imageId);
+  updateConnectedLinesForTargets(sheet, ends, { only: image.id, bothEnds: new Set([image.id]) });
+  linesOffTheirShapes.delete(image.id);
+}
+
 function applyCwsAgentExistingShapeEditOp(op) {
   const sheet = state.model?.sheets?.[op.sheetIndex];
   if (!sheet || !ensureSheetProtectionPermission(sheet, 'allowEditObjects', '保護されたシートでは図形を編集できません。')) throw new Error('図形は保護されています。');
@@ -812,7 +841,7 @@ function applyCwsAgentExistingShapeEditOp(op) {
     setBounds:(sheet,image,bounds)=>setImagePixelBox(sheet,image,bounds,{roundPixels:false})});
   if (op.type !== 'removeShape') {
     refreshShapeSource(image);
-    if(op.bounds) updateConnectedLinesForTargets(sheet,[image.id]);
+    if(op.bounds) cwsFollowAttachedLines(sheet,()=>followShapeEdit(sheet,image));
   }
   else setSelectedImageIds([]);
   pushHistory({sheetIndex:op.sheetIndex,sheetBefore,sheetAfter:captureSheetForHistory(sheet),label:`${image.name || '図形'} CWS Agent 編集`});

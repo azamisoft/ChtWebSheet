@@ -1,4 +1,5 @@
 import { cwsNormalizeExistingShapeEdit, cwsExistingShapeEditTarget } from './existing-shape-model.js';
+import { requestedTableName } from "../workbook/table-identity.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   CWS_AGENT_BORDER_PRESETS,
@@ -77,7 +78,6 @@ import {
   cwsAgentSheetProtectionOptions,
   cwsAgentSheetViewMode,
   cwsAgentSmallText,
-  cwsAgentTableName,
   cwsAgentTableStyle,
   cwsAgentTextToColumnsDestinationForOp,
   cwsAgentTextToColumnsOptions,
@@ -305,7 +305,7 @@ function normalizeCwsAgentCreateTableOp(op, index) {
     type: "createTable",
     ...range,
     hasHeaders,
-    name: cwsAgentTableName(op?.name ?? op?.tableName ?? op?.displayName),
+    name: requestedTableName(op?.name ?? op?.tableName ?? op?.displayName),
     showFilterButton: cwsAgentOptionalBoolean(op?.showFilterButton ?? op?.filterButton ?? op?.filters, true),
     style: cwsAgentTableStyle(op?.style ?? op?.tableStyle),
   };
