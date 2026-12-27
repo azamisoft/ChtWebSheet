@@ -8,6 +8,11 @@
 // units changed: a CWS file keeps its workbook as one line of JSON. So both versions are exported and their units
 // compared (src/rag-export/compare.js): added, removed, modified (to be indexed again), relocated (the same text at
 // another place). Only the units named there need to go to an index that holds the --from version.
+//
+// The file may also be a ChtWebDoc document (a CWD HTML or CWD JSON): it is told by what it holds, and its units are
+// made by ChtWebDoc's own export (its scripts/rag-units.mjs, in the folder CHTWEBDOC_HOME names, by default the
+// folder ChtWebDoc beside this one). Units of either product have a key, a body and search lines; everything after
+// the export is the same for both.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -42,25 +47,60 @@ export function uncommitted(repo, file) {
   return git(repo, ["status", "--porcelain", "--", file]).trim() !== "";
 }
 
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** Which product wrote a file: "cwd" for a ChtWebDoc document (CWD HTML or CWD JSON), "cws" for a ChtWebSheet workbook. */
+export function kindOf(name, content) {
+  if (/data-cwd-format="CWD_HTML"|<meta name="cwd:format" content="CWD_HTML">/.test(String(content).slice(0, 8192))) return "cwd";
+  return /\.cwd(\.json)?$/i.test(name) ? "cwd" : "cws";
+}
+
+/** The kind of the file as committed at a commit; null when the commit has no such file. */
+export function kindAt(repo, file, commit) {
+  const name = file.split(path.sep).join("/");
+  return fileAt(repo, name, commit) ? kindOf(name, git(repo, ["show", `${commit}:${name}`])) : null;
+}
+
+/** ChtWebDoc's command that makes the units of a document. */
+function cwdUnits(args, input) {
+  const home = process.env.CHTWEBDOC_HOME || path.join(here, "..", "..", "ChtWebDoc");
+  const script = path.join(home, "scripts", "rag-units.mjs");
+  if (!fs.existsSync(script)) throw new Error(`a ChtWebDoc document needs ChtWebDoc's export: ${script} is not there (CHTWEBDOC_HOME names the ChtWebDoc folder)`);
+  try { return execFileSync(process.execPath, [script, ...args], { input: input ?? "", encoding: "utf8", maxBuffer: 1 << 30, stdio: ["pipe", "pipe", "pipe"] }); }
+  catch (error) { throw new Error(`ChtWebDoc's export failed: ${String(error.stderr || error.message).trim().split("\n").pop()}`); }
+}
+
+const exporters = new Map();
+
 /**
  * What the export rules are, as one value: the hash of the files that make the units. Units of two versions can be
  * compared only when the same rules made both; an index that holds units of other rules has to be compared with
- * what it holds, not with an export of its commit made now.
+ * what it holds, not with an export of its commit made now. kind: "cws" (a workbook) or "cwd" (a document).
  */
-export function exporterId() {
-  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "rag-export");
-  const hash = createHash("sha256");
-  for (const name of ["units.js", "recognition.js", "messages.js", "export.js"]) hash.update(name).update("\0").update(fs.readFileSync(path.join(dir, name))).update("\0");
-  return hash.digest("hex");
+export function exporterId(kind = "cws") {
+  if (exporters.has(kind)) return exporters.get(kind);
+  let id;
+  if (kind === "cwd") id = cwdUnits(["--id"]).trim();
+  else {
+    const dir = path.join(here, "..", "src", "rag-export");
+    const hash = createHash("sha256");
+    for (const name of ["units.js", "recognition.js", "messages.js", "export.js"]) hash.update(name).update("\0").update(fs.readFileSync(path.join(dir, name))).update("\0");
+    id = hash.digest("hex");
+  }
+  exporters.set(kind, id);
+  return id;
 }
 
 /** The units of the file as committed at a commit, as the export writes them; null when the commit has no such file. */
 export function unitsAt({ repo, file, commit, language = "ja" }) {
   const name = file.split(path.sep).join("/");
   if (!fileAt(repo, name, commit)) return null;
-  const model = modelFromHtml(git(repo, ["show", `${commit}:${name}`]));
-  const exported = createRagExport(model, { baseName: ragBaseName(name), language });
-  return exported.files[0].content.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const content = git(repo, ["show", `${commit}:${name}`]);
+  const lines = kindOf(name, content) === "cwd"
+    ? cwdUnits(["--name", name, "--language", language], content)
+    : createRagExport(modelFromHtml(content), { baseName: ragBaseName(name), language }).files[0].content;
+  // A unit with nothing to search for (a picture nothing describes) cannot be found, and is not indexed.
+  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((unit) => (unit.search || []).some((line) => String(line).trim()));
 }
 
 /** The changes of one file between two commits (from: null for a file that is not indexed yet). */
@@ -72,7 +112,7 @@ export function diffRevisions({ repo, file, from = null, to = "HEAD", language =
   if (!after && !before) throw new Error(`${file} is in neither commit`);
   const changes = compareUnits(before || [], after || []);
   return {
-    file: file.split(path.sep).join("/"), doc: ragBaseName(file), language, exporter: exporterId(),
+    file: file.split(path.sep).join("/"), doc: ragBaseName(file), language, exporter: exporterId(kindAt(repo, file, after ? toCommit : fromCommit)),
     from: fromCommit, to: toCommit, uncommitted: uncommitted(repo, file),
     summary: { added: changes.added.length, removed: changes.removed.length, modified: changes.modified.length, relocated: changes.relocated.length, unchanged: changes.unchanged },
     ...changes,

@@ -5,16 +5,21 @@
 //   one parent chunk     per unit: its body, the text handed to the reader
 //   one child chunk      per search line of the unit: what is searched
 //   the document's metadata `git_commit` and `exporter`: which version of the book the chunks are
+//   the document's metadata `project`, `book` and `title`: the book's card (src/rag-export/book-card.js), by which a
+//                        search is kept to one project or one book of a knowledge base that holds many
 //
 // Dify keeps a chunk's text as it is given and cuts nothing that comes in chunk by chunk, so a unit stays one chunk.
 // It keeps nothing else about a chunk: a chunk is found again by its text (src/rag-export/sync-plan.js).
 // Checked against Dify 1.21.0. Calls for one document go one after another: Dify refuses a change to a document
 // while another change to it is being indexed.
 
+import { CARD_FIELDS } from "../src/rag-export/book-card.js";
+
 /** Never in a text: the marks the document's chunking rule cuts at. Only the tool's own bulk loading uses them. */
 export const UNIT_MARK = "⟦unit⟧";
 export const LINE_MARK = "⟦line⟧";
 export const VERSION_FIELDS = ["git_commit", "exporter"];
+export { CARD_FIELDS };
 /**
  * How many search lines a search inside Dify takes from a knowledge base this tool makes. A workflow's knowledge
  * search - and so an application's MCP server - takes what the knowledge base itself says, whatever Top K the search
@@ -89,7 +94,8 @@ export class DifyIndex {
     const found = (await this.pages(`/datasets/${datasetId}/documents?keyword=${encodeURIComponent(name)}`)).find((item) => item.name === name);
     if (!found) return null;
     const value = (field) => (found.doc_metadata || []).find((item) => item.name === field)?.value || null;
-    return { id: found.id, name: found.name, form: found.doc_form, version: { commit: value("git_commit"), exporter: value("exporter") } };
+    return { id: found.id, name: found.name, form: found.doc_form, version: { commit: value("git_commit"), exporter: value("exporter") },
+      card: Object.fromEntries(CARD_FIELDS.map((field) => [field, value(field)])) };
   }
 
   /** A new, empty document for a book. Its one chunk is a placeholder, which is no unit and goes with the first sync. */
@@ -182,15 +188,29 @@ export class DifyIndex {
     await this.call("DELETE", `/datasets/${datasetId}/documents/${documentId}/segments/${recordId}/child_chunks/${lineId}`);
   }
 
-  /** Writes which version of the book the document's chunks are. The fields are made in the knowledge base when missing. */
-  async setVersion(datasetId, documentId, { commit, exporter }) {
+  /** Writes values into the document's metadata, in one call. The fields are made in the knowledge base when missing; a field with no value is left as it is. */
+  async setFields(datasetId, documentId, values) {
+    const wanted = Object.entries(values).filter(([, value]) => value !== undefined && value !== null && value !== "");
     let fields = (await this.call("GET", `/datasets/${datasetId}/metadata`)).doc_metadata || [];
-    for (const name of VERSION_FIELDS) {
+    for (const [name] of wanted) {
       if (!fields.some((field) => field.name === name)) fields = [...fields, await this.call("POST", `/datasets/${datasetId}/metadata`, { type: "string", name })];
     }
     const id = (name) => fields.find((field) => field.name === name).id;
     await this.call("POST", `/datasets/${datasetId}/documents/metadata`, { operation_data: [{ document_id: documentId, partial_update: true,
-      metadata_list: [{ id: id("git_commit"), name: "git_commit", value: commit }, { id: id("exporter"), name: "exporter", value: exporter }] }] });
+      metadata_list: wanted.map(([name, value]) => ({ id: id(name), name, value: String(value) })) }] });
+  }
+
+  /**
+   * Writes which version of the book the document's chunks are and, with it, the book's card (src/rag-export/book-card.js):
+   * the version is written last, and the card is of that version.
+   */
+  async setVersion(datasetId, documentId, { commit, exporter, card = {} }) {
+    await this.setFields(datasetId, documentId, { ...Object.fromEntries(CARD_FIELDS.map((field) => [field, card[field]])), git_commit: commit, exporter });
+  }
+
+  /** Writes the card alone: for a book whose chunks are of the right version and were put in before books had cards. */
+  async setCard(datasetId, documentId, card) {
+    await this.setFields(datasetId, documentId, Object.fromEntries(CARD_FIELDS.map((field) => [field, card[field]])));
   }
 
   async removeDocument(datasetId, documentId) {

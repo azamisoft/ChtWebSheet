@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { exportUnits, assignUnitKeys } from "../src/rag-export/units.js";
 import { compareUnits } from "../src/rag-export/compare.js";
-import { diffRevisions, unitsAt, commitOf, exporterId } from "./rag-diff.mjs";
+import { diffRevisions, unitsAt, commitOf, exporterId, kindOf } from "./rag-diff.mjs";
 
 const SIDE = { style: "solid", width: 1 };
 const BOX = { left: SIDE, right: SIDE, top: SIDE, bottom: SIDE };
@@ -171,4 +171,49 @@ test("the command prints the changes, or all of them as JSON", () => {
   const odd = run("--repo", repo, "--file", FILE, "--what");
   assert.equal(odd.status, 1);
   assert.match(odd.stderr, /unknown argument --what/);
+});
+
+// ---------------------------------------------------------------- a ChtWebDoc document
+
+// Its units are made by ChtWebDoc's own export, in the folder beside this one; without that folder there is
+// nothing to test here.
+const cwdHome = process.env.CHTWEBDOC_HOME || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "ChtWebDoc");
+const hasCwd = fs.existsSync(path.join(cwdHome, "scripts", "rag-units.mjs"));
+const para = (text, attrs = {}) => ({ type: "paragraph", attrs, ...(text ? { content: [{ type: "text", text }] } : {}) });
+const cells = (type, values) => ({ type: "table_row", content: values.map((v) => ({ type, content: [para(v)] })) });
+const cwdDoc = (rows, tail = []) => ({ format: "CWD_JSON", schemaVersion: 1, id: "doc-1", metadata: { title: "本物らしさ", createdAt: "2026-12-26T00:00:00.000Z", updatedAt: "2026-12-26T00:00:00.000Z" },
+  sections: [{ id: "s1", content: [para("水彩", { level: 1 }), para("滲みは紙の水分に比例して広がる。"),
+    para("定数", { level: 2 }), { type: "table", content: [cells("table_header", ["定数", "値"]), ...rows.map((r) => cells("table_cell", r))] }, ...tail] }] });
+const DOC = "設計/本物らしさ.html";
+const cwdHtml = (model) => `<!doctype html>\n<html lang="ja" data-cwd-format="CWD_HTML" data-cwd-schema-version="1"><head><meta charset="utf-8"><meta name="cwd:format" content="CWD_HTML"><title>t</title></head><body><script id="webdoc-model" type="application/json">${JSON.stringify(model).replace(/</g, "\\u003c")}</script></body></html>\n`;
+
+test("a file is told a ChtWebDoc document by what it holds", () => {
+  assert.equal(kindOf("a.html", cwdHtml({})), "cwd");
+  assert.equal(kindOf("a.html", html(first())), "cws");
+  assert.equal(kindOf("a.cwd.json", "{}"), "cwd");
+});
+
+test("two commits of a ChtWebDoc document are compared as the units of its own export", { skip: hasCwd ? false : "ChtWebDoc is not beside this folder" }, () => {
+  // The model is whatever ChtWebDoc itself writes: take an empty document from it and put the content in.
+  const made = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import {createDocument} from ${JSON.stringify(path.join(cwdHome, "src", "model.js"))}; process.stdout.write(JSON.stringify(createDocument("本物らしさ")));`], { encoding: "utf8" }));
+  const write = (rows, tail, message) => {
+    const model = structuredClone(made);
+    model.sections[0].content = cwdDoc(rows, tail).sections[0].content;
+    fs.writeFileSync(path.join(repo, DOC), cwdHtml(model));
+    git("add", "-A"); git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD").trim();
+  };
+  const d1 = write([["BLEED_RATE", "0.35"], ["DRY_TIME", "12 s"]], [], "a document");
+  const d2 = write([["EDGE_DARKEN", "0.2"], ["BLEED_RATE", "0.40"], ["DRY_TIME", "12 s"]], [para("確かめ方", { level: 2 }), para("参照画像と並べて比べる。")], "a row in front, a value changed, a part added");
+  const units = unitsAt({ repo, file: DOC, commit: d1 });
+  assert.deepEqual(units.map((u) => u.key), ["document", "セクション 1 ＞ 水彩 ＞ section ＞ 水彩", "セクション 1 ＞ 水彩 ＞ 定数 ＞ table ＞ 表 1 ＞ BLEED_RATE", "セクション 1 ＞ 水彩 ＞ 定数 ＞ table ＞ 表 1 ＞ DRY_TIME"]);
+  const result = diffRevisions({ repo, file: DOC, from: d1, to: d2 });
+  assert.equal(result.exporter, exporterId("cwd"));
+  assert.notEqual(result.exporter, exporterId());
+  assert.deepEqual(result.added.map((u) => u.key), ["セクション 1 ＞ 水彩 ＞ 定数 ＞ table ＞ 表 1 ＞ EDGE_DARKEN", "セクション 1 ＞ 水彩 ＞ 確かめ方 ＞ section ＞ 確かめ方"]);
+  assert.deepEqual(result.modified.map((c) => c.key), ["document", "セクション 1 ＞ 水彩 ＞ 定数 ＞ table ＞ 表 1 ＞ BLEED_RATE"]);
+  // The row that only moved down is the same unit at another place.
+  assert.deepEqual(result.relocated.map((c) => c.key), ["セクション 1 ＞ 水彩 ＞ 定数 ＞ table ＞ 表 1 ＞ DRY_TIME"]);
+  assert.deepEqual(result.removed, []);
 });

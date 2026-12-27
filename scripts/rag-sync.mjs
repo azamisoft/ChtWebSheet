@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Brings the index (a Dify knowledge base) in line with a design book as it is committed in git.
+// Brings the index (a Dify knowledge base) in line with a design book as it is committed in git: a ChtWebSheet
+// workbook, or a ChtWebDoc document (see rag-diff.mjs).
 //
 //   DIFY_API_BASE=http://127.0.0.1:8180/v1 DIFY_DATASET_API_KEY=… \
 //   node scripts/rag-sync.mjs --repo <git folder> --file <path in the repo> [--dataset <knowledge base>] [--to <rev>]
@@ -9,6 +10,11 @@
 // that is the book's commit, there is nothing to do. When it is not, the two versions are read from git and compared
 // unit by unit (scripts/rag-diff.mjs), and only the units that were added, removed or modified are written.
 // Nothing else is kept anywhere: a chunk is found again by its text (src/rag-export/sync-plan.js).
+//
+// With its version a book gets its card (src/rag-export/book-card.js): the project it is of (the folder it lies in),
+// its path and its title, made from the book itself. By them a reader of a knowledge base that holds many books
+// keeps a search to one project or one book. A book that was put in before books had cards gets its card on the
+// next run; its chunks are not touched for that.
 //
 // A change counts once it is committed: the book is read from git, never from the folder or a browser. The version
 // is written last, after the index was read back and holds exactly the units of the commit; a run that stopped
@@ -20,9 +26,10 @@
 // says 10; --search-lines sets it on one that is already there, and a run tells when it is lower.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { cardOf, sameCard } from "../src/rag-export/book-card.js";
 import { compareUnits } from "../src/rag-export/compare.js";
 import { linesOf, planLines, planSync } from "../src/rag-export/sync-plan.js";
-import { commitOf, exporterId, fileAt, lastCommitOf, uncommitted, unitsAt } from "./rag-diff.mjs";
+import { commitOf, exporterId, fileAt, kindAt, lastCommitOf, uncommitted, unitsAt } from "./rag-diff.mjs";
 import { DifyIndex, SEARCH_LINES } from "./rag-sync-dify.mjs";
 
 const LANGUAGES = { ja: "Japanese", zh: "Chinese", en: "English" };
@@ -38,16 +45,18 @@ export const REPLACE_ABOVE = 4;
 
 /**
  * One book. index: a DifyIndex (or anything with its methods). Returns what was found and done:
- * {file, dataset, from, to, exporter, action, git, compared, plan, replaced, note, drift, verified, uncommitted, searchLines}
+ * {file, dataset, from, to, exporter, action, git, compared, plan, replaced, note, drift, verified, uncommitted, searchLines, card}
+ * card: "written" when the book's card was written anew (with the version, or alone), "planned" in a dry run; absent when it stood.
  * searchLines: {now, set}: what the knowledge base says a search inside Dify takes from it, and whether this run set it.
  * replaced: the keys of the units put in anew because most of their lines differed (their text may be the same).
  * action: "current" (nothing to do), "added", "updated", "planned" (dry run), "removed", "absent".
  */
 export async function syncBook({ repo, file, to = "HEAD", language = "ja", dataset: datasetName, index, dryRun = false, check = false, searchLines = null }) {
   const name = file.split(path.sep).join("/");
-  const exporter = exporterId();
   const present = fileAt(repo, name, commitOf(repo, to));
   const target = present ? lastCommitOf(repo, name, to) : null;
+  // A workbook and a document are exported by different rules, each product's own.
+  const exporter = exporterId(present ? kindAt(repo, name, target) : "cws");
   const dataset = await index.dataset(datasetName, { create: present && !dryRun });
   let doc = dataset ? await index.document(dataset.id, name) : null;
   const result = { file: name, dataset: datasetName, from: doc?.version.commit || null, to: target, exporter, uncommitted: uncommitted(repo, name) };
@@ -63,9 +72,16 @@ export async function syncBook({ repo, file, to = "HEAD", language = "ja", datas
     return { ...result, action: doc ? (dryRun ? "planned" : "removed") : "absent", removeDocument: Boolean(doc) };
   }
   if (doc && doc.form !== "hierarchical_model") throw new Error(`the document ${name} in ${datasetName} was not made by this tool (its chunks are not parent-child)`);
-  if (doc && doc.version.commit === target && doc.version.exporter === exporter && !check) return { ...result, action: "current" };
+  const current = Boolean(doc) && doc.version.commit === target && doc.version.exporter === exporter;
+  if (current && !check && sameCard(doc.card, name)) return { ...result, action: "current" };
 
   const units = unitsAt({ repo, file: name, commit: target, language });
+  const card = cardOf(name, units);
+  if (current && !check) {
+    // The chunks are of this version and the card is not: only the card is written.
+    if (!dryRun) await index.setCard(dataset.id, doc.id, card);
+    return { ...result, action: "current", card: dryRun ? "planned" : "written" };
+  }
   // git says what changed only when the index names the commit it holds, these export rules made it, and git has it.
   let changes = null;
   let compared = "the book is not in the index yet";
@@ -85,6 +101,7 @@ export async function syncBook({ repo, file, to = "HEAD", language = "ja", datas
       linesAdded: lineCount(plan.lines, "add") + plan.create.reduce((n, unit) => n + linesOf(unit).length, 0), linesRemoved: lineCount(plan.lines, "remove") },
     changed: { create: plan.create.map((unit) => unit.key), update: plan.update.map((item) => item.unit.key), lines: plan.lines.map((item) => item.unit.key), remove: plan.remove.map((record) => record.text.slice(0, 80)) },
   });
+  if (doc && !sameCard(doc.card, name, card.title)) result.card = dryRun ? "planned" : "written";
   if (dryRun) return { ...result, action: "planned" };
 
   // A line is a call to add it and a call to take the old one out, and the index takes its time over each (Dify
@@ -112,14 +129,14 @@ export async function syncBook({ repo, file, to = "HEAD", language = "ja", datas
   if (after.keep !== units.length || after.remove.length) {
     throw new Error(`after the sync the index does not hold the units of ${target.slice(0, 7)}: missing ${after.create.length}, extra ${after.remove.length}, with other lines ${after.lines.length}. The version was not written; run it again.`);
   }
-  await index.setVersion(dataset.id, doc.id, { commit: target, exporter });
-  return { ...result, action: isNew ? "added" : "updated", verified: { units: units.length, lines: units.reduce((n, unit) => n + linesOf(unit).length, 0) } };
+  await index.setVersion(dataset.id, doc.id, { commit: target, exporter, card });
+  return { ...result, action: isNew ? "added" : "updated", ...(isNew ? { card: "written" } : {}), verified: { units: units.length, lines: units.reduce((n, unit) => n + linesOf(unit).length, 0) } };
 }
 
 function report(result) {
   const head = `${result.file}  ${result.from ? result.from.slice(0, 7) : "(not indexed)"} -> ${result.to ? result.to.slice(0, 7) : "(not in the commit)"}  exporter ${result.exporter.slice(0, 12)}  index ${result.dataset}`;
   const lines = [head];
-  if (result.action === "current") lines.push("the index holds this version: nothing to do");
+  if (result.action === "current") lines.push(result.card ? `the index holds this version; its card (project, book, title) ${result.card === "planned" ? "would be" : "was"} written, no chunk touched` : "the index holds this version: nothing to do");
   else if (result.action === "absent") lines.push("the book is neither in the commit nor in the index");
   else if (result.action === "removed") lines.push("the book is not in the commit: its document was taken out of the index");
   else if (result.removeDocument) lines.push("the book is not in the commit: its document would be taken out of the index");

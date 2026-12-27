@@ -15,7 +15,8 @@ import { exportUnits } from "../src/rag-export/units.js";
 import { compareUnits } from "../src/rag-export/compare.js";
 import { linesOf, planLines, planSync } from "../src/rag-export/sync-plan.js";
 import { exporterId } from "./rag-diff.mjs";
-import { DifyIndex, LINE_MARK, UNIT_MARK } from "./rag-sync-dify.mjs";
+import { cardOf, projectOf, sameCard, titleOf } from "../src/rag-export/book-card.js";
+import { CARD_FIELDS, DifyIndex, LINE_MARK, UNIT_MARK, VERSION_FIELDS } from "./rag-sync-dify.mjs";
 import { syncBook, report, REPLACE_ABOVE } from "./rag-sync.mjs";
 
 // ---------------------------------------------------------------- the plan
@@ -186,7 +187,10 @@ class FakeDify {
   index(options = {}) { return new DifyIndex({ base: "http://dify/v1", key: this.key, fetch: this.fetch, wait: async () => {}, ...options }); }
   /** What the document holds, as texts: [[text, [line, …]], …] in the order of the texts. */
   held(name) { return this.doc(name).segments.map((s) => [s.content, s.child_chunks.map((c) => c.content).sort()]).sort((a, b) => (a[0] < b[0] ? -1 : 1)); }
-  version(name) { const d = this.doc(name); const ds = this.datasets.find((item) => item.documents.includes(d)); return Object.fromEntries(ds.fields.map((f) => [f.name, d.values[f.id]])); }
+  fields(name) { const d = this.doc(name); const ds = this.datasets.find((item) => item.documents.includes(d)); return Object.fromEntries(ds.fields.map((f) => [f.name, d.values[f.id]])); }
+  version(name) { const all = this.fields(name); return Object.fromEntries(VERSION_FIELDS.filter((f) => f in all).map((f) => [f, all[f]])); }
+  /** The book's card, as the document's metadata says it. */
+  card(name) { const all = this.fields(name); return Object.fromEntries(CARD_FIELDS.filter((f) => all[f] !== undefined).map((f) => [f, all[f]])); }
 }
 const wanted = (units) => units.map((u) => [u.body, linesOf(u).sort()]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
 
@@ -245,6 +249,9 @@ test("a book that is not in the index is put in whole: a chunk per unit, a child
   assert.deepEqual(dify.datasets.map((d) => d.name), ["books"]);
   assert.deepEqual(dify.held(FILE), wanted(unitsOf(first())));
   assert.deepEqual(dify.version(FILE), { git_commit: c1, exporter: exporterId() });
+  // With the version the book's card: the folder it lies in is its project, its path says which book, and its title is what its units begin with.
+  assert.deepEqual([dify.card(FILE), result.card], [{ project: "設計", book: FILE, title: unitsOf(first())[0].doc }, "written"]);
+  assert.ok(unitsOf(first()).every((unit) => unit.body.startsWith(dify.card(FILE).title)));
   assert.equal(dify.doc(FILE).form, "hierarchical_model");
   // The marks are in no text that stays, and the version is the last thing written.
   assert.ok(!JSON.stringify(dify.held(FILE)).includes(LINE_MARK) && !JSON.stringify(dify.held(FILE)).includes(UNIT_MARK));
@@ -268,6 +275,51 @@ test("when the index holds the book's commit nothing is read or written, whateve
   // The version written is the commit that changed the book, also when newer commits are there at the first sync.
   const late = new FakeDify();
   assert.deepEqual([(await sync(repo, late)).to, late.version(FILE).git_commit], [c1, c1]);
+});
+
+test("a book gets its card with its version; one put in before books had cards gets it on the next run, and no chunk is touched", async () => {
+  const { repo, commit } = folder();
+  const c1 = commit(first(), "first");
+  const dify = new FakeDify();
+  await sync(repo, dify);
+  const card = dify.card(FILE);
+  // As it was before books had cards: the version is there, the card is not.
+  const d = dify.doc(FILE), fields = dify.datasets[0].fields;
+  for (const field of fields.filter((f) => CARD_FIELDS.includes(f.name))) delete d.values[field.id];
+  dify.datasets[0].fields = fields.filter((f) => !CARD_FIELDS.includes(f.name));
+  assert.deepEqual([dify.card(FILE), dify.version(FILE).git_commit], [{}, c1]);
+  const before = JSON.stringify(d.segments);
+  dify.calls = [];
+  const planned = await sync(repo, dify, { dryRun: true });
+  assert.deepEqual([planned.action, planned.card, dify.writes().length], ["current", "planned", 0]);
+  assert.match(report(planned), /the index holds this version; its card \(project, book, title\) would be written, no chunk touched/);
+  const result = await sync(repo, dify);
+  assert.deepEqual([result.action, result.card, dify.card(FILE)], ["current", "written", card]);
+  assert.match(report(result), /its card \(project, book, title\) was written, no chunk touched/);
+  assert.equal(JSON.stringify(dify.doc(FILE).segments), before);
+  assert.ok(dify.calls.every((call) => !/segments/.test(call.route)), "the chunks are not even read");
+  assert.deepEqual(dify.writes().map((call) => call.route.replace(/ds-\d+/, "DS")), ["/datasets/DS/metadata", "/datasets/DS/metadata", "/datasets/DS/metadata", "/datasets/DS/documents/metadata"]);
+  assert.deepEqual(dify.version(FILE), { git_commit: c1, exporter: exporterId() }, "the version stands");
+  // Then it stands: the next run writes nothing.
+  dify.calls = [];
+  const again = await sync(repo, dify);
+  assert.deepEqual([again.action, again.card, dify.writes().length], ["current", undefined, 0]);
+  // A card that says another path (the book was moved by hand in the index) is put right the same way.
+  d.values[dify.datasets[0].fields.find((f) => f.name === "book").id] = "elsewhere.html";
+  assert.equal((await sync(repo, dify)).card, "written");
+  assert.equal(dify.card(FILE).book, FILE);
+  // A book at the top of the folder is of no project: nothing is written for it, and it is not written again every run.
+  const top = folder(), alone = new FakeDify();
+  top.commit(first(), "first", "設計書.html");
+  const one = await syncBook({ repo: top.repo, file: "設計書.html", dataset: "books", index: alone.index() });
+  assert.deepEqual([one.action, alone.card("設計書.html")], ["added", { book: "設計書.html", title: unitsOf(first())[0].doc }]);
+  alone.calls = [];
+  assert.deepEqual([(await syncBook({ repo: top.repo, file: "設計書.html", dataset: "books", index: alone.index() })).action, alone.writes().length], ["current", 0]);
+  // The card itself.
+  assert.deepEqual([projectOf("Padraw/sub/a.html"), projectOf("a.html"), titleOf([{ body: "Book ＞ 1\n\nx" }, { body: "Book ＞ 2\n\ny" }, { body: "Other\n\nz" }]), titleOf([])], ["Padraw", "", "Book", ""]);
+  assert.deepEqual(cardOf("P/a.html", [{ doc: "A", body: "A ＞ 1\n\nx" }]), { project: "P", book: "P/a.html", title: "A" });
+  assert.deepEqual([sameCard({ project: "P", book: "P/a.html", title: "A" }, "P/a.html"), sameCard({ project: "P", book: "P/a.html", title: "A" }, "P/a.html", "B"), sameCard({ book: "a.html", title: "A" }, "a.html", "A"),
+    sameCard({ project: "P", book: "P/a.html" }, "P/a.html"), sameCard(null, "P/a.html")], [true, false, true, false, false]);
 });
 
 test("after a commit only the units that changed are written", async () => {

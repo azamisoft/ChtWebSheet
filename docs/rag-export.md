@@ -115,6 +115,14 @@ DIFY_API_BASE=http://127.0.0.1:8180/v1 DIFY_DATASET_API_KEY=... \
 node scripts/rag-sync.mjs --repo <git folder> --file <path in the repo> [--dataset <knowledge base>] [--to <rev>] [--language ja] [--search-lines <n>] [--dry-run] [--check] [--json]
 ```
 
+The file may be a ChtWebSheet workbook or a ChtWebDoc document (a CWD HTML as "Save" writes it,
+or a CWD JSON). Which it is is told by what the file holds, not by its name: both products save
+`.html`. The units of a document are made by ChtWebDoc's own export, `scripts/rag-units.mjs` in
+the ChtWebDoc folder (`CHTWEBDOC_HOME`, by default the folder `ChtWebDoc` beside this one), and
+the export rules named in the index are ChtWebDoc's. Everything after the export is the same for
+both: units are compared by their keys, a chunk is found again by its text, and the commit is
+written last. `scripts/rag-diff.mjs` takes such a file too.
+
 What is where in Dify (`scripts/rag-sync-dify.mjs`, checked against Dify 1.21.0):
 
 | In the export | In Dify |
@@ -124,6 +132,18 @@ What is where in Dify (`scripts/rag-sync-dify.mjs`, checked against Dify 1.21.0)
 | a unit's `body` | a parent chunk: the text handed to the reader |
 | a unit's `search` lines | the child chunks of that parent: what is searched |
 | the commit and the export rules | the document's metadata `git_commit` and `exporter` |
+| the book's card | the document's metadata `project`, `book` and `title` |
+
+The card (`src/rag-export/book-card.js`) says which book a document is and of which project:
+`project` is the folder the book lies in (none for a book at the top of the git folder), `book`
+its path in the folder, `title` what its units call it (the first part of their first line).
+It is made from the path and the units, so there is nothing to keep by hand, and it is written
+with the version; a book that was put in before books had cards gets its card on the next run,
+without a chunk being touched ("its card was written"). An index that holds many books is read
+by these three: ChtCortex's knowledge base plugin keeps a search to one project or one book
+with them, gives every book that has something to say its share of a search, and draws its map
+of a project (books, chapters, the names books share) from the units themselves. The fields
+are made in the knowledge base when it has none of that name.
 
 The only thing the index keeps about a book is that version. When it is the book's commit
 (the newest commit that changed the file, so commits to other files do not count) there is
