@@ -13,7 +13,10 @@ import {
 } from "./modules/formula/autocomplete.js";
 import {
   warmWorkbookIoModules,
+  referenceDimensions,
   webSheetFormulaError,
+  webSheetFormulaApplyLambda,
+  webSheetFormulaLambdaSpec,
 } from "./modules/formula/calculations.js";
 import {
   formulaTemplateReference,
@@ -47,6 +50,8 @@ import * as XLSXModule from "@e965/xlsx";
 import ExcelJSModule from "exceljs";
 
 
+import { registerExcelFunctions } from "./modules/formula/excel-functions.js";
+import { regexReady } from "./modules/formula/excel-regex.js";
 import { ArraySize, CellError, ErrorType, FunctionArgumentType, FunctionPlugin, HyperFormula, SimpleRangeValue } from "hyperformula";
 
 
@@ -530,7 +535,7 @@ const WORKBOOK_OPEN_TRANSFER_QUERY_PARAM = "websheetOpenToken";
 const WORKBOOK_OPEN_TRANSFER_MAX_AGE_MS = 10 * 60 * 1000;
 
 
-const WORKBOOK_MODEL_VERSION = 8;
+const WORKBOOK_MODEL_VERSION = 9;
 
 
 const PERSISTENCE_SAVE_DEBOUNCE_MS = 1500;
@@ -735,9 +740,30 @@ const WEBSHEET_FORMULA_SCALAR = { argumentType: FunctionArgumentType.SCALAR };
 
 
 WebSheetFormulaPlugin.implementedFunctions = {
+  ...registerExcelFunctions(WebSheetFormulaPlugin, {
+    webSheetFormulaApplyLambda, webSheetFormulaLambdaSpec, referenceDimensions,
+    string: WEBSHEET_FORMULA_STRING, integer: WEBSHEET_FORMULA_INTEGER, any: WEBSHEET_FORMULA_ANY, scalar: WEBSHEET_FORMULA_SCALAR,
+    number: WEBSHEET_FORMULA_NUMBER, bool: WEBSHEET_FORMULA_BOOLEAN, rangeType: WEBSHEET_FORMULA_RANGE,
+    numericError: () => webSheetFormulaError(ErrorType.NUM),
+    valueError: () => webSheetFormulaError(ErrorType.VALUE), referenceError: () => webSheetFormulaError(ErrorType.REF),
+    notFound: () => webSheetFormulaError(ErrorType.NA), model: () => state.model,
+    range: data => SimpleRangeValue.onlyValues(data), spillError: () => webSheetFormulaError(ErrorType.SPILL),
+  }),
+  TEXT: {
+    method: "text",
+    parameters: [WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_STRING],
+  },
+  CWSREFERENCE: {
+    method: "referenceValue",
+    parameters: [WEBSHEET_FORMULA_SCALAR],
+  },
+  CWSDISPLAYPRECISION: {
+    method: "displayPrecision",
+    parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_STRING],
+  },
   TEXTJOIN: {
     method: "textjoin",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],
+    parameters: [WEBSHEET_FORMULA_ANY, WEBSHEET_FORMULA_BOOLEAN, WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
   CONCAT: {
@@ -750,9 +776,9 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
-  REPLACE: {
-    method: "replaceText",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_STRING],
+  SUBSTITUTE: {
+    method: "substituteText",
+    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_STRING, { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true }],
   },
   PROPER: {
     method: "proper",
@@ -776,7 +802,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   REPT: {
     method: "rept",
-    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_INTEGER],
+    parameters: [WEBSHEET_FORMULA_STRING, WEBSHEET_FORMULA_NUMBER],
   },
   TEXTSPLIT: {
     method: "textsplit",
@@ -796,8 +822,8 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [
       WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_ANY,
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 1 },
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 0 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 1 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 0 },
       { ...WEBSHEET_FORMULA_BOOLEAN, defaultValue: false },
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
     ],
@@ -807,11 +833,16 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [
       WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_ANY,
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 1 },
-      { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 0 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 1 },
+      { ...WEBSHEET_FORMULA_NUMBER, defaultValue: 0 },
       { ...WEBSHEET_FORMULA_BOOLEAN, defaultValue: false },
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
     ],
+  },
+  SUBTOTAL: {
+    method: "subtotal",
+    parameters: [WEBSHEET_FORMULA_INTEGER, WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
   },
   AGGREGATE: {
     method: "aggregate",
@@ -840,6 +871,11 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   LAMBDA: {
     method: "lambda",
+    parameters: [WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
+  },
+  MEDIAN: {
+    method: "median",
     parameters: [WEBSHEET_FORMULA_ANY],
     repeatLastArgs: 1,
   },
@@ -1703,6 +1739,10 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "percentileExc",
     parameters: [WEBSHEET_FORMULA_RANGE, { ...WEBSHEET_FORMULA_NUMBER, minValue: 0, maxValue: 1 }],
   },
+  PERCENTRANK: {
+    method: "percentRankInc",
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 3 }],
+  },
   "PERCENTRANK.INC": {
     method: "percentRankInc",
     parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, { ...WEBSHEET_FORMULA_INTEGER, defaultValue: 3 }],
@@ -1821,10 +1861,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   ISEVEN: {
+    requiresArrayValues: true,
     method: "iseven",
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   ISODD: {
+    requiresArrayValues: true,
     method: "isodd",
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
@@ -1922,7 +1964,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "xlookup",
     sizeOfResultArrayMethod: "xlookupArraySize",
     parameters: [
-      WEBSHEET_FORMULA_SCALAR,
+      WEBSHEET_FORMULA_ANY,
       WEBSHEET_FORMULA_RANGE,
       WEBSHEET_FORMULA_RANGE,
       { ...WEBSHEET_FORMULA_ANY, defaultValue: WEBSHEET_FORMULA_NA_SENTINEL },
@@ -1993,8 +2035,31 @@ WebSheetFormulaPlugin.implementedFunctions = {
     ],
     vectorizationForbidden: true,
   },
+  CWSRANGE: {
+    method: "betweenReferences",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [WEBSHEET_FORMULA_ANY, WEBSHEET_FORMULA_ANY],
+  },
+  CWSOFFSET: {
+    method: "selectedReference",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [
+      WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER,
+      { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true },
+      { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true },
+    ],
+  },
+  CWSINDEX: {
+    method: "selectedReference",
+    isVolatile: true,
+    vectorizationForbidden: true,
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_NUMBER, { ...WEBSHEET_FORMULA_NUMBER, optionalArg: true }],
+  },
   INDIRECT: {
     method: "indirect",
+    isVolatile: true,
     sizeOfResultArrayMethod: "indirectArraySize",
     parameters: [
       WEBSHEET_FORMULA_STRING,
@@ -2003,14 +2068,14 @@ WebSheetFormulaPlugin.implementedFunctions = {
     vectorizationForbidden: true,
   },
   TAKE: {
-    method: "take",
-    sizeOfResultArrayMethod: "takeArraySize",
+    method: "reshape",
+    sizeOfResultArrayMethod: "reshapeArraySize",
     parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }],
     vectorizationForbidden: true,
   },
   DROP: {
-    method: "drop",
-    sizeOfResultArrayMethod: "dropArraySize",
+    method: "reshape",
+    sizeOfResultArrayMethod: "reshapeArraySize",
     parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }],
     vectorizationForbidden: true,
   },
@@ -2055,21 +2120,21 @@ WebSheetFormulaPlugin.implementedFunctions = {
     vectorizationForbidden: true,
   },
   WRAPROWS: {
-    method: "wraprows",
-    sizeOfResultArrayMethod: "wraprowsArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    method: "reshape",
+    sizeOfResultArrayMethod: "reshapeArraySize",
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   WRAPCOLS: {
-    method: "wrapcols",
-    sizeOfResultArrayMethod: "wrapcolsArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    method: "reshape",
+    sizeOfResultArrayMethod: "reshapeArraySize",
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   EXPAND: {
-    method: "expand",
-    sizeOfResultArrayMethod: "expandArraySize",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }, { ...WEBSHEET_FORMULA_ANY, defaultValue: webSheetFormulaError(ErrorType.NA) }],
+    method: "reshape",
+    sizeOfResultArrayMethod: "reshapeArraySize",
+    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_INTEGER, { ...WEBSHEET_FORMULA_INTEGER, optionalArg: true }, { ...WEBSHEET_FORMULA_SCALAR, defaultValue: webSheetFormulaError(ErrorType.NA) }],
     vectorizationForbidden: true,
   },
   CONVERT: {
@@ -2143,10 +2208,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     parameters: [WEBSHEET_FORMULA_SCALAR],
   },
   EDATE: {
+    requiresArrayValues: true,
     method: "edate",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_INTEGER],
   },
   EOMONTH: {
+    requiresArrayValues: true,
     method: "eomonth",
     parameters: [WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_INTEGER],
   },
@@ -2310,7 +2377,7 @@ WebSheetFormulaPlugin.implementedFunctions = {
   },
   UNICHAR: {
     method: "unichar",
-    parameters: [WEBSHEET_FORMULA_INTEGER],
+    parameters: [WEBSHEET_FORMULA_NUMBER],
   },
   UNICODE: {
     method: "unicode",
@@ -2830,50 +2897,12 @@ WebSheetFormulaPlugin.implementedFunctions = {
     method: "bessely",
     parameters: [WEBSHEET_FORMULA_NUMBER, WEBSHEET_FORMULA_NUMBER],
   },
-  DSUM: {
-    method: "dsum",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DCOUNT: {
-    method: "dcount",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DCOUNTA: {
-    method: "dcounta",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DAVERAGE: {
-    method: "daverage",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DMAX: {
-    method: "dmax",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DMIN: {
-    method: "dmin",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DPRODUCT: {
-    method: "dproduct",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DSTDEV: {
-    method: "dstdev",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DSTDEVP: {
-    method: "dstdevp",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DVAR: {
-    method: "dvar",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
-  DVARP: {
-    method: "dvarp",
-    parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
-  },
+  ...Object.fromEntries(
+    ["DSUM", "DGET", "DCOUNT", "DCOUNTA", "DAVERAGE", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DVAR", "DVARP"].map(name => [
+      name, { method: "database", parameters: [WEBSHEET_FORMULA_RANGE, WEBSHEET_FORMULA_SCALAR, WEBSHEET_FORMULA_RANGE],
+        vectorizationForbidden: true },
+    ]),
+  ),
 };
 
 
@@ -4642,6 +4671,17 @@ const QUICK_ANALYSIS_ACTIONS = {
     { action: "chart-bar", label: "横棒", icon: "chart-no-axes-column" },
     { action: "chart-line", label: "折れ線", icon: "chart-line" },
     { action: "chart-pie", label: "円", icon: "chart-pie" },
+    { action: "chart-doughnut", label: "ドーナツ", icon: "bar-chart" },
+    { action: "chart-radar", label: "レーダー", icon: "bar-chart" },
+    { action: "chart-bubble", label: "バブル", icon: "bar-chart" },
+    { action: "chart-stock", label: "株価", icon: "bar-chart" },
+    { action: "chart-combo", label: "組み合わせ", icon: "bar-chart" },
+    { action: "chart-waterfall", label: "ウォーターフォール", icon: "bar-chart" },
+    { action: "chart-area", label: "面", icon: "bar-chart" },
+    { action: "chart-sunburst", label: "サンバースト", icon: "bar-chart" },
+    { action: "chart-funnel", label: "じょうご", icon: "bar-chart" },
+    { action: "chart-boxWhisker", label: "箱ひげ図", icon: "bar-chart" },
+    { action: "chart-treemap", label: "ツリーマップ", icon: "bar-chart" },
     { action: "chart-scatter", label: "散布図", icon: "scatter-chart" },
     { action: "chart-recommended", label: "その他のグラフ", icon: "sparkles" },
   ],
@@ -4782,6 +4822,7 @@ const FORMULA_COMPATIBILITY_FUNCTIONS = new Set([
   "POISSON",
   "POISSONDIST",
   "PERCENTILE",
+  "PERCENTRANK",
   "QUARTILE",
   "RANK",
   "SKEWP",
@@ -4815,6 +4856,7 @@ const FORMULA_ENGINE_DESCRIPTION_OVERRIDES = {
   "QUARTILE.EXC": "0 と 1 を除いた四分位数を返します。",
   "PERCENTILE.EXC": "0 と 1 を除いた百分位数を返します。",
   PERCENTILE: "百分位数を返す互換性関数です。",
+  PERCENTRANK: "百分率の順位を返す互換性関数です。",
   "PERCENTRANK.INC": "データ内の値の百分率の順位を返します。",
   "PERCENTRANK.EXC": "0 と 1 を除いた百分率の順位を返します。",
   KURT: "データセットの尖度を返します。",
@@ -5019,6 +5061,7 @@ const FORMULA_ENGINE_DESCRIPTION_OVERRIDES = {
   CELL: "セルの書式、位置、内容に関する情報を返します。",
   INFO: "現在の環境に関する情報を返します。",
   DSUM: "条件に一致するデータベース列の合計を返します。",
+  DGET: "条件に一致する一件の値を返します。",
   DCOUNT: "条件に一致する数値セルの個数を返します。",
   DCOUNTA: "条件に一致する空白でないセルの個数を返します。",
   DAVERAGE: "条件に一致するデータベース列の平均を返します。",
@@ -5092,6 +5135,7 @@ const FORMULA_ENGINE_SYNTAX_OVERRIDES = {
   QUARTILE: "QUARTILE(array, quart)",
   "PERCENTILE.EXC": "PERCENTILE.EXC(array, k)",
   PERCENTILE: "PERCENTILE(array, k)",
+  PERCENTRANK: "PERCENTRANK(array, x, [significance])",
   "PERCENTRANK.INC": "PERCENTRANK.INC(array, x, [significance])",
   "PERCENTRANK.EXC": "PERCENTRANK.EXC(array, x, [significance])",
   PROB: "PROB(x_range, prob_range, lower_limit, [upper_limit])",
@@ -5412,6 +5456,7 @@ const FORMULA_ENGINE_SYNTAX_OVERRIDES = {
   DEC2HEX: "DEC2HEX(number, [places])",
   HEX2DEC: "HEX2DEC(number)",
   DSUM: "DSUM(database, field, criteria)",
+  DGET: "DGET(database, field, criteria)",
   DCOUNT: "DCOUNT(database, field, criteria)",
   DCOUNTA: "DCOUNTA(database, field, criteria)",
   DAVERAGE: "DAVERAGE(database, field, criteria)",
@@ -5546,6 +5591,17 @@ const FORMULA_ENGINE_ARGUMENT_OVERRIDES = {
   YEARFRAC: ["start_date", "end_date", "basis"],
   TEXT: ["value", "format_text"],
   TEXTJOIN: ["delimiter", "ignore_empty", "text1"],
+  ASC: ["text"], DBCS: ["text"], JIS: ["text"], PHONETIC: ["reference"], LENB: ["text"],
+  LEFTB: ["text", "num_bytes"], RIGHTB: ["text", "num_bytes"], MIDB: ["text", "start_num", "num_bytes"],
+  FINDB: ["find_text", "within_text", "start_num"], SEARCHB: ["find_text", "within_text", "start_num"],
+  REPLACEB: ["old_text", "start_num", "num_bytes", "new_text"],
+  REGEXTEST: ["text", "pattern", "case_sensitivity"],
+  REGEXEXTRACT: ["text", "pattern", "return_mode", "case_sensitivity"],
+  REGEXREPLACE: ["text", "pattern", "replacement", "occurrence", "case_sensitivity"],
+  RANDARRAY: ["rows", "columns", "min", "max", "whole_number"],
+  TRIMRANGE: ["range", "trim_rows", "trim_cols"],
+  GROUPBY: ["row_fields", "values", "function", "field_headers", "total_depth", "sort_order", "filter_array", "field_relationship"],
+  PIVOTBY: ["row_fields", "col_fields", "values", "function", "field_headers", "row_total_depth", "row_sort_order", "col_total_depth", "col_sort_order", "filter_array", "relative_to"],
   TEXTSPLIT: ["text", "col_delimiter", "row_delimiter", "ignore_empty", "match_mode", "pad_with"],
   TEXTBEFORE: ["text", "delimiter", "instance_num", "match_mode", "match_end", "if_not_found"],
   TEXTAFTER: ["text", "delimiter", "instance_num", "match_mode", "match_end", "if_not_found"],
@@ -5574,6 +5630,7 @@ const FORMULA_ENGINE_ARGUMENT_OVERRIDES = {
   QUARTILE: ["array", "quart"],
   "QUARTILE.INC": ["array", "quart"],
   "QUARTILE.EXC": ["array", "quart"],
+  PERCENTRANK: ["array", "x", "significance"],
   "PERCENTRANK.INC": ["array", "x", "significance"],
   "PERCENTRANK.EXC": ["array", "x", "significance"],
   PROB: ["x_range", "prob_range", "lower_limit", "upper_limit"],
@@ -5713,6 +5770,7 @@ const FORMULA_ENGINE_ARGUMENT_OVERRIDES = {
   WEIBULLDIST: ["x", "alpha", "beta", "cumulative"],
   ZTEST: ["array", "x", "sigma"],
   DSUM: ["database", "field", "criteria"],
+  DGET: ["database", "field", "criteria"],
   DCOUNT: ["database", "field", "criteria"],
   DCOUNTA: ["database", "field", "criteria"],
   DAVERAGE: ["database", "field", "criteria"],
@@ -6162,6 +6220,7 @@ const FORMULA_ARGUMENT_DEFAULT_OVERRIDES = {
   WEIBULLDIST: ["1", "1", "1", "TRUE"],
   ZTEST: [formulaTemplateReference, () => firstCellReferenceFromRangeLabel(formulaTemplateReference())],
   DSUM: [formulaTemplateReference, "1", formulaTemplateReference],
+  DGET: [formulaTemplateReference, "1", formulaTemplateReference],
   DCOUNT: [formulaTemplateReference, "1", formulaTemplateReference],
   DCOUNTA: [formulaTemplateReference, "1", formulaTemplateReference],
   DAVERAGE: [formulaTemplateReference, "1", formulaTemplateReference],
@@ -6330,6 +6389,11 @@ const FORMULA_ARGUMENT_DESCRIPTIONS = {
   SUM: {
     number1: "合計する最初の数値またはセル範囲を指定します。",
     number2: "合計に追加する数値またはセル範囲を指定します。",
+  },
+  MEDIAN: {
+    method: "median",
+    parameters: [WEBSHEET_FORMULA_ANY],
+    repeatLastArgs: 1,
   },
   SUMPRODUCT: {
     array1: "積を求めて合計する最初の配列または範囲を指定します。",
@@ -6702,7 +6766,7 @@ const FORMULA_ARGUMENT_DESCRIPTIONS = {
 
 
 
-const FORMULA_REFERENCE_SHEET_TOKEN_SOURCE = "(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_. ]*)!";
+const FORMULA_REFERENCE_SHEET_TOKEN_SOURCE = "(?:'(?:[^']|'')+'|[A-Za-z_\\u0080-\\uffff][A-Za-z0-9_.\\u0080-\\uffff]*)!";
 
 
 const FORMULA_REFERENCE_BODY_TOKEN_SOURCE = "\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6})?|\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?[1-9][0-9]{0,6}:\\$?[1-9][0-9]{0,6}";
@@ -6985,6 +7049,21 @@ const SAVE_AS_FILE_TYPES = [
     pickerAccept: { "application/vnd.ms-excel.sheet.macroEnabled.12": [".xlsm"] },
   },
   {
+    value: "xlsb", label: "Excel バイナリ ブック (*.xlsb)", extension: "xlsb",
+    mime: "application/vnd.ms-excel.sheet.binary.macroEnabled.12", description: "Excel バイナリ ブック",
+    pickerAccept: { "application/vnd.ms-excel.sheet.binary.macroEnabled.12": [".xlsb"] },
+  },
+  {
+    value: "xltx", label: "Excel テンプレート (*.xltx)", extension: "xltx",
+    mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.template", description: "Excel テンプレート",
+    pickerAccept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.template": [".xltx"] },
+  },
+  {
+    value: "xltm", label: "Excel マクロ有効テンプレート (*.xltm)", extension: "xltm",
+    mime: "application/vnd.ms-excel.template.macroEnabled.12", description: "Excel マクロ有効テンプレート",
+    pickerAccept: { "application/vnd.ms-excel.template.macroEnabled.12": [".xltm"] },
+  },
+  {
     value: "xls",
     label: "Excel 97-2003 ブック (*.xls)",
     extension: "xls",
@@ -7006,7 +7085,7 @@ const SAVE_AS_LOCATIONS = [
 
 
 initializeLocale(document);
-init();
+void regexReady.then(() => init());
 
 export {
   $,

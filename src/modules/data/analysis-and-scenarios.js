@@ -1,3 +1,5 @@
+import { workbookStructureLocked } from "../workbook/write-policy.js";
+import {setOutlineHidden} from "./row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   DATA_ANALYSIS_HELP,
@@ -296,8 +298,7 @@ function clearSubtotalOutlineMetadata(sheet, range) {
     delete rowModel.subtotalDetail;
     rowModel.outlineLevel = 0;
     if (rowModel.outlineHidden) {
-      rowModel.outlineHidden = false;
-      rowModel.hidden = false;
+      setOutlineHidden(rowModel,false);
     }
     changed += 1;
   }
@@ -1855,6 +1856,7 @@ function applyScenario(scenario) {
 
 
 function createScenarioSummarySheet(options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const scenarios = workbookScenarios();
   if (!scenarios.length) {
     showMessageBox("登録済みのシナリオはありません。", { title: "Cht WebSheet" });
@@ -1932,6 +1934,7 @@ function createScenarioSummarySheet(options = {}) {
 
 
 function createScenarioPivotSummarySheet({ scenarios, changingCells, resultCells, valueMaps }) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const points = [...changingCells, ...resultCells];
   const name = uniqueSheetNameWithBase("シナリオ ピボット", state.model.sheets.map((item) => item.name));
   const summary = createBlankSheet(name);
@@ -2992,6 +2995,7 @@ function rebaseWorkbookCellTextForSheet(text, sheetIndex) {
 
 
 function applyDataAnalysisToNewSheet(options, result = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const rows = result.rows.filter((row) => row && row.length);
   if (!rows.length) {
     showMessageBox("出力する分析結果がありません。", { title: "Cht WebSheet" });

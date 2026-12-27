@@ -1,8 +1,19 @@
+import { scalarText as webSheetFormulaText } from "./text-results.js";
+import { lookupPattern, lookupVector } from "./lookup.js";
+import { annuityPayment, annuityValue, interestPayment, principalPayments, cumulativeInterest } from "./annuity.js";
+import { numericText, parseAmount } from "./numeric-text.js";
+import { integerBoundary } from "./excel-arithmetic.js";
+import { compareLookup, errorCode, unwrapArgument as webSheetFormulaUnwrapAstParenthesis } from "./excel-values.js";
+import { fixedDigits, roundDecimal } from "./display-precision.js";
+import { calendarLiteral, dateAndTime, parseCalendar, serialForCalendar, validCalendarSerial } from "./calendar.js";
+import { acceptsArguments, bindExpression, lexicalValue, omittedArgument } from "./lexical.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
   CellError,
   ErrorType,
+  EXCEL_MAX_COLS,
+  EXCEL_MAX_ROWS,
   SimpleRangeValue,
   WEBSHEET_FORMULA_NA_SENTINEL,
   WEBSHEET_ROMAN_VALUES,
@@ -25,7 +36,6 @@ import {
   positiveModulo,
 } from "../editing/autofill.js";
 import {
-  formulaArgumentBoolean,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
   cellHasFormulaContent,
@@ -39,7 +49,6 @@ import {
 import {
   compareDateParts,
   datePartsForDatedif,
-  datePartsToUtcDay,
 } from "../workbook/saving-and-export.js";
 
 
@@ -65,8 +74,13 @@ function warmWorkbookIoModules() {
 
 
 
+function webSheetFormulaIsBlankCell(value) {
+  return value == null || typeof value === "symbol";
+}
+
+// COUNTBLANK and conversions include empty text, ISBLANK only accepts missing cells.
 function webSheetFormulaIsEmptyValue(value) {
-  return value == null || value === "" || typeof value === "symbol";
+  return value === "" || webSheetFormulaIsBlankCell(value);
 }
 
 
@@ -86,6 +100,17 @@ function webSheetFormulaFlattenValues(value) {
 
 
 
+// HyperFormula materializes whole axes only up to the occupied extent.
+// Preserve the Excel shape without allocating all of its empty cells.
+export function referenceDimensions(value) {
+  if (!(value instanceof SimpleRangeValue)) return { height: 1, width: 1 };
+  const end = value.range?.end;
+  return {
+    height: end?.row === Infinity ? EXCEL_MAX_ROWS : value.height(),
+    width: end?.col === Infinity ? EXCEL_MAX_COLS : value.width(),
+  };
+}
+
 function webSheetFormulaRangeData(value) {
   if (value instanceof SimpleRangeValue) return value.rawData();
   return [[value]];
@@ -100,22 +125,32 @@ function webSheetFormulaNumber(value) {
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   if (typeof raw === "boolean") return raw ? 1 : 0;
   if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed.replace(/,/g, ""));
-    return Number.isFinite(parsed) ? parsed : null;
+    return numericText(raw, state.model?.workbookProperties?.date1904);
   }
   return null;
 }
 
 
 
-function webSheetFormulaNumericValues(args) {
+// A nonnumeric literal is a bad scalar argument. A cell containing the
+// same text is ignored by numeric aggregates and is zero for A-functions.
+function statisticNumber(value) {
+  const number = webSheetFormulaNumber(value);
+  return number == null && typeof value === "string" ? webSheetFormulaError(ErrorType.VALUE) : number;
+}
+
+// Keep the original container until coercion. Explicit scalars, referenced
+// cells and dated payments have different Excel conversion contracts.
+function webSheetFormulaNumericValues(args, { coerceScalar = true, ignoreReferenceErrors = false } = {}) {
   const numbers = [];
   for (const arg of args) {
+    const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      const number = webSheetFormulaNumber(value);
-      if (number instanceof CellError) return number;
+      const number = reference || !coerceScalar ? webSheetFormulaRawValue(value) : statisticNumber(value);
+      if (number instanceof CellError) {
+        if (reference && ignoreReferenceErrors) continue;
+        return number;
+      }
       if (Number.isFinite(number)) numbers.push(number);
     }
   }
@@ -127,19 +162,16 @@ function webSheetFormulaNumericValues(args) {
 function webSheetFormulaAValues(args) {
   const values = [];
   for (const arg of args) {
+    const reference = arg instanceof SimpleRangeValue || Array.isArray(arg);
     for (const value of webSheetFormulaFlattenValues(arg)) {
-      if (value instanceof CellError) return value;
       const raw = webSheetFormulaRawValue(value);
-      if (webSheetFormulaIsEmptyValue(raw)) continue;
-      if (typeof raw === "number" && Number.isFinite(raw)) values.push(raw);
-      else if (typeof raw === "boolean") values.push(raw ? 1 : 0);
-      else if (typeof raw === "string") {
-        const trimmed = raw.trim();
-        const parsed = Number(trimmed.replace(/,/g, ""));
-        values.push(trimmed && Number.isFinite(parsed) ? parsed : 0);
-      } else {
-        const number = Number(raw);
-        values.push(Number.isFinite(number) ? number : 0);
+      if (raw instanceof CellError) return raw;
+      if (webSheetFormulaIsBlankCell(raw)) continue;
+      if (reference && typeof raw === "string") values.push(0);
+      else {
+        const number = statisticNumber(raw);
+        if (number instanceof CellError) return number;
+        values.push(number ?? 0);
       }
     }
   }
@@ -164,21 +196,27 @@ function webSheetFormulaScalar(value) {
 
 
 
-function webSheetFormulaText(value) {
-  if (value instanceof CellError) return value;
-  const raw = webSheetFormulaRawValue(value);
-  if (webSheetFormulaIsEmptyValue(raw)) return "";
-  if (typeof raw === "boolean") return raw ? "TRUE" : "FALSE";
-  return String(raw);
-}
-
-
-
 function webSheetFormulaError(type) {
   return new CellError(type);
 }
 
 
+
+// Equality in a choice expression follows typed cell equality. Criteria
+// matching and arithmetic coercion have different rules.
+function webSheetFormulaExactMatch(left, right) {
+  const a = webSheetFormulaRawValue(left);
+  const b = webSheetFormulaRawValue(right);
+  if (a instanceof CellError) return a;
+  if (b instanceof CellError) return b;
+  if (webSheetFormulaIsBlankCell(a) || webSheetFormulaIsBlankCell(b)) {
+    const other = webSheetFormulaIsBlankCell(a) ? b : a;
+    return webSheetFormulaIsBlankCell(other) || other === 0 || other === "" || other === false;
+  }
+  return typeof a === "string" && typeof b === "string"
+    ? a.localeCompare(b, undefined, { sensitivity: "accent", numeric: false }) === 0
+    : a === b;
+}
 
 function webSheetFormulaCompareValues(left, right) {
   const leftNumber = webSheetFormulaNumber(left);
@@ -198,15 +236,6 @@ function webSheetFormulaCompareValues(left, right) {
 function webSheetFormulaLetName(ast) {
   const name = String(ast?.expressionName || "").trim();
   return /^[A-Z_][A-Z0-9_.]*$/iu.test(name) ? name.toLocaleUpperCase() : "";
-}
-
-
-
-function webSheetFormulaLetAstContainsEnvName(ast, env) {
-  if (!ast || typeof ast !== "object") return false;
-  if (ast.type === "NAMED_EXPRESSION") return env.has(String(ast.expressionName || "").toLocaleUpperCase());
-  if (Array.isArray(ast.args)) return ast.args.flat().some((item) => webSheetFormulaLetAstContainsEnvName(item, env));
-  return Object.values(ast).some((value) => webSheetFormulaLetAstContainsEnvName(value, env));
 }
 
 
@@ -233,180 +262,42 @@ function webSheetFormulaLetLogical(value) {
 
 
 
-function webSheetFormulaLetApplyBinary(ast, state, plugin, env, operation) {
-  const left = webSheetFormulaLetAstValue(ast.left, state, plugin, env);
-  if (left instanceof CellError) return left;
-  const right = webSheetFormulaLetAstValue(ast.right, state, plugin, env);
-  if (right instanceof CellError) return right;
-  if (operation === "CONCATENATE_OP") {
-    const leftText = webSheetFormulaText(left);
-    const rightText = webSheetFormulaText(right);
-    if (leftText instanceof CellError) return leftText;
-    if (rightText instanceof CellError) return rightText;
-    return `${leftText}${rightText}`;
-  }
-  if (/^(EQUALS|NOT_EQUAL|GREATER_THAN|LESS_THAN|GREATER_THAN_OR_EQUAL|LESS_THAN_OR_EQUAL)_OP$/u.test(operation)) {
-    const comparison = webSheetFormulaCompareValues(left, right);
-    if (!Number.isFinite(comparison)) return webSheetFormulaError(ErrorType.VALUE);
-    if (operation === "EQUALS_OP") return comparison === 0;
-    if (operation === "NOT_EQUAL_OP") return comparison !== 0;
-    if (operation === "GREATER_THAN_OP") return comparison > 0;
-    if (operation === "LESS_THAN_OP") return comparison < 0;
-    if (operation === "GREATER_THAN_OR_EQUAL_OP") return comparison >= 0;
-    if (operation === "LESS_THAN_OR_EQUAL_OP") return comparison <= 0;
-  }
-  const leftNumber = webSheetFormulaLetScalarNumber(left);
-  if (!Number.isFinite(leftNumber)) return leftNumber instanceof CellError ? leftNumber : webSheetFormulaError(ErrorType.VALUE);
-  const rightNumber = webSheetFormulaLetScalarNumber(right);
-  if (!Number.isFinite(rightNumber)) return rightNumber instanceof CellError ? rightNumber : webSheetFormulaError(ErrorType.VALUE);
-  if (operation === "PLUS_OP") return leftNumber + rightNumber;
-  if (operation === "MINUS_OP") return leftNumber - rightNumber;
-  if (operation === "TIMES_OP") return leftNumber * rightNumber;
-  if (operation === "DIV_OP") return rightNumber === 0 ? webSheetFormulaError(ErrorType.DIV_BY_ZERO) : leftNumber / rightNumber;
-  if (operation === "POWER_OP") return leftNumber ** rightNumber;
-  return webSheetFormulaError(ErrorType.VALUE);
+function webSheetFormulaLetAstValue(ast, state, plugin, env, mode) {
+  return lexicalValue(bindExpression(ast, env), state, plugin, mode);
 }
-
-
-
-function webSheetFormulaLetFunctionValue(name, args) {
-  const functionName = String(name || "").toLocaleUpperCase();
-  if (args.some((value) => value instanceof CellError)) return args.find((value) => value instanceof CellError);
-  if (functionName === "SUM") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.reduce((sum, value) => sum + value, 0);
-  }
-  if (functionName === "AVERAGE") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  }
-  if (functionName === "COUNT") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.length;
-  }
-  if (functionName === "COUNTA") {
-    return args.flatMap((item) => webSheetFormulaFlattenValues(item)).filter((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))).length;
-  }
-  if (functionName === "MAX" || functionName === "MIN") {
-    const values = webSheetFormulaNumericValues(args);
-    if (values instanceof CellError) return values;
-    if (!values.length) return 0;
-    return functionName === "MAX" ? Math.max(...values) : Math.min(...values);
-  }
-  if (functionName === "PRODUCT") {
-    const values = webSheetFormulaNumericValues(args);
-    return values instanceof CellError ? values : values.reduce((product, value) => product * value, 1);
-  }
-  if (functionName === "IF") return webSheetFormulaLetLogical(args[0]) ? args[1] : args[2];
-  if (functionName === "IFS") {
-    for (let index = 0; index < args.length; index += 2) {
-      if (webSheetFormulaLetLogical(args[index])) return args[index + 1];
-    }
-    return webSheetFormulaError(ErrorType.NA);
-  }
-  if (functionName === "AND") return args.every((value) => webSheetFormulaLetLogical(value));
-  if (functionName === "OR") return args.some((value) => webSheetFormulaLetLogical(value));
-  if (functionName === "XOR") return args.filter((value) => webSheetFormulaLetLogical(value)).length % 2 === 1;
-  if (functionName === "NOT") return !webSheetFormulaLetLogical(args[0]);
-  if (functionName === "CONCAT") return args.flatMap((item) => webSheetFormulaFlattenValues(item)).map((value) => webSheetFormulaText(value)).join("");
-  if (functionName === "TEXTJOIN") {
-    const delimiter = webSheetFormulaText(args[0]);
-    if (delimiter instanceof CellError) return delimiter;
-    const ignoreEmpty = webSheetFormulaLetLogical(args[1]);
-    const parts = [];
-    args.slice(2).forEach((item) => {
-      webSheetFormulaFlattenValues(item).forEach((value) => {
-        const text = webSheetFormulaText(value);
-        if (!(ignoreEmpty && text === "")) parts.push(text);
-      });
-    });
-    return parts.find((item) => item instanceof CellError) || parts.join(delimiter);
-  }
-  if (functionName === "AGGREGATE") return webSheetFormulaAggregate(args[0], args[1], args.slice(2));
-  return null;
-}
-
-
-
-function webSheetFormulaLetAstValue(ast, state, plugin, env) {
-  if (!ast || typeof ast !== "object") return null;
-  switch (ast.type) {
-    case "EMPTY":
-      return null;
-    case "NUMBER":
-    case "STRING":
-      return ast.value;
-    case "NAMED_EXPRESSION": {
-      const name = String(ast.expressionName || "").toLocaleUpperCase();
-      if (name === "TRUE") return true;
-      if (name === "FALSE") return false;
-      if (env.has(name)) return env.get(name);
-      return plugin.evaluateAst(ast, state);
-    }
-    case "CELL_REFERENCE":
-    case "CELL_RANGE":
-    case "COLUMN_RANGE":
-    case "ROW_RANGE":
-      return plugin.evaluateAst(ast, state);
-    case "PARENTHESIS":
-      return webSheetFormulaLetAstValue(ast.expression, state, plugin, env);
-    case "PLUS_UNARY_OP":
-      return webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-    case "MINUS_UNARY_OP": {
-      const value = webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-      return value instanceof CellError ? value : -value;
-    }
-    case "PERCENT_OP": {
-      const value = webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.value, state, plugin, env));
-      return value instanceof CellError ? value : value / 100;
-    }
-    case "ARRAY":
-      return SimpleRangeValue.onlyValues((ast.args || []).map((row) => row.map((item) => webSheetFormulaLetAstValue(item, state, plugin, env))));
-    case "FUNCTION_CALL": {
-      if (!webSheetFormulaLetAstContainsEnvName(ast, env)) return plugin.evaluateAst(ast, state);
-      const args = (ast.args || []).map((arg) => webSheetFormulaLetAstValue(arg, state, plugin, env));
-      const value = webSheetFormulaLetFunctionValue(ast.procedureName, args);
-      return value == null ? webSheetFormulaError(ErrorType.NAME) : value;
-    }
-    case "PLUS_OP":
-    case "MINUS_OP":
-    case "TIMES_OP":
-    case "DIV_OP":
-    case "POWER_OP":
-    case "CONCATENATE_OP":
-    case "EQUALS_OP":
-    case "NOT_EQUAL_OP":
-    case "GREATER_THAN_OP":
-    case "LESS_THAN_OP":
-    case "GREATER_THAN_OR_EQUAL_OP":
-    case "LESS_THAN_OR_EQUAL_OP":
-      return webSheetFormulaLetApplyBinary(ast, state, plugin, env, ast.type);
-    default:
-      return plugin.evaluateAst(ast, state);
-  }
-}
-
-
 
 function webSheetFormulaLambdaSpec(lambdaAst) {
   if (!lambdaAst || lambdaAst.type !== "FUNCTION_CALL" || String(lambdaAst.procedureName || "").toLocaleUpperCase() !== "LAMBDA") {
     return null;
   }
   const args = lambdaAst.args || [];
-  if (args.length < 2) return null;
-  const names = args.slice(0, -1).map(webSheetFormulaLetName);
-  if (names.some((name) => !name)) return null;
-  return { names, body: args[args.length - 1] };
+  if (!args.length) return null;
+  const parameters = args.slice(0, -1).map(webSheetFormulaLetName);
+  const optional = parameters.findIndex(name => name.startsWith("_XLOP."));
+  if (optional >= 0 && parameters.slice(optional).some(name => !name.startsWith("_XLOP."))) return null;
+  const names = parameters.map(name => name.replace(/^_XLOP\./, ""));
+  if (new Set(names).size !== names.length || names.some((name) => !name)) return null;
+  return { names, required: optional < 0 ? names.length : optional, body: args.at(-1) };
 }
 
 
 
-function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin) {
+function webSheetFormulaApplyLambda(lambdaAst, values, state, plugin, mode) {
+  if (lambdaAst?.error instanceof CellError) return lambdaAst.error;
+  if(lambdaAst?.procedureName==="CWSNAMED")lambdaAst={...lambdaAst.args[1],self:lambdaAst.args[0].value};
   const spec = webSheetFormulaLambdaSpec(lambdaAst);
-  if (!spec || values.length !== spec.names.length) return webSheetFormulaError(ErrorType.VALUE);
-  const env = new Map();
-  spec.names.forEach((name, index) => env.set(name, values[index]));
-  return webSheetFormulaLetAstValue(spec.body, state, plugin, env);
+  if (!acceptsArguments(spec, values.length)) return webSheetFormulaError(ErrorType.VALUE);
+  const env = new Map(lambdaAst.scope);
+  if (lambdaAst.self) env.set(lambdaAst.self, lambdaAst);
+  const depth = plugin.lambdaDepth || 0;
+  if (depth >= 128) return webSheetFormulaError(ErrorType.NUM);
+  plugin.lambdaDepth = depth + 1;
+  spec.names.forEach((name, index) => env.set(name, index < values.length ? values[index] : omittedArgument));
+  try {
+    return webSheetFormulaLetAstValue(spec.body, state, plugin, env, mode);
+  } finally {
+    plugin.lambdaDepth = depth;
+  }
 }
 
 
@@ -435,36 +326,66 @@ function webSheetFormulaByColArraySize(ast, state, plugin) {
 
 
 function webSheetFormulaWildcardRegex(pattern) {
-  const source = [...String(pattern)].map((char) => {
-    if (char === "*") return ".*";
-    if (char === "?") return ".";
-    return char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }).join("");
-  return new RegExp(`^${source}$`, "iu");
+  return lookupPattern(String(pattern));
 }
 
+// Criteria allow decimal and properly grouped numeric text. A separator
+// inside a code ("1,2") must never silently turn it into a different key.
+function criterionNumber(text) {
+  if (text !== text.trim()) return null;
+  return parseAmount(text)?.number ?? null;
+}
 
-
-function webSheetFormulaCriteriaMatcher(criteria) {
-  const rawCriteria = webSheetFormulaRawValue(criteria);
+function webSheetFormulaCriteriaMatcher(criteria, { database = false } = {}) {
+  // Empty references are zero criteria. Explicit empty text still matches blanks.
+  const rawCriteria = webSheetFormulaIsBlankCell(criteria) ? 0 : webSheetFormulaRawValue(criteria);
+  if (typeof rawCriteria === "boolean") return (value) => webSheetFormulaRawValue(value) === rawCriteria;
   if (rawCriteria instanceof CellError) return () => false;
-  const text = String(rawCriteria ?? "").trim();
+  const text = String(rawCriteria ?? "");
   const match = text.match(/^(<=|>=|<>|=|<|>)(.*)$/u);
   const operator = match ? match[1] : "=";
-  const targetText = match ? match[2].trim() : text;
-  const hasWildcard = /(?<!~)[*?]/u.test(targetText);
-  const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText.replace(/~([*?])/gu, "$1")) : null;
-  const numericTarget = targetText === "" ? null : Number(targetText.replace(/,/g, ""));
+  const targetText = match ? match[2] : text;
+  const hasWildcard = (operator === "=" || operator === "<>") && /[*?]|~~/u.test(targetText);
+  const regex = hasWildcard ? webSheetFormulaWildcardRegex(targetText) : null;
+  // Only ignore spacing after the operator for a valid numeric operand.
+  const operand = match ? targetText.trimStart() : targetText;
+  // Preserve numeric codes, wildcards and exact text. Only a valid calendar
+  // operand uses the workbook epoch, just as in DATEVALUE.
+  const numberOperand = criterionNumber(operand);
+  const dateOperand = numberOperand === null && !hasWildcard && operand === operand.trim()
+    ? calendarOperand(operand) : null;
+  const numericTarget = numberOperand ?? dateOperand;
+  if (database && typeof rawCriteria === "string" && !match && !hasWildcard && numericTarget === null && text) {
+    const prefix = text.toUpperCase();
+    return value => typeof value === "string" && value.toUpperCase().startsWith(prefix);
+  }
   return (value) => {
-    if (value instanceof CellError) return false;
+    if (value instanceof CellError) {
+      const equal = errorCode(value) === targetText.toUpperCase();
+      return operator === "=" ? equal : operator === "<>" && !equal;
+    }
     if (regex) {
-      const actual = webSheetFormulaText(value);
-      if (actual instanceof CellError) return false;
-      const matched = regex.test(actual);
+      const actual = webSheetFormulaRawValue(value);
+      const matched = typeof actual === "string" && regex.test(actual);
       return operator === "<>" ? !matched : matched;
     }
-    const target = Number.isFinite(numericTarget) ? numericTarget : targetText;
-    const comparison = webSheetFormulaCompareValues(value, target);
+    const actual = webSheetFormulaRawValue(value);
+    const relational = operator !== "=" && operator !== "<>";
+    let comparison;
+    if (numericTarget !== null) {
+      if (webSheetFormulaIsBlankCell(actual)) return false;
+      if (relational && !Number.isFinite(actual)) return false;
+      // Date equality also matches date strings. Ordered comparisons
+      // above only consider cells with numeric worksheet values.
+      const number = typeof actual === "string"
+        ? criterionNumber(actual) ?? (dateOperand !== null ? calendarOperand(actual) : null)
+        : actual;
+      if (!Number.isFinite(number)) return operator === "<>";
+      comparison = number - numericTarget;
+    } else {
+      if (relational && typeof actual !== "string") return false;
+      comparison = webSheetFormulaText(actual).localeCompare(targetText, undefined, { sensitivity: "accent" });
+    }
     if (!Number.isFinite(comparison)) return false;
     if (operator === "=") return comparison === 0;
     if (operator === "<>") return comparison !== 0;
@@ -478,49 +399,60 @@ function webSheetFormulaCriteriaMatcher(criteria) {
 
 
 
-function webSheetFormulaCriteriaPairs(targetData, criteriaArgs) {
+function webSheetFormulaCriteriaPairs(shape, criteriaArgs) {
   const pairs = [];
   for (let index = 0; index < criteriaArgs.length; index += 2) {
-    const data = webSheetFormulaRangeData(criteriaArgs[index]);
-    if (data.length !== targetData.length || data.some((row, rowIndex) => row.length !== (targetData[rowIndex] || []).length)) {
-      return webSheetFormulaError(ErrorType.VALUE);
-    }
-    pairs.push({ data, matches: webSheetFormulaCriteriaMatcher(criteriaArgs[index + 1]) });
+    const range = criteriaArgs[index];
+    const { height, width } = referenceDimensions(range);
+    if (height !== shape.height || width !== shape.width) return webSheetFormulaError(ErrorType.VALUE);
+    const criterion = criteriaArgs[index + 1];
+    if (criterion instanceof CellError) return criterion;
+    pairs.push({ data: webSheetFormulaRangeData(range), matches: webSheetFormulaCriteriaMatcher(criterion) });
   }
   return pairs;
 }
 
-
-
-function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { numericOnly = true } = {}) {
-  const targetData = webSheetFormulaRangeData(targetRange);
-  const pairs = webSheetFormulaCriteriaPairs(targetData, criteriaArgs);
+function webSheetFormulaConditionalValues(targetRange, criteriaArgs, { countOnly = false, aligned = false } = {}) {
+  // SUMIF and AVERAGEIF already project an anchor to the criterion shape.
+  // Multiple-condition functions require all logical dimensions to match.
+  const shape = referenceDimensions(aligned ? criteriaArgs[0] : targetRange);
+  const pairs = webSheetFormulaCriteriaPairs(shape, criteriaArgs);
   if (pairs instanceof CellError) return pairs;
+  const matches = (row, col) => pairs.every((p) => p.matches(p.data[row]?.[col]));
+  if (countOnly) {
+    // Different sheets may have different used extents. Only the union
+    // needs inspection. The rest represents the same all-empty tuple.
+    let rows = 0, cols = 0;
+    for (const { data } of pairs) {
+      rows = Math.max(rows, data.length);
+      cols = Math.max(cols, data[0]?.length ?? 0);
+    }
+    let count = pairs.every((p) => p.matches(undefined)) ? shape.height * shape.width - rows * cols : 0;
+    for (let row = 0; row < rows; row++)
+      for (let col = 0; col < cols; col++)
+        if (matches(row, col)) count++;
+    return count;
+  }
+  const target = webSheetFormulaRangeData(targetRange);
   const values = [];
-  targetData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!pairs.every((pair) => pair.matches(pair.data[rowIndex][colIndex]))) return;
-      if (!numericOnly) {
-        values.push(value);
-        return;
-      }
-      const number = webSheetFormulaNumber(value);
-      if (number instanceof CellError) values.push(number);
-      else if (Number.isFinite(number)) values.push(number);
-    });
-  });
-  const error = values.find((value) => value instanceof CellError);
-  return error || values;
+  for (let row = 0; row < Math.min(target.length, shape.height); row++) {
+    for (let col = 0; col < Math.min(target[row].length, shape.width); col++) {
+      if (!matches(row, col)) continue;
+      const number = webSheetFormulaRawValue(target[row][col]);
+      if (number instanceof CellError) return number;
+      if (Number.isFinite(number)) values.push(number);
+    }
+  }
+  return values;
 }
 
 
 
 function webSheetFormulaSumProduct(args) {
   const matrices = args.map((arg) => webSheetFormulaMatrix(arg));
-  const height = Math.max(1, ...matrices.map((matrix) => matrix.length));
-  const width = Math.max(1, ...matrices.flatMap((matrix) => matrix.map((row) => row.length)));
-  const canBroadcast = (matrix) => matrix.length === 1 && (matrix[0]?.length || 1) === 1;
-  if (matrices.some((matrix) => !canBroadcast(matrix) && (matrix.length !== height || matrix.some((row) => row.length !== width)))) {
+  const height = matrices[0].length;
+  const width = matrices[0][0]?.length ?? 0;
+  if (matrices.some((m) => m.length !== height || m.some((row) => row.length !== width))) {
     return webSheetFormulaError(ErrorType.VALUE);
   }
   let total = 0;
@@ -528,10 +460,11 @@ function webSheetFormulaSumProduct(args) {
     for (let col = 0; col < width; col += 1) {
       let product = 1;
       for (const matrix of matrices) {
-        const value = canBroadcast(matrix) ? matrix[0]?.[0] : matrix[row]?.[col];
-        const number = webSheetFormulaNumericOrZero(value);
-        if (number instanceof CellError) return number;
-        product *= number;
+        // Arithmetic inside an argument is evaluated before SUMPRODUCT.
+        // Independent input arrays only contribute actual numeric entries.
+        const value = webSheetFormulaRawValue(matrix[row][col]);
+        if (value instanceof CellError) return value;
+        product *= Number.isFinite(value) ? value : 0;
       }
       total += product;
     }
@@ -542,77 +475,57 @@ function webSheetFormulaSumProduct(args) {
 
 
 function webSheetFormulaCountBlank(range) {
-  return webSheetFormulaFlattenValues(range)
-    .filter((value) => webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value)))
-    .length;
+  const { height, width } = referenceDimensions(range);
+  let blanks = height * width;
+  for (const row of webSheetFormulaRangeData(range))
+    for (const value of row)
+      if (!webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))) blanks--;
+  return blanks;
 }
 
 
 
-function webSheetFormulaSumIf(range, criteria, sumRange = range) {
-  const criteriaData = webSheetFormulaRangeData(range);
-  const sumData = webSheetFormulaRangeData(sumRange);
-  const matcher = webSheetFormulaCriteriaMatcher(criteria);
-  let total = 0;
-  criteriaData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!matcher(value)) return;
-      const number = webSheetFormulaNumericOrZero(sumData[rowIndex]?.[colIndex]);
-      if (number instanceof CellError) return;
-      total += number;
-    });
-  });
-  return total;
+function webSheetFormulaConditionalAggregate(target, criteriaArgs, average = false, aligned = false) {
+  const values = webSheetFormulaConditionalValues(target, criteriaArgs, { aligned });
+  if (values instanceof CellError) return values;
+  if (average && !values.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const sum = values.reduce((total, value) => total + value, 0);
+  return average ? sum / values.length : sum;
 }
 
-
-
-function webSheetFormulaAverageIf(range, criteria, averageRange = range) {
-  const criteriaData = webSheetFormulaRangeData(range);
-  const averageData = webSheetFormulaRangeData(averageRange);
-  const matcher = webSheetFormulaCriteriaMatcher(criteria);
-  const matched = [];
-  criteriaData.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => {
-      if (!matcher(value)) return;
-      const number = webSheetFormulaNumber(averageData[rowIndex]?.[colIndex]);
-      if (number instanceof CellError) matched.push(number);
-      else if (Number.isFinite(number)) matched.push(number);
-    });
-  });
-  const error = matched.find((value) => value instanceof CellError);
-  if (error) return error;
-  if (!matched.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  return matched.reduce((sum, value) => sum + value, 0) / matched.length;
+function calendarOperand(text) {
+  return calendarLiteral(text, state.model?.workbookProperties?.date1904, globalThis.navigator?.language)?.serial ?? null;
 }
-
-
 
 function webSheetFormulaDateSerial(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) return dateToExcelSerial(raw);
-  const number = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
-  return Number.isFinite(number) ? Math.trunc(number) : webSheetFormulaError(ErrorType.VALUE);
+  const mac = state.model?.workbookProperties?.date1904;
+  const number = raw instanceof Date
+    ? serialForCalendar({ year: raw.getFullYear(), month: raw.getMonth() + 1, day: raw.getDate() }, mac)
+    : typeof raw === "number" ? raw : calendarOperand(raw) ?? Number(String(raw ?? "").trim());
+  if (!Number.isFinite(number)) return webSheetFormulaError(ErrorType.VALUE);
+  return validCalendarSerial(number, mac) ? Math.trunc(number) : webSheetFormulaError(ErrorType.NUM);
 }
 
 
 
 function webSheetFormulaDateParts(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return datePartsForDatedif(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
-  }
   const serial = webSheetFormulaDateSerial(raw);
   if (serial instanceof CellError) return serial;
-  const date = excelSerialToDate(serial);
+  const mac = state.model?.workbookProperties?.date1904;
+  if(!mac && serial === 60) return datePartsForDatedif(1900,2,29);
+  const date = excelSerialToDate(serial + (mac ? 1462 : 0));
   return datePartsForDatedif(date.getFullYear(), date.getMonth() + 1, date.getDate());
 }
 
 
 
 function webSheetFormulaDatePartsToSerial(parts) {
-  return Math.floor(Date.UTC(parts.year, parts.month - 1, parts.day) / 86400000) + 25569;
+  const mac = state.model?.workbookProperties?.date1904;
+  const serial = serialForCalendar(parts, mac);
+  return validCalendarSerial(serial, mac) ? serial : webSheetFormulaError(ErrorType.NUM);
 }
 
 
@@ -631,20 +544,9 @@ function webSheetFormulaValidDateParts(year, month, day) {
 function webSheetFormulaParseDateText(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  const text = String(raw ?? "").trim();
-  if (!text) return webSheetFormulaError(ErrorType.VALUE);
-  let match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/u);
-  if (match) return webSheetFormulaValidDateParts(match[1], match[2], match[3]) || webSheetFormulaError(ErrorType.VALUE);
-  match = text.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日$/u);
-  if (match) return webSheetFormulaValidDateParts(match[1], match[2], match[3]) || webSheetFormulaError(ErrorType.VALUE);
-  match = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/u);
-  if (match) return webSheetFormulaValidDateParts(match[3], match[1], match[2]) || webSheetFormulaError(ErrorType.VALUE);
-  const parsed = Date.parse(text);
-  if (Number.isFinite(parsed)) {
-    const date = new Date(parsed);
-    return webSheetFormulaValidDateParts(date.getFullYear(), date.getMonth() + 1, date.getDate()) || webSheetFormulaError(ErrorType.VALUE);
-  }
-  return webSheetFormulaError(ErrorType.VALUE);
+  const parts = parseCalendar(raw, globalThis.navigator?.language);
+  return parts && serialForCalendar(parts,state.model?.workbookProperties?.date1904) >= 0 ? parts : webSheetFormulaError(ErrorType.VALUE);
+
 }
 
 
@@ -659,31 +561,9 @@ function webSheetFormulaDateValue(value) {
 function webSheetFormulaParseTimeText(value) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(value));
   if (raw instanceof CellError) return raw;
-  let text = String(raw ?? "").trim();
-  if (!text) return webSheetFormulaError(ErrorType.VALUE);
-  const japanesePm = /^午後/u.test(text);
-  const japaneseAm = /^午前/u.test(text);
-  text = text.replace(/^午前|^午後/u, "").trim();
-  const ampmMatch = text.match(/\s*(AM|PM|A|P)$/iu);
-  const ampm = ampmMatch?.[1]?.toUpperCase();
-  if (ampmMatch) text = text.slice(0, ampmMatch.index).trim();
-  const timePart = text.includes(" ") ? text.split(/\s+/u).at(-1) : text;
-  const match = timePart.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?$/u);
-  if (!match) return webSheetFormulaError(ErrorType.VALUE);
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const second = Number(match[3] ?? 0);
-  if (!Number.isFinite(hour) || !Number.isFinite(minute) || !Number.isFinite(second)) return webSheetFormulaError(ErrorType.VALUE);
-  if (minute < 0 || minute >= 60 || second < 0 || second >= 60) return webSheetFormulaError(ErrorType.VALUE);
-  const hasAmPm = Boolean(ampm || japaneseAm || japanesePm);
-  if (hasAmPm) {
-    if (hour < 1 || hour > 12) return webSheetFormulaError(ErrorType.VALUE);
-    if (ampm === "PM" || ampm === "P" || japanesePm) hour = hour % 12 + 12;
-    else hour %= 12;
-  } else if (hour < 0 || hour >= 24) {
-    return webSheetFormulaError(ErrorType.VALUE);
-  }
-  return (hour * 3600 + minute * 60 + second) / 86400;
+  const text = String(raw ?? "").trim();
+  const parsed = dateAndTime(text, globalThis.navigator?.language);
+  return parsed?.clock ? parsed.fraction : webSheetFormulaError(ErrorType.VALUE);
 }
 
 
@@ -708,7 +588,10 @@ function webSheetFormulaTimeSerial(value) {
 function webSheetFormulaTimeUnit(value, unit) {
   const fraction = webSheetFormulaTimeSerial(value);
   if (fraction instanceof CellError) return fraction;
-  const totalSeconds = Math.floor(fraction * 86400 + 1e-9) % 86400;
+  // Excel serials include the integer day. Removing it can leave an exact
+  // second a few microseconds short. Normalize to the millisecond used by
+  // date input and display before extracting whole seconds.
+  const totalSeconds = Math.floor(Math.round(fraction * 86400000) / 1000) % 86400;
   if (unit === "hour") return Math.floor(totalSeconds / 3600);
   if (unit === "minute") return Math.floor((totalSeconds % 3600) / 60);
   return totalSeconds % 60;
@@ -722,8 +605,12 @@ function webSheetFormulaAddMonths(startDate, months, endOfMonth = false) {
   const amount = Math.trunc(Number(months) || 0);
   const targetMonthIndex = start.month - 1 + amount;
   const targetYear = start.year + Math.floor(targetMonthIndex / 12);
+  if (targetYear < (state.model?.workbookProperties?.date1904 ? 1904 : 1900) || targetYear > 9999)
+    return webSheetFormulaError(ErrorType.NUM);
   const targetMonth = positiveModulo(targetMonthIndex, 12) + 1;
-  const targetDay = endOfMonth ? daysInMonthUtc(targetYear, targetMonth - 1) : Math.min(start.day, daysInMonthUtc(targetYear, targetMonth - 1));
+  const lastDay = targetYear === 1900 && targetMonth === 2 && !state.model?.workbookProperties?.date1904
+    ? 29 : daysInMonthUtc(targetYear, targetMonth - 1);
+  const targetDay = endOfMonth ? lastDay : Math.min(start.day, lastDay);
   return webSheetFormulaDatePartsToSerial(datePartsForDatedif(targetYear, targetMonth, targetDay));
 }
 
@@ -758,17 +645,24 @@ function webSheetFormulaYearFrac(startDate, endDate, basis = 0) {
   if (end instanceof CellError) return end;
   if (compareDateParts(start, end) > 0) return webSheetFormulaYearFrac(endDate, startDate, basis);
   const mode = Math.trunc(Number(basis) || 0);
-  const days = datePartsToUtcDay(end) - datePartsToUtcDay(start);
+  if (mode < 0 || mode > 4) return webSheetFormulaError(ErrorType.NUM);
+  const mac = state.model?.workbookProperties?.date1904;
+  const days = serialForCalendar(end, mac) - serialForCalendar(start, mac);
   if (mode === 0) return webSheetFormulaDays360(startDate, endDate, false) / 360;
   if (mode === 2) return days / 360;
   if (mode === 3) return days / 365;
   if (mode === 4) return webSheetFormulaDays360(startDate, endDate, true) / 360;
+  // Actual/actual uses one denominator for the whole interval. For
+  // longer intervals it is the mean length of all calendar years touched.
   if (start.year === end.year) return days / daysInYearUtc(start.year);
-  let total = 0;
-  total += (datePartsToUtcDay(datePartsForDatedif(start.year + 1, 1, 1)) - datePartsToUtcDay(start)) / daysInYearUtc(start.year);
-  for (let year = start.year + 1; year < end.year; year += 1) total += 1;
-  total += (datePartsToUtcDay(end) - datePartsToUtcDay(datePartsForDatedif(end.year, 1, 1))) / daysInYearUtc(end.year);
-  return total;
+  if (end.year === start.year + 1 &&
+      (end.month < start.month || (end.month === start.month && end.day <= start.day))) {
+    const leapDay = (daysInYearUtc(start.year) === 366 && start.month <= 2) ||
+      (daysInYearUtc(end.year) === 366 && (end.month > 2 || (end.month === 2 && end.day === 29)));
+    return days / (leapDay ? 366 : 365);
+  }
+  const span = (Date.UTC(end.year + 1, 0, 1) - Date.UTC(start.year, 0, 1)) / 86400000;
+  return days * (end.year - start.year + 1) / span;
 }
 
 
@@ -782,8 +676,9 @@ function daysInYearUtc(year) {
 function webSheetFormulaWeekendMask(weekend) {
   const raw = webSheetFormulaRawValue(webSheetFormulaScalar(weekend));
   if (raw == null || raw === "" || raw === WEBSHEET_FORMULA_NA_SENTINEL) return new Set([0, 6]);
-  const text = String(raw).trim();
-  if (/^[01]{7}$/u.test(text)) {
+  if (typeof raw === "string" && !/^[01]{7}$/u.test(raw)) return webSheetFormulaError(ErrorType.VALUE);
+  const text = String(raw);
+  if (typeof raw === "string") {
     const mask = new Set();
     [...text].forEach((char, index) => {
       if (char === "1") mask.add(index === 6 ? 0 : index + 1);
@@ -829,7 +724,7 @@ function webSheetFormulaHolidaySet(holidays) {
 function webSheetFormulaDateSerialWeekday(serial) {
   const value = Math.trunc(Number(serial));
   if (!Number.isFinite(value)) return NaN;
-  return ((value + 6) % 7 + 7) % 7;
+  return ((value + (state.model?.workbookProperties?.date1904 ? 5 : 6)) % 7 + 7) % 7;
 }
 
 
@@ -867,6 +762,7 @@ function webSheetFormulaWeeknumValue(serialNumber, returnType = 1) {
   const parts = webSheetFormulaDateParts(serial);
   if (parts instanceof CellError) return parts;
   const jan1Serial = webSheetFormulaDatePartsToSerial(datePartsForDatedif(parts.year, 1, 1));
+  if (jan1Serial instanceof CellError) return jan1Serial;
   const jan1Day = webSheetFormulaDateSerialWeekday(jan1Serial);
   const weekOneStart = jan1Serial - positiveModulo(jan1Day - weekStart, 7);
   return Math.floor((Math.trunc(serial) - weekOneStart) / 7) + 1;
@@ -926,6 +822,7 @@ function webSheetFormulaWorkday(startDate, days, weekend, holidays) {
   let serial = start;
   while (remaining > 0) {
     serial += direction;
+    if (!validCalendarSerial(serial, state.model?.workbookProperties?.date1904)) return webSheetFormulaError(ErrorType.NUM);
     if (webSheetFormulaIsWorkday(serial, weekendMask, holidaySet)) remaining -= 1;
   }
   return serial;
@@ -958,7 +855,9 @@ function webSheetFormulaFloorMath(number, significance = 1, mode = 0) {
 function webSheetFormulaMround(number, multiple) {
   const value = Number(number);
   const step = Number(multiple);
-  if (!Number.isFinite(value) || !Number.isFinite(step) || !step || Math.sign(value) !== Math.sign(step)) {
+  if (!Number.isFinite(value) || !Number.isFinite(step)) return webSheetFormulaError(ErrorType.NUM);
+  if (value === 0 || step === 0) return 0;
+  if (Math.sign(value) !== Math.sign(step)) {
     return webSheetFormulaError(ErrorType.NUM);
   }
   return Math.sign(value) * Math.round(Math.abs(value / step)) * Math.abs(step);
@@ -1023,10 +922,9 @@ function webSheetFormulaPayment(rate, nper, pv, fv = 0, type = 0) {
   const present = Number(pv);
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
-  if (![r, periods, present, future].every(Number.isFinite) || paymentType == null || periods === 0) return webSheetFormulaError(ErrorType.NUM);
-  if (r === 0) return -(present + future) / periods;
-  const factor = (1 + r) ** periods;
-  return -(r * (future + present * factor)) / ((1 + r * paymentType) * (factor - 1));
+  if (![r, periods, present, future].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
+  if (periods === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  return annuityPayment(r, periods, present, future, paymentType);
 }
 
 
@@ -1038,9 +936,7 @@ function webSheetFormulaFutureValue(rate, nper, pmt, pv = 0, type = 0) {
   const present = Number(pv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![r, periods, payment, present].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  if (r === 0) return -(present + payment * periods);
-  const factor = (1 + r) ** periods;
-  return -(present * factor + payment * (1 + r * paymentType) * (factor - 1) / r);
+  return annuityValue(r, periods, payment, present, paymentType, false);
 }
 
 
@@ -1052,9 +948,7 @@ function webSheetFormulaPresentValue(rate, nper, pmt, fv = 0, type = 0) {
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![r, periods, payment, future].every(Number.isFinite) || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  if (r === 0) return -(future + payment * periods);
-  const factor = (1 + r) ** periods;
-  return -(future + payment * (1 + r * paymentType) * (factor - 1) / r) / factor;
+  return annuityValue(r, periods, payment, future, paymentType, true);
 }
 
 
@@ -1072,7 +966,9 @@ function webSheetFormulaNper(rate, pmt, pv, fv = 0, type = 0) {
   const denominator = present * r + adjustedPayment;
   const ratio = numerator / denominator;
   if (!Number.isFinite(ratio) || ratio <= 0 || 1 + r <= 0) return webSheetFormulaError(ErrorType.NUM);
-  return Math.log(ratio) / Math.log(1 + r);
+  // Keep the relative change even if ratio rounded to exactly one.
+  const change = -(present + future) * r / denominator;
+  return (Math.abs(change) < 0.5 ? Math.log1p(change) : Math.log(ratio)) / Math.log1p(r);
 }
 
 
@@ -1084,11 +980,9 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
   const future = Number(fv || 0);
   const paymentType = webSheetFormulaFinancialType(type);
   if (![periods, payment, present, future].every(Number.isFinite) || paymentType == null || periods <= 0) return webSheetFormulaError(ErrorType.NUM);
-  const valueAt = (rate) => {
-    if (Math.abs(rate) < 1e-10) return present + payment * periods + future;
-    const factor = (1 + rate) ** periods;
-    return present * factor + payment * (1 + rate * paymentType) * (factor - 1) / rate + future;
-  };
+  // Solve for the payment directly. This residual stays finite for long
+  // terms and changes smoothly through a zero interest rate.
+  const valueAt = (rate) => payment - annuityPayment(rate, periods, present, future, paymentType);
   let rate = Number.isFinite(Number(guess)) ? Number(guess) : 0.1;
   for (let index = 0; index < 80; index += 1) {
     const f = valueAt(rate);
@@ -1097,7 +991,8 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
     if (!Number.isFinite(f) || !Number.isFinite(derivative) || Math.abs(derivative) < 1e-12) break;
     const next = rate - f / derivative;
     if (!Number.isFinite(next) || next <= -0.999999999) break;
-    if (Math.abs(next - rate) < 1e-10) return next;
+    if (Math.abs(next - rate) < 1e-14 * Math.max(1, Math.abs(rate)))
+      return Math.abs(next) < 1e-14 && valueAt(0) === 0 ? 0 : next;
     rate = next;
   }
   let low = -0.999999;
@@ -1113,7 +1008,7 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
     const mid = (low + high) / 2;
     const fMid = valueAt(mid);
     if (!Number.isFinite(fMid)) return webSheetFormulaError(ErrorType.NUM);
-    if (Math.abs(fMid) < 1e-8 || Math.abs(high - low) < 1e-10) return mid;
+    if (fMid === 0 || Math.abs(high - low) < 1e-14) return mid;
     if (Math.sign(fLow) === Math.sign(fMid)) {
       low = mid;
       fLow = fMid;
@@ -1127,13 +1022,7 @@ function webSheetFormulaRate(nper, pmt, pv, fv = 0, type = 0, guess = 0.1) {
 
 
 function webSheetFormulaFinancialValues(values) {
-  const numbers = [];
-  for (const value of webSheetFormulaFlattenValues(values)) {
-    const number = webSheetFormulaNumber(value);
-    if (number instanceof CellError) return number;
-    if (Number.isFinite(number)) numbers.push(number);
-  }
-  return numbers;
+  return webSheetFormulaNumericValues([values], { coerceScalar: false });
 }
 
 
@@ -1141,17 +1030,10 @@ function webSheetFormulaFinancialValues(values) {
 function webSheetFormulaNpv(rate, values) {
   const r = Number(rate);
   if (!Number.isFinite(r) || r === -1) return webSheetFormulaError(ErrorType.NUM);
-  let period = 1;
-  let total = 0;
-  for (const arg of values) {
-    const numbers = webSheetFormulaFinancialValues(arg);
-    if (numbers instanceof CellError) return numbers;
-    for (const number of numbers) {
-      total += number / ((1 + r) ** period);
-      period += 1;
-    }
-  }
-  return total;
+  // Only real payments advance the period, even across separate arguments.
+  const amounts = webSheetFormulaNumericValues(values, { coerceScalar: false, ignoreReferenceErrors: true });
+  if (amounts instanceof CellError) return amounts;
+  return amounts.reduce((sum, value, i) => sum + value / (1 + r) ** (i + 1), 0);
 }
 
 
@@ -1166,41 +1048,45 @@ function webSheetFormulaFvSchedule(principal, schedule) {
 
 
 
+// Dated payments must stay aligned with their dates. Filtering the amount
+// column on its own could bind a later cash flow to an earlier day.
+function datedPayments(values, dates) {
+  const amounts = webSheetFormulaFlattenValues(values);
+  const days = webSheetFormulaFlattenValues(dates);
+  if (!amounts.length || amounts.length !== days.length) return webSheetFormulaError(ErrorType.NUM);
+  const cashFlows = [], dateValues = [];
+  for (let i = 0; i < amounts.length; i++) {
+    const amount = webSheetFormulaRawValue(amounts[i]);
+    const day = webSheetFormulaDateSerial(days[i]);
+    if (amount instanceof CellError) return amount;
+    if (days[i] instanceof CellError) return days[i];
+    if (!Number.isFinite(amount) || !Number.isFinite(day)) return webSheetFormulaError(ErrorType.VALUE);
+    if (i && day < dateValues[0]) return webSheetFormulaError(ErrorType.NUM);
+    cashFlows.push(amount);
+    dateValues.push(day);
+  }
+  return { cashFlows, dateValues, firstDate: dateValues[0] };
+}
+
+
+
 function webSheetFormulaXnpv(rate, values, dates) {
   const r = Number(rate);
   if (!Number.isFinite(r) || r <= -1) return webSheetFormulaError(ErrorType.NUM);
-  const cashFlows = webSheetFormulaFinancialValues(values);
-  if (cashFlows instanceof CellError) return cashFlows;
-  const dateValues = webSheetFormulaFlattenValues(dates).map((value) => webSheetFormulaDateSerial(value));
-  const dateError = dateValues.find((value) => value instanceof CellError);
-  if (dateError) return dateError;
-  if (!cashFlows.length || cashFlows.length !== dateValues.length) return webSheetFormulaError(ErrorType.NUM);
-  const firstDate = dateValues[0];
-  if (!Number.isFinite(firstDate)) return webSheetFormulaError(ErrorType.VALUE);
-  return cashFlows.reduce((total, value, index) => {
-    const days = dateValues[index] - firstDate;
-    return total + value / ((1 + r) ** (days / 365));
-  }, 0);
+  const schedule = datedPayments(values, dates);
+  if (schedule instanceof CellError) return schedule;
+  const { cashFlows, dateValues, firstDate } = schedule;
+  return cashFlows.reduce((total, value, index) =>
+    total + value / ((1 + r) ** ((dateValues[index] - firstDate) / 365)), 0);
 }
 
 
 
 function webSheetFormulaXirr(values, dates, guess = 0.1) {
-  const cashFlows = webSheetFormulaFinancialValues(values);
-  if (cashFlows instanceof CellError) return cashFlows;
-  const dateValues = webSheetFormulaFlattenValues(dates).map((value) => webSheetFormulaDateSerial(value));
-  const dateError = dateValues.find((value) => value instanceof CellError);
-  if (dateError) return dateError;
-  if (
-    cashFlows.length < 2 ||
-    cashFlows.length !== dateValues.length ||
-    !cashFlows.some((value) => value > 0) ||
-    !cashFlows.some((value) => value < 0)
-  ) {
-    return webSheetFormulaError(ErrorType.NUM);
-  }
-  const firstDate = dateValues[0];
-  if (!Number.isFinite(firstDate)) return webSheetFormulaError(ErrorType.VALUE);
+  const schedule = datedPayments(values, dates);
+  if (schedule instanceof CellError) return schedule;
+  const { cashFlows, dateValues, firstDate } = schedule;
+  if (!cashFlows.some((v) => v > 0) || !cashFlows.some((v) => v < 0)) return webSheetFormulaError(ErrorType.NUM);
   const valueAt = (rate) => cashFlows.reduce((sum, value, index) =>
     sum + value / ((1 + rate) ** ((dateValues[index] - firstDate) / 365)),
   0);
@@ -1444,22 +1330,36 @@ function webSheetFormulaCouponInfo(settlement, maturity, frequency, basis = 0) {
   if (mature instanceof CellError) return mature;
   if (!freq || dayBasis == null || settle >= mature) return webSheetFormulaError(ErrorType.NUM);
   const months = 12 / freq;
-  let next = mature;
-  let previous = webSheetFormulaAddMonths(next, -months);
-  let couponCount = 1;
-  while (!(previous instanceof CellError) && previous > settle) {
-    next = previous;
-    previous = webSheetFormulaAddMonths(previous, -months);
-    couponCount += 1;
-  }
+  // The redemption date fixes both the day and the month-end convention.
+  // Stepping back from a clipped February would lose the original anchor.
+  const monthEnd = webSheetFormulaAddMonths(mature, 0, true) === mature;
+  const couponAt = (n) => webSheetFormulaAddMonths(mature, -months * n, monthEnd);
+  const from = webSheetFormulaDateParts(settle);
+  const to = webSheetFormulaDateParts(mature);
+  if (from instanceof CellError) return from;
+  if (to instanceof CellError) return to;
+  const distance = (to.year - from.year) * 12 + to.month - from.month;
+  let couponCount = Math.max(1, Math.floor(distance / months));
+  let previous = couponAt(couponCount);
+  if (!(previous instanceof CellError) && previous > settle) previous = couponAt(++couponCount);
+  const next = couponAt(couponCount - 1);
+  if (next instanceof CellError) return next;
   if (previous instanceof CellError) return previous;
   const days = webSheetFormulaCouponPeriodDays(previous, next, dayBasis, freq);
   const daysBefore = webSheetFormulaCouponPartialDays(previous, settle, dayBasis);
-  const daysAfter = webSheetFormulaCouponPartialDays(settle, next, dayBasis);
+  // US 30/360 uses the same adjusted coupon start for both legs.
+  // Starting a second DAYS360 at settlement can count the 31st twice.
+  const daysAfter = dayBasis === 0
+    ? days - daysBefore
+    : webSheetFormulaCouponPartialDays(settle, next, dayBasis);
   if (![days, daysBefore, daysAfter].every(Number.isFinite) || days <= 0 || daysBefore < 0 || daysAfter < 0) {
     return webSheetFormulaError(ErrorType.NUM);
   }
-  return { settlement: settle, maturity: mature, frequency: freq, basis: dayBasis, previous, next, couponCount, days, daysBefore, daysAfter };
+  // Actual/360 and Actual/365 use nominal coupon periods for discounting.
+  // COUPDAYSNC still counts actual days to the next payment.
+  const discountPeriods = (days - daysBefore) / days;
+  return { settlement: settle, maturity: mature, frequency: freq, basis: dayBasis,
+    previous, next, couponCount, days, daysBefore, daysAfter, discountPeriods };
 }
 
 
@@ -1513,12 +1413,21 @@ function webSheetFormulaSecurityPrice(settlement, maturity, rate, yld, redemptio
   const redeem = Number(redemption);
   if (info instanceof CellError) return info;
   if (![couponRate, yieldRate, redeem].every(Number.isFinite) || couponRate < 0 || yieldRate < 0 || redeem <= 0) return webSheetFormulaError(ErrorType.NUM);
+  return securityPriceAtYield(info, couponRate, yieldRate, redeem);
+}
+
+// Excel discounts the last coupon using simple interest. Keep the clean
+// price and its inverse on the same day-count basis.
+function securityPriceAtYield(info, couponRate, yieldRate, redeem) {
   const coupon = 100 * couponRate / info.frequency;
   const yieldFactor = 1 + yieldRate / info.frequency;
-  const offset = info.daysAfter / info.days;
+  const offset = info.discountPeriods;
   const accrued = coupon * info.daysBefore / info.days;
+  if (info.couponCount === 1) {
+    return (redeem + coupon) / (1 + yieldRate / info.frequency * offset) - accrued;
+  }
   let dirtyPrice = redeem / (yieldFactor ** (info.couponCount - 1 + offset));
-  for (let couponIndex = 0; couponIndex < info.couponCount; couponIndex += 1) {
+  for (let couponIndex = 0; coupon && couponIndex < info.couponCount; couponIndex += 1) {
     dirtyPrice += coupon / (yieldFactor ** (couponIndex + offset));
   }
   return dirtyPrice - accrued;
@@ -1532,33 +1441,34 @@ function webSheetFormulaSecurityYield(settlement, maturity, rate, pr, redemption
   const redeem = Number(redemption);
   const freq = webSheetFormulaSecurityFrequency(frequency);
   if (![price, couponRate, redeem].every(Number.isFinite) || price <= 0 || couponRate < 0 || redeem <= 0 || !freq) return webSheetFormulaError(ErrorType.NUM);
-  const valueAt = (candidate) => {
-    const value = webSheetFormulaSecurityPrice(settlement, maturity, couponRate, candidate, redeem, freq, basis);
-    return value instanceof CellError ? value : value - price;
-  };
-  let low = 0;
-  let high = Math.max(1, couponRate || 0.1);
-  let fLow = valueAt(low);
-  let fHigh = valueAt(high);
-  if (fLow instanceof CellError) return fLow;
-  if (fHigh instanceof CellError) return fHigh;
-  for (let index = 0; index < 80 && Math.sign(fLow) === Math.sign(fHigh); index += 1) {
-    high *= 2;
-    fHigh = valueAt(high);
-    if (fHigh instanceof CellError) return fHigh;
+  const info = webSheetFormulaCouponInfo(settlement, maturity, freq, basis);
+  if (info instanceof CellError) return info;
+  if (info.couponCount === 1) {
+    if (info.discountPeriods === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+    const coupon = 100 * couponRate / freq;
+    const dirty = price + coupon * info.daysBefore / info.days;
+    return (redeem + coupon - dirty) / dirty * freq / info.discountPeriods;
   }
-  if (!Number.isFinite(fLow) || !Number.isFinite(fHigh) || Math.sign(fLow) === Math.sign(fHigh)) return webSheetFormulaError(ErrorType.NUM);
-  for (let index = 0; index < 120; index += 1) {
+  const valueAt = (candidate) => securityPriceAtYield(info, couponRate, candidate, redeem) - price;
+  const atZero = valueAt(0);
+  if (!Number.isFinite(atZero)) return webSheetFormulaError(ErrorType.NUM);
+  if (atZero === 0) return 0;
+  // A quote above the undiscounted cash flows implies a negative yield.
+  // The open lower bound keeps the periodic discount factor positive.
+  let low = atZero < 0 ? -freq : 0;
+  let high = 0;
+  if (atZero > 0) {
+    high = Math.max(1, couponRate);
+    for (let i = 0; i < 80 && valueAt(high) > 0; i++) high *= 2;
+    if (!(valueAt(high) <= 0)) return webSheetFormulaError(ErrorType.NUM);
+  }
+  for (let index = 0; index < 120; index++) {
     const mid = (low + high) / 2;
-    const fMid = valueAt(mid);
-    if (fMid instanceof CellError) return fMid;
-    if (Math.abs(fMid) < 1e-8 || Math.abs(high - low) < 1e-10) return mid;
-    if (Math.sign(fLow) === Math.sign(fMid)) {
-      low = mid;
-      fLow = fMid;
-    } else {
-      high = mid;
-    }
+    const residual = valueAt(mid);
+    if (Number.isNaN(residual)) break;
+    if (Math.abs(residual) < 1e-12 || Math.abs(high - low) < 1e-14) return mid;
+    if (residual > 0) low = mid;
+    else high = mid;
   }
   return webSheetFormulaError(ErrorType.NUM);
 }
@@ -1573,7 +1483,7 @@ function webSheetFormulaSecurityDuration(settlement, maturity, coupon, yld, freq
   if (![couponRate, yieldRate].every(Number.isFinite) || couponRate < 0 || yieldRate < 0) return webSheetFormulaError(ErrorType.NUM);
   const couponPayment = 100 * couponRate / info.frequency;
   const yieldFactor = 1 + yieldRate / info.frequency;
-  const offset = info.daysAfter / info.days;
+  const offset = info.discountPeriods;
   let presentValueTotal = 0;
   let weightedTimeTotal = 0;
   for (let couponIndex = 0; couponIndex < info.couponCount; couponIndex += 1) {
@@ -1972,28 +1882,34 @@ function webSheetFormulaTbillYield(settlement, maturity, price) {
 
 
 
-function webSheetFormulaIpmt(rate, per, nper, pv, fv = 0, type = 0) {
+function installment(rate, per, nper, pv, fv, type, principal) {
   const period = Math.trunc(Number(per));
   const periods = Number(nper);
   const paymentType = webSheetFormulaFinancialType(type);
-  if (!Number.isFinite(periods) || period < 1 || period > periods || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
-  const payment = webSheetFormulaPayment(rate, periods, pv, fv, paymentType);
-  if (payment instanceof CellError) return payment;
-  const r = Number(rate);
-  if (r === 0) return 0;
-  if (paymentType === 1 && period === 1) return 0;
-  const balancePeriod = paymentType === 1 ? period - 2 : period - 1;
-  const balance = webSheetFormulaFutureValue(r, balancePeriod, payment, pv, paymentType);
-  return balance instanceof CellError ? balance : balance * r;
+  if (![rate, period, periods, pv, fv].every(Number.isFinite) ||
+      period < 1 || period > periods || paymentType == null) return webSheetFormulaError(ErrorType.NUM);
+  return principal
+    ? principalPayments(rate, periods, pv, fv, paymentType, period, period)
+    : interestPayment(rate, period, periods, pv, fv, paymentType);
 }
 
-
+function webSheetFormulaIpmt(rate, per, nper, pv, fv = 0, type = 0) {
+  return installment(rate, per, nper, pv, fv, type, false);
+}
 
 function webSheetFormulaPpmt(rate, per, nper, pv, fv = 0, type = 0) {
-  const payment = webSheetFormulaPayment(rate, nper, pv, fv, type);
-  if (payment instanceof CellError) return payment;
-  const interest = webSheetFormulaIpmt(rate, per, nper, pv, fv, type);
-  return interest instanceof CellError ? interest : payment - interest;
+  return installment(rate, per, nper, pv, fv, type, true);
+}
+
+function webSheetFormulaCumulativePayment(rate, nper, pv, first, last, type, principal) {
+  const start = Math.trunc(first);
+  const end = Math.trunc(last);
+  if (![rate, nper, pv, start, end].every(Number.isFinite) ||
+      rate <= 0 || nper <= 0 || pv <= 0 || start < 1 || end < start || end > nper ||
+      (type !== 0 && type !== 1)) return webSheetFormulaError(ErrorType.NUM);
+  return principal
+    ? principalPayments(rate, nper, pv, 0, type, start, end)
+    : cumulativeInterest(rate, nper, pv, type, start, end);
 }
 
 
@@ -2700,26 +2616,19 @@ function webSheetFormulaPercentRank(values, x, significance = 3, exclusive = fal
   if (!n || !Number.isFinite(target) || !Number.isFinite(digits) || digits < 1) return webSheetFormulaError(ErrorType.NUM);
   const min = sorted[0];
   const max = sorted[n - 1];
-  if (exclusive ? target <= min || target >= max : target < min || target > max) return webSheetFormulaError(ErrorType.NA);
-  let rank = null;
-  for (let index = 0; index < n; index += 1) {
-    if (sorted[index] === target) {
-      rank = exclusive ? (index + 1) / (n + 1) : (n === 1 ? 0 : index / (n - 1));
-      break;
-    }
-    if (sorted[index] > target) {
-      const lowerIndex = index - 1;
-      const upperIndex = index;
-      const lowerRank = exclusive ? (lowerIndex + 1) / (n + 1) : lowerIndex / (n - 1);
-      const upperRank = exclusive ? (upperIndex + 1) / (n + 1) : upperIndex / (n - 1);
-      const fraction = (target - sorted[lowerIndex]) / (sorted[upperIndex] - sorted[lowerIndex]);
-      rank = lowerRank + (upperRank - lowerRank) * fraction;
-      break;
-    }
+  // EXC excludes the ranks 0 and 1, not the observations at either end.
+  if (target < min || target > max) return webSheetFormulaError(ErrorType.NA);
+  if (n === 1) return exclusive ? 0.5 : 0;
+  const index = sorted.findIndex((item) => item >= target);
+  let position = index;
+  if (sorted[index] !== target) {
+    const low = sorted[index - 1], high = sorted[index];
+    // Scale only if subtraction would overflow at opposite extremes.
+    const scale = Number.isFinite(high - low) ? 1 : 0.5;
+    position = index - 1 + (target * scale - low * scale) / (high * scale - low * scale);
   }
-  if (rank == null) rank = exclusive ? n / (n + 1) : 1;
-  const factor = 10 ** Math.min(15, digits);
-  return Math.floor(rank * factor) / factor;
+  const rank = exclusive ? (position + 1) / (n + 1) : position / (n - 1);
+  return roundDecimal(rank, Math.min(15, digits), "ROUNDDOWN");
 }
 
 
@@ -2783,10 +2692,12 @@ function webSheetFormulaPairedNumericValues(left, right) {
   const leftValues = webSheetFormulaFlattenValues(left);
   const rightValues = webSheetFormulaFlattenValues(right);
   const pairs = [];
-  const length = Math.min(leftValues.length, rightValues.length);
-  for (let index = 0; index < length; index += 1) {
-    const leftNumber = webSheetFormulaNumber(leftValues[index]);
-    const rightNumber = webSheetFormulaNumber(rightValues[index]);
+  // Check geometry before dropping incomplete observations. Never compact
+  // each axis separately or zip just the common prefix of unequal series.
+  if (leftValues.length !== rightValues.length) return webSheetFormulaError(ErrorType.NA);
+  for (let index = 0; index < leftValues.length; index += 1) {
+    const leftNumber = webSheetFormulaRawValue(leftValues[index]);
+    const rightNumber = webSheetFormulaRawValue(rightValues[index]);
     if (leftNumber instanceof CellError) return leftNumber;
     if (rightNumber instanceof CellError) return rightNumber;
     if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) pairs.push([leftNumber, rightNumber]);
@@ -2796,14 +2707,37 @@ function webSheetFormulaPairedNumericValues(left, right) {
 
 
 
+// Center relative to a real observation. Work in n times the deviation
+// until division, so recurring means cannot turn a perfect line into a
+// tiny nonzero intercept. No tolerance is applied to actual residuals.
+function pairedMoments(pairs) {
+  const n = pairs.length;
+  const [y0, x0] = pairs[0];
+  let sx = 0, sy = 0;
+  for (const [y, x] of pairs) {
+    sx += x - x0;
+    sy += y - y0;
+  }
+  let xx = 0, xy = 0, yy = 0;
+  for (const [y, x] of pairs) {
+    const dx = n * (x - x0) - sx;
+    const dy = n * (y - y0) - sy;
+    xx += dx * dx;
+    xy += dx * dy;
+    yy += dy * dy;
+  }
+  return { n, x0, y0, sx, sy, xx, xy, yy };
+}
+
+
+
 function webSheetFormulaCovariance(left, right, sample = true) {
   const pairs = webSheetFormulaPairedNumericValues(left, right);
   if (pairs instanceof CellError) return pairs;
   const divisor = sample ? pairs.length - 1 : pairs.length;
   if (divisor <= 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const meanLeft = pairs.reduce((sum, pair) => sum + pair[0], 0) / pairs.length;
-  const meanRight = pairs.reduce((sum, pair) => sum + pair[1], 0) / pairs.length;
-  return pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) * (pair[1] - meanRight), 0) / divisor;
+  const { xy, n } = pairedMoments(pairs);
+  return xy / (n * n * divisor);
 }
 
 
@@ -2824,13 +2758,10 @@ function webSheetFormulaCorrelation(left, right) {
   const pairs = webSheetFormulaPairedNumericValues(left, right);
   if (pairs instanceof CellError) return pairs;
   if (pairs.length < 2) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const meanLeft = pairs.reduce((sum, pair) => sum + pair[0], 0) / pairs.length;
-  const meanRight = pairs.reduce((sum, pair) => sum + pair[1], 0) / pairs.length;
-  const sumProducts = pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) * (pair[1] - meanRight), 0);
-  const leftSquares = pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) ** 2, 0);
-  const rightSquares = pairs.reduce((sum, pair) => sum + (pair[1] - meanRight) ** 2, 0);
-  const denominator = Math.sqrt(leftSquares * rightSquares);
-  return denominator ? sumProducts / denominator : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const { xx, xy, yy } = pairedMoments(pairs);
+  if (!xx || !yy) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const product = xx * yy;
+  return product && Number.isFinite(product) ? xy / Math.sqrt(product) : xy / Math.sqrt(xx) / Math.sqrt(yy);
 }
 
 
@@ -2839,12 +2770,12 @@ function webSheetFormulaSteyx(knownY, knownX) {
   const pairs = webSheetFormulaPairedNumericValues(knownY, knownX);
   if (pairs instanceof CellError) return pairs;
   if (pairs.length < 3) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const regression = webSheetFormulaRegression(knownY, knownX);
+  const regression = fitNumericPairs(pairs);
   if (regression instanceof CellError) return regression;
   const residualSquares = pairs.reduce((sum, pair) => {
     const y = pair[0];
     const x = pair[1];
-    const predicted = regression.intercept + regression.slope * x;
+    const predicted = regression.predict(x);
     return sum + (y - predicted) ** 2;
   }, 0);
   return Math.sqrt(residualSquares / (pairs.length - 2));
@@ -3060,7 +2991,9 @@ function webSheetFormulaLeastCommonMultiple(values) {
 
 function webSheetFormulaMod(number, divisor) {
   if (divisor === 0) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  return number - divisor * Math.floor(number / divisor);
+  const ratio = integerBoundary(number / divisor);
+  if (Number.isSafeInteger(ratio)) return 0;
+  return number - divisor * Math.floor(ratio);
 }
 
 
@@ -3801,9 +3734,19 @@ function webSheetFormulaAggregate(functionNum, options, args) {
 
 
 function webSheetFormulaRegression(valuesY, valuesX) {
-  const fit = webSheetFormulaMultipleRegression(valuesY, valuesX, { constant: true });
-  if (fit instanceof CellError) return fit;
-  return { slope: fit.coefficients[0], intercept: fit.intercept };
+  const pairs = webSheetFormulaPairedNumericValues(valuesY, valuesX);
+  return pairs instanceof CellError ? pairs : fitNumericPairs(pairs);
+}
+
+// SLOPE and FORECAST use one pair per observation, even for horizontal
+// vectors. LINEST has a separate design matrix with multiple predictors.
+function fitNumericPairs(pairs) {
+  if (!pairs.length) return webSheetFormulaError(ErrorType.NA);
+  const { n, x0, y0, sx, sy, xx, xy } = pairedMoments(pairs);
+  if (!xx) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
+  const slope = xy / xx;
+  const predict = (x) => y0 + (sy + slope * (n * (x - x0) - sx)) / n;
+  return { slope, intercept: predict(0), predict };
 }
 
 
@@ -3976,20 +3919,34 @@ function webSheetFormulaMultipleRegression(valuesY, valuesX = WEBSHEET_FORMULA_N
   }
   const parameterCount = xSpec.featureCount + (constant ? 1 : 0);
   if (!xSpec.featureCount || observations.length < parameterCount) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  const design = observations.map((observation) => constant ? [...observation.x, 1] : observation.x.slice());
-  const y = observations.map((observation) => observation.y);
-  const transposed = webSheetFormulaTransposeMatrix(design);
-  const xtx = transposed.map((row) => transposed.map((otherRow) => row.reduce((sum, value, index) => sum + value * otherRow[index], 0)));
-  const xty = transposed.map((row) => row.reduce((sum, value, index) => sum + value * y[index], 0));
-  const inverse = webSheetFormulaMatrixInverse(xtx);
+  // With an intercept, fit deviations from the centroid. Inverting the
+  // uncentred normal matrix can erase the slope when X has a large offset.
+  // Keep the centred form for predictions, including log-linear models.
+  const average = (values) => values[0] + values.reduce((sum, v) => sum + (v - values[0]), 0) / values.length;
+  const y = observations.map(({ y }) => y);
+  const meanY = constant ? average(y) : 0;
+  const columns = webSheetFormulaTransposeMatrix(observations.map(({ x }) => x));
+  const means = columns.map((column) => constant ? average(column) : 0);
+  const centered = columns.map((column, i) => column.map((x) => x - means[i]));
+  const xtx = centered.map((row) => webSheetFormulaMatrixVectorMultiply(centered, row));
+  const xty = webSheetFormulaMatrixVectorMultiply(centered, y.map((v) => v - meanY));
+  if (xtx.length === 1 && !xtx[0][0]) return webSheetFormulaError(ErrorType.NUM);
+  const inverse = xtx.length === 1 ? [[1 / xtx[0][0]]] : webSheetFormulaMatrixInverse(xtx);
   if (inverse instanceof CellError) return inverse;
-  const beta = webSheetFormulaMatrixVectorMultiply(inverse, xty).map(webSheetFormulaCleanMatrixNumber);
-  const coefficients = beta.slice(0, xSpec.featureCount);
-  const intercept = constant ? beta[beta.length - 1] : 0;
-  const predicted = design.map((row) => row.reduce((sum, value, index) => sum + value * beta[index], 0));
+  const coefficients = xtx.length === 1 ? [xty[0] / xtx[0][0]] : webSheetFormulaMatrixVectorMultiply(inverse, xty);
+  const predict = (x) => meanY + coefficients.reduce((sum, b, i) => sum + b * (x[i] - means[i]), 0);
+  const intercept = constant ? predict(means.map(() => 0)) : 0;
+  const beta = constant ? [...coefficients, intercept] : coefficients;
+  if (constant) {
+    // LINEST reports standard errors for the original coordinates.
+    const shift = webSheetFormulaMatrixVectorMultiply(inverse, means);
+    const variance = 1 / observations.length + shift.reduce((sum, v, i) => sum + v * means[i], 0);
+    inverse.forEach((row, i) => row.push(-shift[i]));
+    inverse.push([...shift.map((v) => -v), variance]);
+  }
+  const predicted = observations.map(({ x }) => predict(x));
   const residuals = y.map((value, index) => value - predicted[index]);
   const ssResidual = webSheetFormulaCleanMatrixNumber(residuals.reduce((sum, value) => sum + value * value, 0));
-  const meanY = y.reduce((sum, value) => sum + value, 0) / y.length;
   const ssTotal = webSheetFormulaCleanMatrixNumber(
     constant ? y.reduce((sum, value) => sum + (value - meanY) ** 2, 0) : y.reduce((sum, value) => sum + value * value, 0),
   );
@@ -4003,6 +3960,7 @@ function webSheetFormulaMultipleRegression(valuesY, valuesX = WEBSHEET_FORMULA_N
   return {
     coefficients,
     intercept,
+    predict,
     beta,
     featureCount: xSpec.featureCount,
     constant,
@@ -4096,8 +4054,8 @@ function webSheetFormulaRegressionPredict(fit, newX = WEBSHEET_FORMULA_NA_SENTIN
   const predictions = [];
   for (const row of predictionSpec.rows) {
     if (row.length !== fit.featureCount || row.some((value) => !Number.isFinite(value))) return webSheetFormulaError(ErrorType.VALUE);
-    const linear = fit.intercept + fit.coefficients.reduce((sum, coefficient, index) => sum + coefficient * row[index], 0);
-    predictions.push(webSheetFormulaCleanMatrixNumber(options.exp ? Math.exp(linear) : linear));
+    const linear = fit.predict(row);
+    predictions.push(options.exp ? Math.exp(linear) : linear);
   }
   if (predictionSpec.shape === "row") return [predictions];
   return predictions.map((value) => [value]);
@@ -4123,13 +4081,7 @@ function webSheetFormulaFrequency(dataArray, binsArray) {
 
 
 function webSheetFormulaRoundToDecimals(value, decimals = 0) {
-  const places = Math.trunc(Number(decimals) || 0);
-  if (places >= 0) {
-    const factor = 10 ** places;
-    return Math.round((Number(value) + Number.EPSILON) * factor) / factor;
-  }
-  const factor = 10 ** Math.abs(places);
-  return Math.round(Number(value) / factor) * factor;
+  return roundDecimal(Number(value), Number(decimals) || 0);
 }
 
 
@@ -4137,9 +4089,7 @@ function webSheetFormulaRoundToDecimals(value, decimals = 0) {
 function webSheetFormulaFormatFixed(value, decimals = 2, useCommas = true) {
   const places = Math.max(0, Math.min(30, Math.trunc(Number(decimals) || 0)));
   const rounded = webSheetFormulaRoundToDecimals(value, decimals);
-  const absolute = Math.abs(rounded);
-  const text = absolute.toFixed(places);
-  const formatted = useCommas ? text.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : text;
+  const formatted = fixedDigits(rounded, places, useCommas);
   return rounded < 0 ? `-${formatted}` : formatted;
 }
 
@@ -4309,23 +4259,6 @@ function webSheetFormulaMatrixIdentity(sizeValue) {
 
 
 
-function webSheetFormulaNormalizeKey(value) {
-  const raw = webSheetFormulaRawValue(value);
-  if (raw instanceof CellError) return `error:${raw.type}`;
-  if (webSheetFormulaIsEmptyValue(raw)) return "empty:";
-  if (typeof raw === "number") return `number:${Object.is(raw, -0) ? 0 : raw}`;
-  if (typeof raw === "boolean") return `boolean:${raw}`;
-  return `string:${String(raw).toLocaleLowerCase()}`;
-}
-
-
-
-function webSheetFormulaRowKey(row) {
-  return row.map(webSheetFormulaNormalizeKey).join("\u0001");
-}
-
-
-
 function webSheetFormulaArraySizeFromFirstArg(ast, state, plugin) {
   if (!ast.args.length) return ArraySize.error();
   const size = plugin.arraySizeForAst(ast.args[0], state);
@@ -4382,31 +4315,6 @@ function webSheetFormulaAstStaticMatrix(ast) {
 
 
 
-function webSheetFormulaAstRuntimeScalar(ast, state, plugin, fallback = undefined) {
-  if (!ast || ast.type === "EMPTY") return fallback;
-  try {
-    const value = plugin.evaluateAst(ast, state);
-    if (value instanceof SimpleRangeValue) return value.rawData()?.[0]?.[0] ?? fallback;
-    return webSheetFormulaRawValue(value);
-  } catch {
-    return fallback;
-  }
-}
-
-
-
-function webSheetFormulaAstRuntimeMatrix(ast, state, plugin, fallback = [[]]) {
-  if (!ast || ast.type === "EMPTY") return fallback;
-  if (ast.type === "ARRAY") {
-    return ast.args.map((row) => row.map((cellAst) => webSheetFormulaAstRuntimeScalar(cellAst, state, plugin, "")));
-  }
-  const value = plugin.evaluateAst(ast, state);
-  if (value instanceof SimpleRangeValue) return value.rawData().map((row) => row.map((item) => webSheetFormulaRawValue(item)));
-  return [[webSheetFormulaRawValue(value)]];
-}
-
-
-
 function webSheetFormulaAstBooleanLiteral(ast, fallback = false) {
   if (!ast) return fallback;
   if (ast.type === "BOOLEAN") return Boolean(ast.value);
@@ -4428,195 +4336,78 @@ function webSheetFormulaRegressionFeatureCountFromSizes(ySize, xSize) {
 
 
 
-function webSheetFormulaCompareForSort(left, right) {
-  const leftEmpty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(left));
-  const rightEmpty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(right));
-  if (leftEmpty && rightEmpty) return 0;
-  if (leftEmpty) return 1;
-  if (rightEmpty) return -1;
-  const comparison = webSheetFormulaCompareValues(left, right);
-  return Number.isFinite(comparison) ? comparison : 0;
-}
-
-
-
-function webSheetFormulaLookupEntries(lookupRange, resultRange) {
-  const lookupData = webSheetFormulaMatrix(lookupRange);
-  const resultData = resultRange == null ? null : webSheetFormulaMatrix(resultRange);
-  const { height, width } = webSheetFormulaMatrixDimensions(lookupData);
-  if (!height || !width) return [];
-  if (resultData) {
-    const lookupValues = lookupData.flat();
-    const resultValues = resultData.flat();
-    return lookupValues.slice(0, resultValues.length).map((lookup, index) => ({ lookup, result: resultValues[index] }));
-  }
-  if (height >= width) {
-    return lookupData.map((row) => ({ lookup: row[0], result: row[Math.max(0, width - 1)] }));
-  }
-  const firstRow = lookupData[0] || [];
-  const lastRow = lookupData[Math.max(0, height - 1)] || [];
-  return firstRow.map((lookup, index) => ({ lookup, result: lastRow[index] }));
-}
-
-
-
-function webSheetFormulaApproximateLookup(lookupValue, entries) {
-  const target = webSheetFormulaRawValue(lookupValue);
-  let best = null;
-  for (const entry of entries) {
-    if (entry.lookup instanceof CellError || webSheetFormulaIsEmptyValue(entry.lookup)) continue;
-    const comparison = webSheetFormulaCompareValues(entry.lookup, target);
-    if (!Number.isFinite(comparison) || comparison > 0) continue;
-    if (!best || webSheetFormulaCompareValues(entry.lookup, best.lookup) >= 0) best = entry;
-  }
-  return best ? best.result : webSheetFormulaError(ErrorType.NA);
-}
-
-
-
 function webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode = 0, searchMode = 1) {
+  // Only a missing argument requests a blank. Preserve the existing
+  // scalar coercion for a supplied reference to an empty cell.
+  if (lookupValue !== null)
+    lookupValue = webSheetFormulaIsBlankCell(lookupValue) ? 0 : webSheetFormulaRawValue(lookupValue);
+  if (lookupValue instanceof CellError) return { error: lookupValue, index: -1 };
   const normalizedMatchMode = Math.trunc(Number(matchMode ?? 0));
   const normalizedSearchMode = Math.trunc(Number(searchMode ?? 1));
-  if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode)) {
+  // A wildcard predicate has no sorted order. Never silently switch a
+  // binary search to a linear search or consume the not-found fallback.
+  const binary = Math.abs(normalizedSearchMode) === 2;
+  if (![0, -1, 1, 2].includes(normalizedMatchMode) || ![1, -1, 2, -2].includes(normalizedSearchMode) ||
+      (binary && normalizedMatchMode === 2)) {
     return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
   }
-  const values = webSheetFormulaFlattenValues(lookupArray).map(webSheetFormulaRawValue);
-  if (Math.abs(normalizedSearchMode) === 2 && normalizedMatchMode !== 2) {
+  const { width, height } = referenceDimensions(lookupArray);
+  if (height > 1 && width > 1)
+    return { error: webSheetFormulaError(ErrorType.VALUE), index: -1 };
+  const values = lookupVector(lookupArray, height === 1);
+  if (lookupValue === null) {
+    // A whole axis ends at the Excel limit, even when its unoccupied
+    // suffix is not materialized. Never allocate that suffix to search it.
+    const length = Math.max(width, height);
+    const tail = values.length < length;
+    const reverse = normalizedSearchMode === -1;
+    if (tail && reverse) return { index: length - 1 };
+    const index = webSheetFormulaExactMatchIndex(null, values, false, reverse);
+    return { index: index < 0 && tail ? values.length : index };
+  }
+  if (binary) {
     return { index: webSheetFormulaBinaryMatchIndex(lookupValue, values, normalizedMatchMode, normalizedSearchMode < 0) };
   }
-  const reverse = normalizedSearchMode === -1 || normalizedSearchMode === -2;
-  const exactIndex = webSheetFormulaExactMatchIndex(lookupValue, values, normalizedMatchMode === 2, reverse);
-  if (exactIndex >= 0) return { index: exactIndex };
-  if (normalizedMatchMode === 0 || normalizedMatchMode === 2) return { index: -1 };
+  const reverse = normalizedSearchMode === -1;
+  if (normalizedMatchMode === 0 || normalizedMatchMode === 2)
+    return { index: webSheetFormulaExactMatchIndex(lookupValue, values, normalizedMatchMode === 2, reverse) };
   return { index: webSheetFormulaNearestMatchIndex(lookupValue, values, normalizedMatchMode, reverse) };
 }
 
 
 
-function webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
-  const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
-  if (match.error) return [[match.error]];
-  if (match.index < 0) {
-    return [[ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL ? webSheetFormulaError(ErrorType.NA) : ifNotFound]];
-  }
-
-  const lookupData = webSheetFormulaMatrix(lookupArray);
-  const returnData = webSheetFormulaMatrix(returnArray);
-  const lookupDims = webSheetFormulaMatrixDimensions(lookupData);
-  const returnDims = webSheetFormulaMatrixDimensions(returnData);
-  if (!returnDims.height || !returnDims.width) return [[webSheetFormulaError(ErrorType.VALUE)]];
-
-  if (lookupDims.height === 1 && lookupDims.width > 1) {
-    if (returnDims.height === 1) return [[returnData[0]?.[match.index] ?? webSheetFormulaError(ErrorType.NA)]];
-    return returnData.map((row) => [row[match.index] ?? ""]);
-  }
-
-  if (returnDims.height > match.index) {
-    const row = returnData[match.index] || [];
-    return [row.length ? row : [""]];
-  }
-
-  const flattened = webSheetFormulaFlattenValues(returnArray).map(webSheetFormulaRawValue);
-  return [[flattened[match.index] ?? webSheetFormulaError(ErrorType.NA)]];
+// Use the same axis for spill allocation and evaluation. An invalid
+// result must not reserve neighboring cells or mask #VALUE! with #SPILL!.
+function xlookupAxis(lookup, result) {
+  if (!lookup || !result?.width || !result.height) return null;
+  if (lookup.width === 1 && lookup.height === result.height) return "rows";
+  if (lookup.height === 1 && lookup.width === result.width) return "columns";
+  return null;
 }
 
-
-
-function webSheetFormulaXlookupResult(lookupValue, lookupArray, returnArray, ifNotFound, matchMode = 0, searchMode = 1) {
-  const matrix = webSheetFormulaXlookupMatrix(lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode);
-  const { height, width } = webSheetFormulaMatrixDimensions(matrix);
-  return height === 1 && width === 1 ? matrix[0]?.[0] ?? "" : SimpleRangeValue.onlyValues(matrix);
+// Resolve a key once. Consumers can request the matching rectangle's
+// address or its values. A miss alone is eligible for the fallback.
+function xlookupSelection(key, lookup, results, matchMode, searchMode) {
+  const size = referenceDimensions(results);
+  const axis = xlookupAxis(referenceDimensions(lookup), size);
+  if (!axis) return webSheetFormulaError(ErrorType.VALUE);
+  const match = webSheetFormulaLookupMatchIndex(key, lookup, matchMode, searchMode);
+  if (match.error) return match.error;
+  if (match.index < 0) return null;
+  return axis === "rows"
+    ? { row: match.index, col: 0, height: 1, width: size.width }
+    : { row: 0, col: match.index, height: size.height, width: 1 };
 }
-
-
-
-function webSheetFormulaTextDelimiters(delimiterValue) {
-  const delimiters = webSheetFormulaFlattenValues(delimiterValue)
-    .map((value) => webSheetFormulaText(value))
-    .filter((text) => !(text instanceof CellError) && text !== "");
-  return delimiters.length ? delimiters : [""];
-}
-
-
-
-function webSheetFormulaSplitTextByDelimiters(text, delimiters, matchMode = 0) {
-  const source = String(text ?? "");
-  const items = webSheetFormulaTextDelimiters(delimiters);
-  if (!items.length || items.some((item) => item === "")) return [source];
-  const flags = matchMode ? "iu" : "u";
-  const pattern = items
-    .sort((left, right) => right.length - left.length)
-    .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  return source.split(new RegExp(pattern, flags));
-}
-
-
-
-function textSplitFormulaMatrix(text, colDelimiter, rowDelimiter = undefined, ignoreEmpty = false, matchMode = 0, padWith = webSheetFormulaError(ErrorType.NA)) {
-  const source = webSheetFormulaText(text);
-  if (source instanceof CellError) return [[source]];
-  const padValue = padWith === WEBSHEET_FORMULA_NA_SENTINEL || padWith == null ? webSheetFormulaError(ErrorType.NA) : padWith;
-  const rowParts = rowDelimiter == null || webSheetFormulaTextDelimiters(rowDelimiter).every((item) => item === "")
-    ? [source]
-    : webSheetFormulaSplitTextByDelimiters(source, rowDelimiter, matchMode);
-  const rows = rowParts.map((rowText) => {
-    let cells = webSheetFormulaSplitTextByDelimiters(rowText, colDelimiter, matchMode);
-    if (ignoreEmpty) cells = cells.filter((item) => item !== "");
-    return cells;
-  });
-  const width = Math.max(1, ...rows.map((row) => row.length));
-  return rows.map((row) => {
-    const normalized = row.length ? [...row] : [""];
-    while (normalized.length < width) normalized.push(padValue);
-    return normalized;
-  });
-}
-
-
-
-function textPartFormulaValue(text, delimiter, instanceNum = 1, matchMode = 0, matchEnd = false, ifNotFound = webSheetFormulaError(ErrorType.NA), after = false) {
-  const source = webSheetFormulaText(text);
-  if (source instanceof CellError) return source;
-  const instance = Math.trunc(Number(instanceNum == null || String(instanceNum).trim() === "" ? 1 : instanceNum));
-  if (!instance) return webSheetFormulaError(ErrorType.VALUE);
-  const mode = Math.trunc(Number(matchMode == null || String(matchMode).trim() === "" ? 0 : matchMode));
-  const fallback = ifNotFound === WEBSHEET_FORMULA_NA_SENTINEL || ifNotFound == null ? webSheetFormulaError(ErrorType.NA) : ifNotFound;
-  const delimiters = webSheetFormulaTextDelimiters(delimiter);
-  if (!delimiters.length || delimiters.some((item) => item === "")) return webSheetFormulaError(ErrorType.VALUE);
-  const sourceForSearch = mode ? source.toLocaleLowerCase("ja-JP") : source;
-  const normalizedDelimiters = delimiters.map((item) => (mode ? item.toLocaleLowerCase("ja-JP") : item));
-  const matches = [];
-  for (let index = 0; index < sourceForSearch.length; index += 1) {
-    const delimiterIndex = normalizedDelimiters.findIndex((item) => sourceForSearch.startsWith(item, index));
-    if (delimiterIndex < 0) continue;
-    matches.push({ index, length: delimiters[delimiterIndex].length });
-    index += Math.max(0, delimiters[delimiterIndex].length - 1);
-  }
-  if (formulaArgumentBoolean(matchEnd, false)) matches.push({ index: source.length, length: 0 });
-  const match = instance > 0 ? matches[instance - 1] : matches[matches.length + instance];
-  if (!match) return fallback;
-  return after ? source.slice(match.index + match.length) : source.slice(0, match.index);
-}
-
 
 
 function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, reverse = false) {
-  const source = reverse ? [...values].reverse() : values;
-  const offset = reverse ? values.length - 1 : 0;
   const step = reverse ? -1 : 1;
-  const matcher =
-    wildcard && typeof webSheetFormulaRawValue(lookupValue) === "string"
-      ? webSheetFormulaWildcardRegex(String(webSheetFormulaRawValue(lookupValue)).replace(/~([*?])/gu, "$1"))
-      : null;
-  for (let index = 0; index < source.length; index += 1) {
-    const value = source[index];
+  const matcher = wildcard && typeof lookupValue === "string" ? lookupPattern(lookupValue) : null;
+  for (let i = reverse ? values.length - 1 : 0; i >= 0 && i < values.length; i += step) {
+    const value = webSheetFormulaRawValue(values.at(i));
     if (value instanceof CellError) continue;
-    if (matcher) {
-      if (matcher.test(webSheetFormulaText(value))) return offset + index * step;
-      continue;
-    }
-    if (webSheetFormulaCompareValues(value, lookupValue) === 0) return offset + index * step;
+    if (matcher ? typeof value === "string" && matcher.test(value) : compareLookup(value, lookupValue) === 0)
+      return i;
   }
   return -1;
 }
@@ -4625,20 +4416,17 @@ function webSheetFormulaExactMatchIndex(lookupValue, values, wildcard = false, r
 
 function webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, reverse = false) {
   let bestIndex = -1;
-  const source = reverse ? [...values].reverse() : values;
-  const offset = reverse ? values.length - 1 : 0;
+  let best;
   const step = reverse ? -1 : 1;
-  for (let index = 0; index < source.length; index += 1) {
-    const value = source[index];
-    const originalIndex = offset + index * step;
-    if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) continue;
-    const comparison = webSheetFormulaCompareValues(value, lookupValue);
-    if (!Number.isFinite(comparison)) continue;
-    if (comparison === 0) return originalIndex;
-    if (matchMode < 0 && comparison < 0) {
-      if (bestIndex < 0 || webSheetFormulaCompareValues(value, values[bestIndex]) > 0) bestIndex = originalIndex;
-    } else if (matchMode > 0 && comparison > 0) {
-      if (bestIndex < 0 || webSheetFormulaCompareValues(value, values[bestIndex]) < 0) bestIndex = originalIndex;
+  for (let i = reverse ? values.length - 1 : 0; i >= 0 && i < values.length; i += step) {
+    const value = webSheetFormulaRawValue(values.at(i));
+    if (value instanceof CellError || webSheetFormulaIsBlankCell(value)) continue;
+    const comparison = compareLookup(value, lookupValue);
+    if (comparison === 0) return i;
+    if (value === "" || !(comparison * matchMode > 0)) continue;
+    if (bestIndex < 0 || compareLookup(value, best) * matchMode < 0) {
+      best = value;
+      bestIndex = i;
     }
   }
   return bestIndex;
@@ -4653,11 +4441,11 @@ function webSheetFormulaBinaryMatchIndex(lookupValue, values, matchMode = 0, des
   let nearest = -1;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const value = values[mid];
+    const value = webSheetFormulaRawValue(values.at(mid));
     if (value instanceof CellError || webSheetFormulaIsEmptyValue(value)) {
       return webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, descending);
     }
-    const comparison = webSheetFormulaCompareValues(value, lookupValue);
+    const comparison = compareLookup(value, lookupValue);
     if (!Number.isFinite(comparison)) {
       return webSheetFormulaNearestMatchIndex(lookupValue, values, matchMode, descending);
     }
@@ -4719,90 +4507,6 @@ function webSheetFormulaConvertTemperature(number, fromUnit, toUnit) {
   };
   if (!toKelvin[fromUnit] || !fromKelvin[toUnit]) return null;
   return fromKelvin[toUnit](toKelvin[fromUnit](number));
-}
-
-
-
-function webSheetFormulaDatabaseFieldIndex(database, field) {
-  const headers = database[0] || [];
-  const numericField = webSheetFormulaNumber(field);
-  if (Number.isFinite(numericField)) {
-    const index = Math.trunc(numericField) - 1;
-    return index >= 0 && index < headers.length ? index : -1;
-  }
-  const fieldText = webSheetFormulaText(field);
-  if (fieldText instanceof CellError) return -1;
-  const normalized = String(fieldText).trim().toLocaleLowerCase();
-  return headers.findIndex((header) => String(webSheetFormulaRawValue(header) ?? "").trim().toLocaleLowerCase() === normalized);
-}
-
-
-
-function webSheetFormulaDatabaseRowMatches(row, headers, criteria) {
-  if (!criteria.length || criteria.length < 2) return true;
-  const criteriaHeaders = criteria[0] || [];
-  const criteriaRows = criteria.slice(1).filter((criteriaRow) => criteriaRow.some((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))));
-  if (!criteriaRows.length) return true;
-  return criteriaRows.some((criteriaRow) =>
-    criteriaRow.every((criterion, colIndex) => {
-      if (webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(criterion))) return true;
-      const headerText = String(webSheetFormulaRawValue(criteriaHeaders[colIndex]) ?? "").trim().toLocaleLowerCase();
-      const fieldIndex = headers.findIndex((header) => String(webSheetFormulaRawValue(header) ?? "").trim().toLocaleLowerCase() === headerText);
-      if (fieldIndex < 0) return false;
-      return webSheetFormulaCriteriaMatcher(criterion)(row[fieldIndex]);
-    }),
-  );
-}
-
-
-
-function webSheetFormulaDatabaseValues(databaseRange, field, criteriaRange) {
-  const database = webSheetFormulaMatrix(databaseRange);
-  const criteria = webSheetFormulaMatrix(criteriaRange);
-  if (database.length < 2) return webSheetFormulaError(ErrorType.VALUE);
-  const headers = database[0] || [];
-  const fieldIndex = webSheetFormulaDatabaseFieldIndex(database, field);
-  if (fieldIndex < 0) return webSheetFormulaError(ErrorType.VALUE);
-  const values = [];
-  for (const row of database.slice(1)) {
-    if (webSheetFormulaDatabaseRowMatches(row, headers, criteria)) values.push(row[fieldIndex]);
-  }
-  return values;
-}
-
-
-
-function webSheetFormulaDatabaseAggregate(databaseRange, field, criteriaRange, mode) {
-  const values = webSheetFormulaDatabaseValues(databaseRange, field, criteriaRange);
-  if (values instanceof CellError) return values;
-  if (mode === "counta") return values.filter((value) => !webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value))).length;
-  const numbers = [];
-  for (const value of values) {
-    const number = webSheetFormulaNumber(value);
-    if (number instanceof CellError) return number;
-    if (Number.isFinite(number)) numbers.push(number);
-  }
-  if (mode === "count") return numbers.length;
-  if (mode === "sum") return numbers.reduce((sum, value) => sum + value, 0);
-  if (mode === "average") return numbers.length ? numbers.reduce((sum, value) => sum + value, 0) / numbers.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-  if (mode === "max") return numbers.length ? Math.max(...numbers) : 0;
-  if (mode === "min") return numbers.length ? Math.min(...numbers) : 0;
-  if (mode === "product") return numbers.length ? numbers.reduce((product, value) => product * value, 1) : 0;
-  if (mode === "var" || mode === "stdev" || mode === "varp" || mode === "stdevp") {
-    const sample = mode === "var" || mode === "stdev";
-    const variance = webSheetFormulaVariance(numbers, sample);
-    if (variance instanceof CellError) return variance;
-    return mode === "stdev" || mode === "stdevp" ? Math.sqrt(variance) : variance;
-  }
-  return webSheetFormulaError(ErrorType.VALUE);
-}
-
-
-
-function webSheetFormulaUnwrapAstParenthesis(arg) {
-  let current = arg;
-  while (current?.type === "PARENTHESES" || current?.type === "PARENTHESIS") current = current.expression;
-  return current;
 }
 
 
@@ -4896,7 +4600,7 @@ function webSheetFormulaReferenceCell(range) {
 function webSheetFormulaCellInfoType(cell) {
   if (cellHasFormulaContent(cell)) return "v";
   if (!cell || webSheetFormulaIsEmptyValue(cell.raw ?? cell.cached ?? cell.display)) return "b";
-  return typeof cell.raw === "string" && !cell.raw.startsWith("=") ? "l" : "v";
+  return typeof cell.raw === "string" ? "l" : "v";
 }
 
 
@@ -4922,8 +4626,6 @@ function webSheetFormulaWorkbookFileName() {
 export {
   daysInYearUtc,
   loadWorkbookIoModules,
-  textPartFormulaValue,
-  textSplitFormulaMatrix,
   warmWorkbookIoModules,
   webSheetFormulaAValues,
   webSheetFormulaAccrint,
@@ -4937,18 +4639,15 @@ export {
   webSheetFormulaAmorFirstFraction,
   webSheetFormulaAmorLinc,
   webSheetFormulaApplyLambda,
-  webSheetFormulaApproximateLookup,
   webSheetFormulaArabic,
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
   webSheetFormulaAstNumberLiteral,
-  webSheetFormulaAstRuntimeMatrix,
-  webSheetFormulaAstRuntimeScalar,
   webSheetFormulaAstStaticMatrix,
   webSheetFormulaAstStaticValue,
   webSheetFormulaAstStringLiteral,
   webSheetFormulaAverageDeviation,
-  webSheetFormulaAverageIf,
+  webSheetFormulaConditionalAggregate,
   webSheetFormulaBase,
   webSheetFormulaBesselI,
   webSheetFormulaBesselI0,
@@ -4985,8 +4684,8 @@ export {
   webSheetFormulaCombination,
   webSheetFormulaCombinationA,
   webSheetFormulaCombinationResult,
-  webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
+  webSheetFormulaExactMatch,
   webSheetFormulaComplex,
   webSheetFormulaComplexDivideValues,
   webSheetFormulaComplexText,
@@ -5012,10 +4711,6 @@ export {
   webSheetFormulaCovariance,
   webSheetFormulaCriteriaMatcher,
   webSheetFormulaCriteriaPairs,
-  webSheetFormulaDatabaseAggregate,
-  webSheetFormulaDatabaseFieldIndex,
-  webSheetFormulaDatabaseRowMatches,
-  webSheetFormulaDatabaseValues,
   webSheetFormulaDateParts,
   webSheetFormulaDatePartsToSerial,
   webSheetFormulaDateSerial,
@@ -5067,9 +4762,11 @@ export {
   webSheetFormulaIntrate,
   webSheetFormulaInverseByBisection,
   webSheetFormulaInverseStandardNormal,
+  webSheetFormulaCumulativePayment,
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
   webSheetFormulaIsEmptyValue,
+  webSheetFormulaIsBlankCell,
   webSheetFormulaIsWorkday,
   webSheetFormulaIsoWeeknumValue,
   webSheetFormulaIspmt,
@@ -5078,10 +4775,7 @@ export {
   webSheetFormulaKurt,
   webSheetFormulaLambdaSpec,
   webSheetFormulaLeastCommonMultiple,
-  webSheetFormulaLetApplyBinary,
-  webSheetFormulaLetAstContainsEnvName,
   webSheetFormulaLetAstValue,
-  webSheetFormulaLetFunctionValue,
   webSheetFormulaLetLogical,
   webSheetFormulaLetName,
   webSheetFormulaLetScalarNumber,
@@ -5089,7 +4783,6 @@ export {
   webSheetFormulaLogGammaPositive,
   webSheetFormulaLogNormDist,
   webSheetFormulaLogNormInv,
-  webSheetFormulaLookupEntries,
   webSheetFormulaLookupMatchIndex,
   webSheetFormulaMakeArraySize,
   webSheetFormulaMatrix,
@@ -5113,7 +4806,6 @@ export {
   webSheetFormulaNormalCdf,
   webSheetFormulaNormalInv,
   webSheetFormulaNormalPdf,
-  webSheetFormulaNormalizeKey,
   webSheetFormulaNper,
   webSheetFormulaNpv,
   webSheetFormulaNumber,
@@ -5161,7 +4853,6 @@ export {
   webSheetFormulaRoman,
   webSheetFormulaRoundAwayToParity,
   webSheetFormulaRoundToDecimals,
-  webSheetFormulaRowKey,
   webSheetFormulaRri,
   webSheetFormulaScalar,
   webSheetFormulaSecurityBasis,
@@ -5177,14 +4868,12 @@ export {
   webSheetFormulaSignedBaseRange,
   webSheetFormulaSkew,
   webSheetFormulaSln,
-  webSheetFormulaSplitTextByDelimiters,
   webSheetFormulaStdevFromArgs,
   webSheetFormulaSteyx,
   webSheetFormulaStudentTCdf,
   webSheetFormulaStudentTDistTwoTail,
   webSheetFormulaStudentTInv,
   webSheetFormulaStudentTPdf,
-  webSheetFormulaSumIf,
   webSheetFormulaSumPairwiseSquares,
   webSheetFormulaSumProduct,
   webSheetFormulaSyd,
@@ -5194,7 +4883,6 @@ export {
   webSheetFormulaTbillPrice,
   webSheetFormulaTbillYield,
   webSheetFormulaText,
-  webSheetFormulaTextDelimiters,
   webSheetFormulaTimeSerial,
   webSheetFormulaTimeUnit,
   webSheetFormulaTimeValue,
@@ -5215,8 +4903,8 @@ export {
   webSheetFormulaWorkbookFileName,
   webSheetFormulaWorkday,
   webSheetFormulaXirr,
-  webSheetFormulaXlookupMatrix,
-  webSheetFormulaXlookupResult,
+  xlookupSelection,
+  xlookupAxis,
   webSheetFormulaXnpv,
   webSheetFormulaYearFrac,
   webSheetFormulaYieldDisc,

@@ -19,7 +19,7 @@ export function openRagBatchDialog({ readModel, saveBlob, beforeOpen }) {
   overlay.id = "ragBatchDialog"; overlay.className = "excel-dialog-overlay";
   overlay.dataset.cwsNoTranslate = "";
   overlay.innerHTML = `<div class="excel-mini-dialog rag-batch-dialog" role="dialog" aria-modal="true" aria-labelledby="ragBatchTitle" data-dialog-chrome-enhanced="true">
-    <div class="excel-mini-titlebar"><span id="ragBatchTitle" data-rag-batch-label="batchMenu"></span><button type="button" class="dialog-chrome-close" data-batch-action="close">×</button></div>
+    <div class="excel-mini-titlebar"><span id="ragBatchTitle" data-rag-batch-label="batchMenu"></span><button type="button" class="dialog-chrome-close" data-batch-action="close"></button></div>
     <div class="excel-mini-body rag-batch-body">
       <div class="rag-batch-toolbar"><button type="button" class="excel-mini-button" data-batch-action="files" data-rag-batch-label="selectFiles"></button><button type="button" class="excel-mini-button" data-batch-action="folder" data-rag-batch-label="selectFolder"></button><button type="button" class="excel-mini-button" data-batch-action="clear" data-rag-batch-label="clearFiles"></button>
       <label class="rag-batch-language"><span data-rag-batch-label="language"></span><select data-batch-language>${Object.entries(RAG_LANGUAGES).map(([id,name]) => `<option value="${id}">${name}</option>`).join("")}</select></label></div>

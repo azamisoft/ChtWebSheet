@@ -1,0 +1,2334 @@
+{
+ "matrix-ascii": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(SalesData[Fee])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(SalesData[ID])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(SalesData[Fee])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(SalesData[ID],2,SalesData[Fee])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(SalesData[ID],\">1\",SalesData[Fee])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(SalesData[Fee]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(SalesData[ID],2,SalesData[Fee]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(SalesData[[#Data],[Fee]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(SalesData[[#All],[Fee]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(SalesData[Fee])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(SalesData[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(SalesData[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(SalesData[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(SalesData[[ID]:[Fee]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(SalesData[Fee],SalesData[ID],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(SalesData[Fee],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(SalesData[Fee],\">=200\",SalesData[ID],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(SalesData[Fee])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(SalesData[Fee])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(SalesData[Fee])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(SalesData[Fee])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(SalesData[Fee],SalesData[ID])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(SalesData[Fee],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,SalesData[ID],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(SalesData[Fee],MATCH(2,SalesData[ID],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,SalesData[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,SalesData[Fee])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,SalesData[Fee])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(SalesData[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(SalesData[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(SalesData)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(SalesData)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(SalesData[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(SalesData[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(SalesData[[#Data],[ID]:[Fee]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(SalesData[Fee])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(SalesData[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "matrix-japan": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(売上一覧[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(売上一覧[番号])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(売上一覧[金額])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(売上一覧[番号],2,売上一覧[金額])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(売上一覧[番号],\">1\",売上一覧[金額])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(売上一覧[金額]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(売上一覧[番号],2,売上一覧[金額]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(売上一覧[[#Data],[金額]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(売上一覧[[#All],[金額]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(売上一覧[金額])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(売上一覧[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(売上一覧[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(売上一覧[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(売上一覧[[番号]:[金額]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(売上一覧[金額],売上一覧[番号],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(売上一覧[金額],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(売上一覧[金額],\">=200\",売上一覧[番号],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(売上一覧[金額])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(売上一覧[金額])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(売上一覧[金額])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(売上一覧[金額])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(売上一覧[金額],売上一覧[番号])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(売上一覧[金額],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,売上一覧[番号],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(売上一覧[金額],MATCH(2,売上一覧[番号],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,売上一覧[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,売上一覧[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,売上一覧[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(売上一覧[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(売上一覧[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(売上一覧)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(売上一覧)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(売上一覧[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(売上一覧[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(売上一覧[[#Data],[番号]:[金額]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(売上一覧[金額])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(売上一覧[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "matrix-chinese": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(订单明细[金额])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(订单明细[序号])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(订单明细[金额])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(订单明细[序号],2,订单明细[金额])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(订单明细[序号],\">1\",订单明细[金额])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(订单明细[金额]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(订单明细[序号],2,订单明细[金额]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(订单明细[[#Data],[金额]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(订单明细[[#All],[金额]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(订单明细[金额])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(订单明细[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(订单明细[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(订单明细[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(订单明细[[序号]:[金额]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(订单明细[金额],订单明细[序号],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(订单明细[金额],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(订单明细[金额],\">=200\",订单明细[序号],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(订单明细[金额])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(订单明细[金额])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(订单明细[金额])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(订单明细[金额])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(订单明细[金额],订单明细[序号])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(订单明细[金额],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,订单明细[序号],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(订单明细[金额],MATCH(2,订单明细[序号],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,订单明细[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,订单明细[金额])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,订单明细[金额])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(订单明细[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(订单明细[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(订单明细)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(订单明细)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(订单明细[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(订单明细[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(订单明细[[#Data],[序号]:[金额]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(订单明细[金额])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(订单明细[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "matrix-punct": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(SalesData[Cost']Tax])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(SalesData[ID])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(SalesData[Cost']Tax])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(SalesData[ID],2,SalesData[Cost']Tax])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(SalesData[ID],\">1\",SalesData[Cost']Tax])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(SalesData[Cost']Tax]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(SalesData[ID],2,SalesData[Cost']Tax]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(SalesData[[#Data],[Cost']Tax]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(SalesData[[#All],[Cost']Tax]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(SalesData[Cost']Tax])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(SalesData[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(SalesData[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(SalesData[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(SalesData[[ID]:[Cost']Tax]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(SalesData[Cost']Tax],SalesData[ID],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(SalesData[Cost']Tax],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(SalesData[Cost']Tax],\">=200\",SalesData[ID],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(SalesData[Cost']Tax])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(SalesData[Cost']Tax])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(SalesData[Cost']Tax])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(SalesData[Cost']Tax])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(SalesData[Cost']Tax],SalesData[ID])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(SalesData[Cost']Tax],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,SalesData[ID],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(SalesData[Cost']Tax],MATCH(2,SalesData[ID],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,SalesData[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,SalesData[Cost']Tax])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,SalesData[Cost']Tax])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(SalesData[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(SalesData[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(SalesData)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(SalesData)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(SalesData[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(SalesData[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(SalesData[[#Data],[ID]:[Cost']Tax]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(SalesData[Cost']Tax])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(SalesData[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "matrix-space": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(SalesData[Unit Price])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(SalesData[Item ID])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(SalesData[Unit Price])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(SalesData[Item ID],2,SalesData[Unit Price])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(SalesData[Item ID],\">1\",SalesData[Unit Price])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(SalesData[Unit Price]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(SalesData[Item ID],2,SalesData[Unit Price]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(SalesData[[#Data],[Unit Price]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(SalesData[[#All],[Unit Price]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(SalesData[Unit Price])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(SalesData[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(SalesData[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(SalesData[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(SalesData[[Item ID]:[Unit Price]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(SalesData[Unit Price],SalesData[Item ID],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(SalesData[Unit Price],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(SalesData[Unit Price],\">=200\",SalesData[Item ID],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(SalesData[Unit Price])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(SalesData[Unit Price])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(SalesData[Unit Price])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(SalesData[Unit Price])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(SalesData[Unit Price],SalesData[Item ID])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(SalesData[Unit Price],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,SalesData[Item ID],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(SalesData[Unit Price],MATCH(2,SalesData[Item ID],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,SalesData[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,SalesData[Unit Price])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,SalesData[Unit Price])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(SalesData[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(SalesData[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(SalesData)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(SalesData)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(SalesData[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(SalesData[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(SalesData[[#Data],[Item ID]:[Unit Price]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(SalesData[Unit Price])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(SalesData[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "matrix-jpfield": {
+  "change": [
+   "B3",
+   "700"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "SUM(SalesData[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D2": {
+    "f": "SUM(SalesData[番号])",
+    "want": [
+     6
+    ]
+   },
+   "D3": {
+    "f": "COUNT(SalesData[金額])",
+    "want": [
+     3
+    ]
+   },
+   "D4": {
+    "f": "SUMIF(SalesData[番号],2,SalesData[金額])",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D5": {
+    "f": "SUMIF(SalesData[番号],\">1\",SalesData[金額])",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "D6": {
+    "f": "IFERROR(SUM(SalesData[金額]),-1)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D7": {
+    "f": "IFERROR(SUMIF(SalesData[番号],2,SalesData[金額]),0)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "D8": {
+    "f": "SUM(SalesData[[#Data],[金額]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D9": {
+    "f": "SUM(SalesData[[#All],[金額]])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "D10": {
+    "f": "ROWS(SalesData[金額])",
+    "want": [
+     3
+    ]
+   },
+   "D11": {
+    "f": "COLUMNS(SalesData[#Data])",
+    "want": [
+     3
+    ]
+   },
+   "D12": {
+    "f": "ROWS(SalesData[#All])",
+    "want": [
+     4
+    ]
+   },
+   "D13": {
+    "f": "ROWS(SalesData[#Headers])",
+    "want": [
+     1
+    ]
+   },
+   "D14": {
+    "f": "SUM(SalesData[[番号]:[金額]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "E1": {
+    "f": "SUMIFS(SalesData[金額],SalesData[番号],\">=2\")",
+    "want": [
+     500,
+     1000
+    ]
+   },
+   "E2": {
+    "f": "COUNTIF(SalesData[金額],\">200\")",
+    "want": [
+     1,
+     2
+    ]
+   },
+   "E3": {
+    "f": "COUNTIFS(SalesData[金額],\">=200\",SalesData[番号],\"<3\")",
+    "want": [
+     1
+    ]
+   },
+   "E4": {
+    "f": "MAX(SalesData[金額])",
+    "want": [
+     300,
+     700
+    ]
+   },
+   "E5": {
+    "f": "MIN(SalesData[金額])",
+    "want": [
+     100
+    ]
+   },
+   "E6": {
+    "f": "AVERAGE(SalesData[金額])",
+    "want": [
+     200,
+     366.6666666666667
+    ]
+   },
+   "E7": {
+    "f": "MEDIAN(SalesData[金額])",
+    "want": [
+     200,
+     300
+    ]
+   },
+   "E8": {
+    "f": "SUMPRODUCT(SalesData[金額],SalesData[番号])",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "E9": {
+    "f": "INDEX(SalesData[金額],2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E10": {
+    "f": "MATCH(2,SalesData[番号],0)",
+    "want": [
+     2
+    ]
+   },
+   "E11": {
+    "f": "INDEX(SalesData[金額],MATCH(2,SalesData[番号],0))",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E12": {
+    "f": "VLOOKUP(2,SalesData[#Data],2,FALSE)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "E13": {
+    "f": "SUBTOTAL(9,SalesData[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "E14": {
+    "f": "SUBTOTAL(109,SalesData[金額])",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F1": {
+    "f": "SUM(B2:B4)",
+    "want": [
+     600,
+     1100
+    ]
+   },
+   "F2": {
+    "f": "SUMIF(A2:A4,2,B2:B4)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F3": {
+    "f": "SUMPRODUCT(A2:A4,B2:B4)",
+    "want": [
+     1400,
+     2400
+    ]
+   },
+   "F4": {
+    "f": "INDEX(B2:B4,2)",
+    "want": [
+     200,
+     700
+    ]
+   },
+   "F5": {
+    "f": "SUM(SalesData[#Data])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F6": {
+    "f": "SUM(SalesData[#All])",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F7": {
+    "f": "SUM(SalesData)",
+    "want": [
+     630,
+     1130
+    ]
+   },
+   "F8": {
+    "f": "ROWS(SalesData)",
+    "want": [
+     3
+    ]
+   },
+   "F9": {
+    "f": "COUNT(SalesData[#All])",
+    "want": [
+     9
+    ]
+   },
+   "F10": {
+    "f": "COUNTA(SalesData[#All])",
+    "want": [
+     12
+    ]
+   },
+   "F11": {
+    "f": "SUM(SalesData[[#Data],[番号]:[金額]])",
+    "want": [
+     606,
+     1106
+    ]
+   },
+   "F12": {
+    "f": "IFERROR(IF(SUM(SalesData[金額])>800,\"review\",\"ok\"),\"error\")",
+    "want": [
+     "ok",
+     "review"
+    ]
+   },
+   "F13": {
+    "f": "SUM(SalesData[Other])",
+    "want": [
+     24
+    ]
+   },
+   "F14": {
+    "f": "SUM(C2:C4)",
+    "want": [
+     24
+    ]
+   }
+  }
+ },
+ "workdays-1900": {
+  "change": [
+   "C1",
+   "45354"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "NETWORKDAYS.INTL(A1,B1,1,C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "D2": {
+    "f": "NETWORKDAYS.INTL(B1,A1,1,C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "D3": {
+    "f": "WORKDAY.INTL(A1,4,1,C1)",
+    "want": [
+     45355,
+     45352
+    ]
+   },
+   "D4": {
+    "f": "WORKDAY.INTL(A1,-3,1,C1)",
+    "want": [
+     45343,
+     45343
+    ]
+   },
+   "D5": {
+    "f": "NETWORKDAYS.INTL(A1,B1,1)",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "D6": {
+    "f": "WORKDAY.INTL(A1,4,1)",
+    "want": [
+     45352,
+     45352
+    ]
+   },
+   "D7": {
+    "f": "NETWORKDAYS.INTL(A1,B1,2,C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "D8": {
+    "f": "NETWORKDAYS.INTL(B1,A1,2,C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "D9": {
+    "f": "WORKDAY.INTL(A1,4,2,C1)",
+    "want": [
+     45353,
+     45352
+    ]
+   },
+   "D10": {
+    "f": "WORKDAY.INTL(A1,-3,2,C1)",
+    "want": [
+     45344,
+     45344
+    ]
+   },
+   "D11": {
+    "f": "NETWORKDAYS.INTL(A1,B1,2)",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "D12": {
+    "f": "WORKDAY.INTL(A1,4,2)",
+    "want": [
+     45352,
+     45352
+    ]
+   },
+   "D13": {
+    "f": "NETWORKDAYS.INTL(A1,B1,11,C1)",
+    "want": [
+     11,
+     12
+    ]
+   },
+   "D14": {
+    "f": "NETWORKDAYS.INTL(B1,A1,11,C1)",
+    "want": [
+     -11,
+     -12
+    ]
+   },
+   "E1": {
+    "f": "WORKDAY.INTL(A1,4,11,C1)",
+    "want": [
+     45353,
+     45352
+    ]
+   },
+   "E2": {
+    "f": "WORKDAY.INTL(A1,-3,11,C1)",
+    "want": [
+     45344,
+     45344
+    ]
+   },
+   "E3": {
+    "f": "NETWORKDAYS.INTL(A1,B1,11)",
+    "want": [
+     12,
+     12
+    ]
+   },
+   "E4": {
+    "f": "WORKDAY.INTL(A1,4,11)",
+    "want": [
+     45352,
+     45352
+    ]
+   },
+   "E5": {
+    "f": "NETWORKDAYS.INTL(A1,B1,17,C1)",
+    "want": [
+     11,
+     11
+    ]
+   },
+   "E6": {
+    "f": "NETWORKDAYS.INTL(B1,A1,17,C1)",
+    "want": [
+     -11,
+     -11
+    ]
+   },
+   "E7": {
+    "f": "WORKDAY.INTL(A1,4,17,C1)",
+    "want": [
+     45354,
+     45352
+    ]
+   },
+   "E8": {
+    "f": "WORKDAY.INTL(A1,-3,17,C1)",
+    "want": [
+     45344,
+     45344
+    ]
+   },
+   "E9": {
+    "f": "NETWORKDAYS.INTL(A1,B1,17)",
+    "want": [
+     12,
+     12
+    ]
+   },
+   "E10": {
+    "f": "WORKDAY.INTL(A1,4,17)",
+    "want": [
+     45352,
+     45352
+    ]
+   },
+   "E11": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000110\",C1)",
+    "want": [
+     9,
+     9
+    ]
+   },
+   "E12": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"0000110\",C1)",
+    "want": [
+     -9,
+     -9
+    ]
+   },
+   "E13": {
+    "f": "WORKDAY.INTL(A1,4,\"0000110\",C1)",
+    "want": [
+     45355,
+     45355
+    ]
+   },
+   "E14": {
+    "f": "WORKDAY.INTL(A1,-3,\"0000110\",C1)",
+    "want": [
+     45343,
+     45343
+    ]
+   },
+   "F1": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000110\")",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "F2": {
+    "f": "WORKDAY.INTL(A1,4,\"0000110\")",
+    "want": [
+     45354,
+     45354
+    ]
+   },
+   "F3": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000000\",C1)",
+    "want": [
+     13,
+     13
+    ]
+   },
+   "F4": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"0000000\",C1)",
+    "want": [
+     -13,
+     -13
+    ]
+   },
+   "F5": {
+    "f": "WORKDAY.INTL(A1,4,\"0000000\",C1)",
+    "want": [
+     45353,
+     45352
+    ]
+   },
+   "F6": {
+    "f": "WORKDAY.INTL(A1,-3,\"0000000\",C1)",
+    "want": [
+     45345,
+     45345
+    ]
+   },
+   "F7": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000000\")",
+    "want": [
+     14,
+     14
+    ]
+   },
+   "F8": {
+    "f": "WORKDAY.INTL(A1,4,\"0000000\")",
+    "want": [
+     45352,
+     45352
+    ]
+   },
+   "F9": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"1000001\",C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "F10": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"1000001\",C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "F11": {
+    "f": "WORKDAY.INTL(A1,4,\"1000001\",C1)",
+    "want": [
+     45353,
+     45352
+    ]
+   },
+   "F12": {
+    "f": "WORKDAY.INTL(A1,-3,\"1000001\",C1)",
+    "want": [
+     45344,
+     45344
+    ]
+   },
+   "F13": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"1000001\")",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "F14": {
+    "f": "WORKDAY.INTL(A1,4,\"1000001\")",
+    "want": [
+     45352,
+     45352
+    ]
+   }
+  }
+ },
+ "workdays-1904": {
+  "change": [
+   "C1",
+   "43892"
+  ],
+  "manifest": {
+   "D1": {
+    "f": "NETWORKDAYS.INTL(A1,B1,1,C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "D2": {
+    "f": "NETWORKDAYS.INTL(B1,A1,1,C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "D3": {
+    "f": "WORKDAY.INTL(A1,4,1,C1)",
+    "want": [
+     43893,
+     43890
+    ]
+   },
+   "D4": {
+    "f": "WORKDAY.INTL(A1,-3,1,C1)",
+    "want": [
+     43881,
+     43881
+    ]
+   },
+   "D5": {
+    "f": "NETWORKDAYS.INTL(A1,B1,1)",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "D6": {
+    "f": "WORKDAY.INTL(A1,4,1)",
+    "want": [
+     43890,
+     43890
+    ]
+   },
+   "D7": {
+    "f": "NETWORKDAYS.INTL(A1,B1,2,C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "D8": {
+    "f": "NETWORKDAYS.INTL(B1,A1,2,C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "D9": {
+    "f": "WORKDAY.INTL(A1,4,2,C1)",
+    "want": [
+     43891,
+     43890
+    ]
+   },
+   "D10": {
+    "f": "WORKDAY.INTL(A1,-3,2,C1)",
+    "want": [
+     43882,
+     43882
+    ]
+   },
+   "D11": {
+    "f": "NETWORKDAYS.INTL(A1,B1,2)",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "D12": {
+    "f": "WORKDAY.INTL(A1,4,2)",
+    "want": [
+     43890,
+     43890
+    ]
+   },
+   "D13": {
+    "f": "NETWORKDAYS.INTL(A1,B1,11,C1)",
+    "want": [
+     11,
+     12
+    ]
+   },
+   "D14": {
+    "f": "NETWORKDAYS.INTL(B1,A1,11,C1)",
+    "want": [
+     -11,
+     -12
+    ]
+   },
+   "E1": {
+    "f": "WORKDAY.INTL(A1,4,11,C1)",
+    "want": [
+     43891,
+     43890
+    ]
+   },
+   "E2": {
+    "f": "WORKDAY.INTL(A1,-3,11,C1)",
+    "want": [
+     43882,
+     43882
+    ]
+   },
+   "E3": {
+    "f": "NETWORKDAYS.INTL(A1,B1,11)",
+    "want": [
+     12,
+     12
+    ]
+   },
+   "E4": {
+    "f": "WORKDAY.INTL(A1,4,11)",
+    "want": [
+     43890,
+     43890
+    ]
+   },
+   "E5": {
+    "f": "NETWORKDAYS.INTL(A1,B1,17,C1)",
+    "want": [
+     11,
+     11
+    ]
+   },
+   "E6": {
+    "f": "NETWORKDAYS.INTL(B1,A1,17,C1)",
+    "want": [
+     -11,
+     -11
+    ]
+   },
+   "E7": {
+    "f": "WORKDAY.INTL(A1,4,17,C1)",
+    "want": [
+     43892,
+     43890
+    ]
+   },
+   "E8": {
+    "f": "WORKDAY.INTL(A1,-3,17,C1)",
+    "want": [
+     43882,
+     43882
+    ]
+   },
+   "E9": {
+    "f": "NETWORKDAYS.INTL(A1,B1,17)",
+    "want": [
+     12,
+     12
+    ]
+   },
+   "E10": {
+    "f": "WORKDAY.INTL(A1,4,17)",
+    "want": [
+     43890,
+     43890
+    ]
+   },
+   "E11": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000110\",C1)",
+    "want": [
+     9,
+     9
+    ]
+   },
+   "E12": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"0000110\",C1)",
+    "want": [
+     -9,
+     -9
+    ]
+   },
+   "E13": {
+    "f": "WORKDAY.INTL(A1,4,\"0000110\",C1)",
+    "want": [
+     43893,
+     43893
+    ]
+   },
+   "E14": {
+    "f": "WORKDAY.INTL(A1,-3,\"0000110\",C1)",
+    "want": [
+     43881,
+     43881
+    ]
+   },
+   "F1": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000110\")",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "F2": {
+    "f": "WORKDAY.INTL(A1,4,\"0000110\")",
+    "want": [
+     43892,
+     43892
+    ]
+   },
+   "F3": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000000\",C1)",
+    "want": [
+     13,
+     13
+    ]
+   },
+   "F4": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"0000000\",C1)",
+    "want": [
+     -13,
+     -13
+    ]
+   },
+   "F5": {
+    "f": "WORKDAY.INTL(A1,4,\"0000000\",C1)",
+    "want": [
+     43891,
+     43890
+    ]
+   },
+   "F6": {
+    "f": "WORKDAY.INTL(A1,-3,\"0000000\",C1)",
+    "want": [
+     43883,
+     43883
+    ]
+   },
+   "F7": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"0000000\")",
+    "want": [
+     14,
+     14
+    ]
+   },
+   "F8": {
+    "f": "WORKDAY.INTL(A1,4,\"0000000\")",
+    "want": [
+     43890,
+     43890
+    ]
+   },
+   "F9": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"1000001\",C1)",
+    "want": [
+     9,
+     10
+    ]
+   },
+   "F10": {
+    "f": "NETWORKDAYS.INTL(B1,A1,\"1000001\",C1)",
+    "want": [
+     -9,
+     -10
+    ]
+   },
+   "F11": {
+    "f": "WORKDAY.INTL(A1,4,\"1000001\",C1)",
+    "want": [
+     43891,
+     43890
+    ]
+   },
+   "F12": {
+    "f": "WORKDAY.INTL(A1,-3,\"1000001\",C1)",
+    "want": [
+     43882,
+     43882
+    ]
+   },
+   "F13": {
+    "f": "NETWORKDAYS.INTL(A1,B1,\"1000001\")",
+    "want": [
+     10,
+     10
+    ]
+   },
+   "F14": {
+    "f": "WORKDAY.INTL(A1,4,\"1000001\")",
+    "want": [
+     43890,
+     43890
+    ]
+   }
+  }
+ }
+}

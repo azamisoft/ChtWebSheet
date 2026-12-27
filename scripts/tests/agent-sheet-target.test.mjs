@@ -47,7 +47,7 @@ test("the index still decides when no sheet has the name, or no name is given", 
 test("an operation without a usable target keeps the documented fallbacks", () => {
   const api = host(["Summary", "Data"], 1);
   assert.equal(api.cwsAgentSheetIndexForOp({}), 1, "content operations default to the active sheet");
-  assert.equal(api.cwsAgentSheetIndexForOp({ sheetName: "Missing" }), 1);
+  assert.equal(api.cwsAgentSheetIndexForOp({ sheetName: "Missing" }), -1, "a sheet that is named and not there never becomes a write into the active one");
   assert.equal(api.cwsAgentTargetSheetIndexForOp({ sheetName: "Missing" }), -1, "a structure operation never guesses a sheet");
   assert.equal(api.cwsAgentTargetSheetIndexForOp({}), 1);
   assert.equal(api.cwsAgentSheetVisibilityTargetIndexForOp({}, false), -1);

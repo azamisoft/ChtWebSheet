@@ -1,4 +1,6 @@
+import { refreshManualResults } from "../workbook/excel-compatibility.js";
 // Feature module; shared bindings are imported explicitly.
+import { setPointerCaptureSafely } from "../editing/autofill.js";
 import {
   $,
   $formulaBar,
@@ -1657,6 +1659,8 @@ function setCalculationMode(mode) {
     fullCalcOnLoad: normalizedMode !== "manual",
   });
   state.model.calculationMode = normalizedMode;
+  if (normalizedMode === "manual" && before.calcProperties?.calcMode !== "manual") refreshManualResults();
+  if (normalizedMode !== "manual" && before.calcProperties?.calcMode === "manual") renderSheet();
   scheduleWorkbookPersistence();
   pushHistory({
     sheetIndex: state.activeSheetIndex,
@@ -1676,6 +1680,7 @@ function setCalculationMode(mode) {
 
 function calculateWorkbookNow() {
   state.hf = buildFormulaEngine(state.model);
+  refreshManualResults();
   renderWorkbook();
   updateFormulaBarForSelection();
   setStatus("ブック全体を再計算しました。");
@@ -1685,6 +1690,7 @@ function calculateWorkbookNow() {
 
 function calculateActiveSheetNow() {
   state.hf = buildFormulaEngine(state.model);
+  refreshManualResults([activeSheet()]);
   renderSheet();
   updateFormulaBarForSelection();
   setStatus(`${activeSheet().name} を再計算しました。`);
@@ -3147,7 +3153,7 @@ function startSplitPaneDrag(event) {
     startPane: cloneJsonLikeValue(sheet.splitPane || null),
   };
   document.body.classList.add("is-dragging-split-pane");
-  guide.setPointerCapture?.(event.pointerId);
+  setPointerCaptureSafely(guide, event.pointerId);
   event.preventDefault();
   event.stopPropagation();
 }

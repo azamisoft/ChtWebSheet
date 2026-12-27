@@ -1,3 +1,4 @@
+import { clickSheetCell } from "./grid-cell.mjs";
 // Sequential E2E feature module.
 import {
   appUrl,
@@ -20,7 +21,7 @@ async function exercisePowerQueryTransformEditor(context) {
     await page.goto(`${appUrl}?powerQueryTransform=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="G6"]', { timeout: 10000 });
+    await page.waitForSelector('.row-header[data-row="6"]', { timeout: 10000 });
     await page.locator('.sheet-cell[data-address="A1"]').click();
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-get-table-range"]').click();
@@ -192,9 +193,9 @@ async function exercisePowerQueryTransformEditor(context) {
         horizontal.dispatchEvent(new Event("scroll"));
       }
     });
-    await page.waitForSelector('.sheet-cell[data-address="J1"]', { timeout: 10000 });
+    await page.waitForSelector('.row-header[data-row="1"]', { timeout: 10000 });
 
-    await page.locator('.sheet-cell[data-address="J1"]').click();
+    await clickSheetCell(page, "J1");
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
@@ -444,8 +445,8 @@ async function exercisePowerQueryTransformEditor(context) {
       }
     });
 
-    await page.waitForSelector('.sheet-cell[data-address="C12"]', { timeout: 10000 });
-    await page.locator('.sheet-cell[data-address="A8"]').click();
+    await page.waitForSelector('.row-header[data-row="12"]', { timeout: 10000 });
+    await clickSheetCell(page, "A8");
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-get-table-range"]').click();
     await page.waitForSelector('[data-data-dialog="get-table-range"]', { timeout: 5000 });
@@ -508,8 +509,8 @@ async function exercisePowerQueryTransformEditor(context) {
       };
     });
 
-    await page.waitForSelector('.sheet-cell[data-address="D19"]', { timeout: 10000 });
-    await page.locator('.sheet-cell[data-address="A15"]').click();
+    await page.waitForSelector('.row-header[data-row="19"]', { timeout: 10000 });
+    await clickSheetCell(page, "A15");
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-get-table-range"]').click();
     await page.waitForSelector('[data-data-dialog="get-table-range"]', { timeout: 5000 });
@@ -574,8 +575,8 @@ async function exercisePowerQueryTransformEditor(context) {
       };
     });
 
-    await page.waitForSelector('.sheet-cell[data-address="A22"]', { timeout: 10000 });
-    await page.locator('.sheet-cell[data-address="A22"]').click();
+    await page.waitForSelector('.row-header[data-row="22"]', { timeout: 10000 });
+    await clickSheetCell(page, "A22");
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-get-table-range"]').click();
     await page.waitForSelector('[data-data-dialog="get-table-range"]', { timeout: 5000 });
@@ -1078,7 +1079,7 @@ async function exerciseWhatIfGoalSeekDataTable(context) {
     await page.goto(`${appUrl}?whatIf=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="H3"]', { timeout: 10000 });
+    await page.waitForSelector('.row-header[data-row="3"]', { timeout: 10000 });
     await page.locator('[data-ribbon-tab="data"]').click();
 
     await page.locator('[data-ribbon-command="data-what-if"]').click();
@@ -1152,10 +1153,10 @@ async function exerciseWhatIfGoalSeekDataTable(context) {
     await page.locator("#messageBoxOverlay [data-message-box-close]").click();
     await page.waitForSelector("#messageBoxOverlay", { state: "detached", timeout: 5000 });
     await page.locator(".sheet-tab", { hasText: "WhatIf" }).click();
-    await page.waitForSelector('.sheet-cell[data-address="H3"]', { timeout: 5000 });
+    await page.waitForSelector('.row-header[data-row="3"]', { timeout: 5000 });
 
     await page.locator('.sheet-cell[data-address="G2"]').click();
-    await page.locator('.sheet-cell[data-address="H3"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "H3", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-what-if"]').click();
     await page.waitForSelector("#whatIfMenu", { timeout: 5000 });
     await page.locator('[data-what-if-menu-action="data-table"]').click();
@@ -1172,7 +1173,7 @@ async function exerciseWhatIfGoalSeekDataTable(context) {
     await page.locator('[data-data-dialog-action="cancel"]').click();
 
     await page.locator('.sheet-cell[data-address="D1"]').click();
-    await page.locator('.sheet-cell[data-address="E4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "E4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-what-if"]').click();
     await page.waitForSelector("#whatIfMenu", { timeout: 5000 });
     await page.locator('[data-what-if-menu-action="data-table"]').click();
@@ -1193,8 +1194,8 @@ async function exerciseWhatIfGoalSeekDataTable(context) {
       status: document.querySelector("#statusText")?.textContent || "",
     }));
 
-    await page.locator('.sheet-cell[data-address="J1"]').click();
-    await page.locator('.sheet-cell[data-address="L3"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "J1");
+    await clickSheetCell(page, "L3", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-what-if"]').click();
     await page.waitForSelector("#whatIfMenu", { timeout: 5000 });
     await page.locator('[data-what-if-menu-action="data-table"]').click();
@@ -1218,7 +1219,7 @@ async function exerciseWhatIfGoalSeekDataTable(context) {
     }));
 
     await page.locator('.sheet-cell[data-address="N1"]').click();
-    await page.locator('.sheet-cell[data-address="O4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "O4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-what-if"]').click();
     await page.waitForSelector("#whatIfMenu", { timeout: 5000 });
     await page.locator('[data-what-if-menu-action="data-table"]').click();
@@ -1669,11 +1670,11 @@ async function exerciseFlashFillDataPatterns(context) {
     await page.goto(`${appUrl}?flashFill=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="R4"]', { timeout: 10000 });
+    await page.waitForSelector('.row-header[data-row="4"]', { timeout: 10000 });
     await page.locator('[data-ribbon-tab="data"]').click();
     const flashFillRange = async (start, end, expectedAddress, expectedText) => {
-      await page.locator(`.sheet-cell[data-address="${start}"]`).click();
-      await page.locator(`.sheet-cell[data-address="${end}"]`).click({ modifiers: ["Shift"] });
+      await clickSheetCell(page, start);
+      await clickSheetCell(page, end, { modifiers: ["Shift"] });
       await page.locator('[data-ribbon-command="data-flash-fill"]').click();
       await page.waitForFunction(
         ({ address, text }) => document.querySelector(`.sheet-cell[data-address="${address}"] .cell-content`)?.textContent === text,
@@ -1682,7 +1683,7 @@ async function exerciseFlashFillDataPatterns(context) {
       );
     };
     await page.locator('.sheet-cell[data-address="B2"]').click();
-    await page.locator('.sheet-cell[data-address="B4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "B4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-flash-fill"]').click();
     await page.waitForFunction(
       () => document.querySelector('.sheet-cell[data-address="B3"] .cell-content')?.textContent === "AL",
@@ -1690,7 +1691,7 @@ async function exerciseFlashFillDataPatterns(context) {
       { timeout: 5000 },
     );
     await page.locator('.sheet-cell[data-address="D2"]').click();
-    await page.locator('.sheet-cell[data-address="D4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "D4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-flash-fill"]').click();
     await page.waitForFunction(
       () => document.querySelector('.sheet-cell[data-address="D3"] .cell-content')?.textContent === "beta.long",
@@ -1698,7 +1699,7 @@ async function exerciseFlashFillDataPatterns(context) {
       { timeout: 5000 },
     );
     await page.locator('.sheet-cell[data-address="F2"]').click();
-    await page.locator('.sheet-cell[data-address="F4"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "F4", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-command="data-flash-fill"]').click();
     await page.waitForFunction(
       () => document.querySelector('.sheet-cell[data-address="F3"] .cell-content')?.textContent === "Lovelace, Ada",

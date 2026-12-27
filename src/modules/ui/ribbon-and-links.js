@@ -3,6 +3,8 @@ import { readWorkbookModelForRag } from "../workbook/import-model.js";
 import { saveBlobToUser } from "../workbook/saving-and-export.js";
 import { openRagExportDialog } from "../../rag-export/dialog.js";
 import { saveAsBaseFileName } from "../workbook/saving-and-export.js";
+import { columnBounds, columnViewportOffset } from "../rendering/column-viewport.js";
+import { recordScope } from "../data/record-operations.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $fileSideMenu,
@@ -178,6 +180,7 @@ import {
   selectedImageObjects,
   selectionToolbarPoint,
   updateFormulaBarForSelection,
+  syncDataRibbonControls,
 } from "../editing/selection-and-cell-text.js";
 import {
   captureSheetForHistory,
@@ -719,6 +722,10 @@ function openSelectedObjectHyperlink() {
     setStatus(`リンク先へ移動しました：${image.hyperlink}`);
     return;
   }
+  if (String(image.hyperlink).startsWith("#")) {
+    setStatus("リンク先が見つかりません。" + image.hyperlink);
+    return;
+  }
   window.open(image.hyperlink, "_blank", "noopener,noreferrer");
   setStatus(`リンクを開きました：${image.hyperlink}`);
 }
@@ -978,7 +985,7 @@ function openInternalHyperlink(hyperlink) {
   const target = parseInternalHyperlinkTarget(stripInternalHyperlinkPrefix(text));
   if (!target) return false;
   const sheetIndex = target.sheetName
-    ? state.model.sheets.findIndex((sheet) => sheet.name === target.sheetName && isSheetVisible(sheet))
+    ? state.model.sheets.findIndex((sheet) => sheet.name.toLowerCase() === target.sheetName.toLowerCase() && isSheetVisible(sheet))
     : state.activeSheetIndex;
   if (sheetIndex < 0 || !state.model.sheets[sheetIndex]) return false;
   if (sheetIndex !== state.activeSheetIndex) setActiveSheet(sheetIndex);
@@ -1200,7 +1207,7 @@ function ensureSheetCoversViewport(sheet) {
   }
 
   const viewportBottom = Math.max(COLUMN_HEADER_HEIGHT + 1, host.scrollTop + host.clientHeight);
-  const viewportRight = Math.max(rowHeaderWidthForSheet(sheet) + 1, host.scrollLeft + host.clientWidth);
+  const viewportRight = Math.max(rowHeaderWidthForSheet(sheet) + 1, columnViewportOffset(sheet, host) + host.clientWidth);
   const rowsNeeded = Math.max(1, indexForPixelExtent(sheet, "row", viewportBottom) + VIRTUAL_ROW_OVERSCAN);
   const colsNeeded = Math.max(1, indexForPixelExtent(sheet, "col", viewportRight) + VIRTUAL_COL_OVERSCAN);
   ensureSheetSize(sheet, rowsNeeded, colsNeeded);
@@ -1233,7 +1240,7 @@ function resizeActiveSheetForScroll({ allowExtend = true, allowTrim = true } = {
   if (!host) return;
 
   const bottomRemaining = host.scrollHeight - host.clientHeight - host.scrollTop;
-  const rightRemaining = host.scrollWidth - host.clientWidth - host.scrollLeft;
+  const rightRemaining = activeSheet()?.rightToLeft ? host.scrollLeft : host.scrollWidth - host.clientWidth - host.scrollLeft;
   if (bottomRemaining > SCROLL_EXTEND_THRESHOLD * 2) state.lazyScrollLocks.rows = false;
   if (rightRemaining > SCROLL_EXTEND_THRESHOLD * 2) state.lazyScrollLocks.cols = false;
   const needsRows = allowExtend && bottomRemaining < SCROLL_EXTEND_THRESHOLD && !state.lazyScrollLocks.rows;
@@ -1261,7 +1268,7 @@ function resizeActiveSheetForScroll({ allowExtend = true, allowTrim = true } = {
   if (addedColsWidth > 0) state.lazyScrollLocks.cols = true;
   const rowHeaderDelta = rowHeaderWidthForSheet(sheet) - previousRowHeaderWidth;
   const scrollTop = null;
-  const scrollLeftDelta = previousScrollLeft > 0 ? rowHeaderDelta : 0;
+  const scrollLeftDelta = !sheet.rightToLeft && previousScrollLeft > 0 ? rowHeaderDelta : 0;
   const scrollLeft = scrollLeftDelta ? previousScrollLeft + scrollLeftDelta : null;
 
   if (scrollTop == null && scrollLeft == null) return null;
@@ -1291,13 +1298,12 @@ function extendSheet(sheet, addRows, addCols, options = {}) {
   const colsToAdd = Math.max(0, addCols);
   if (!rowsToAdd && !colsToAdd) return;
 
-  const oldRowCount = sheet.rowCount;
-  const oldColCount = sheet.colCount;
   const columnWidth = sheet.defaultColumnWidth || columnWidthToPixels(8.43);
   const rowHeight = sheet.defaultRowHeight || rowHeightToPixels(15);
 
-  const formulaSheetExtended = tryExtendFormulaSheet(sheet, oldRowCount, oldColCount, rowsToAdd, colsToAdd);
-
+  // Viewport padding only changes the grid. Inserting rows/columns into
+  // the graph here rewrites references beyond the visible area. Writes
+  // grow the sparse graph on demand, and structural edits rebuild it.
   for (let i = 0; i < colsToAdd; i += 1) {
     sheet.columns.push({ width: columnWidth, hidden: false });
   }
@@ -1309,10 +1315,6 @@ function extendSheet(sheet, addRows, addCols, options = {}) {
   sheet.colCount += colsToAdd;
   if (!options.shiftingCells) applyImportedDataValidationDetails(sheet, sheet.deferredDataValidations);
   sheet.hfData = [];
-
-  if (!formulaSheetExtended) {
-    state.hf = buildFormulaEngine(state.model);
-  }
 }
 
 
@@ -1345,7 +1347,7 @@ function trimSheetToViewportExtent(sheet, targetRows, targetCols) {
 
 function sheetExtentForViewport(sheet, host) {
   const viewportBottom = host.scrollTop + host.clientHeight + SCROLL_TRIM_BUFFER_PX;
-  const viewportRight = host.scrollLeft + host.clientWidth + SCROLL_TRIM_BUFFER_PX;
+  const viewportRight = columnViewportOffset(sheet, host) + host.clientWidth + SCROLL_TRIM_BUFFER_PX;
   return {
     rows: indexForPixelExtent(sheet, "row", viewportBottom) + VIRTUAL_ROW_OVERSCAN,
     cols: indexForPixelExtent(sheet, "col", viewportRight) + VIRTUAL_COL_OVERSCAN,
@@ -1445,6 +1447,8 @@ function minimumSheetExtent(sheet) {
 
 function isPersistentCell(cell) {
   if (!cell) return false;
+  if (cell.excelNative || cell.excelDecoration || cell.protection) return true;
+  if (cell.protection?.locked === false || cell.protection?.hidden) return true;
   return Boolean(
     cell.semantic || cell.raw != null ||
       cell.formula ||
@@ -1470,27 +1474,6 @@ function isPersistentCell(cell) {
 function parseCellKey(key) {
   const [row, col] = String(key).split(":").map((value) => Number(value) || 0);
   return [row, col];
-}
-
-
-
-function tryExtendFormulaSheet(sheet, oldRowCount, oldColCount, addRows, addCols) {
-  const sheetId = getSheetId(sheet.name);
-  if (!state.hf || sheetId == null) return true;
-  try {
-    if (addRows) {
-      if (!state.hf.isItPossibleToAddRows?.(sheetId, [oldRowCount, addRows])) return false;
-      state.hf.addRows(sheetId, [oldRowCount, addRows]);
-    }
-    if (addCols) {
-      if (!state.hf.isItPossibleToAddColumns?.(sheetId, [oldColCount, addCols])) return false;
-      state.hf.addColumns(sheetId, [oldColCount, addCols]);
-    }
-    return true;
-  } catch (error) {
-    console.warn("Formula sheet extension fallback:", error);
-    return false;
-  }
 }
 
 
@@ -1521,6 +1504,7 @@ function setActiveRibbonTab(tabId) {
   $ribbonPanels.find(".ribbon-panel").each((_index, element) => {
     element.classList.toggle("is-active", element.dataset.ribbonPanel === tabId);
   });
+  if (tabId === "data") syncDataRibbonControls();
   syncViewRibbonButtons();
   syncPageLayoutRibbonControls();
   syncDrawRibbonButtons();
@@ -1978,9 +1962,8 @@ function openSelectionContextMenuByKeyboard() {
 
 
 function keyboardContextMenuPointForCell(sheet, row, col) {
-  const left = coordinateToPixels(sheet, "col", col - 1);
+  const { left, right } = columnBounds(sheet, col, col);
   const top = coordinateToPixels(sheet, "row", row - 1);
-  const right = coordinateToPixels(sheet, "col", col);
   const bottom = coordinateToPixels(sheet, "row", row);
   return sheetPixelToClientPoint(Math.min(right - 2, left + Math.max(18, (right - left) * 0.72)), Math.min(bottom - 2, top + Math.max(14, (bottom - top) * 0.72)));
 }
@@ -3227,7 +3210,8 @@ function selectedDataRange(action, options = {}) {
     const point = state.selected?.sheetIndex === state.activeSheetIndex
       ? state.selected
       : { sheetIndex: state.activeSheetIndex, row: materialized.top, col: materialized.left };
-    materialized = currentRegionFromPoint(activeSheet(), point) || materialized;
+    const owner = options.records && recordScope(activeSheet(), materialized).table;
+    materialized = owner ? { ...materialized, ...owner.range } : currentRegionFromPoint(activeSheet(), point) || materialized;
   }
   const cellCount = (materialized.bottom - materialized.top + 1) * (materialized.right - materialized.left + 1);
   const limit = options.limit || DATA_OPERATION_CELL_LIMIT;
@@ -3499,6 +3483,7 @@ function formulaAutocompleteExtraFunctionDefinitions() {
     item("DROP", "検索/行列", "DROP(array, rows, [columns])", "配列の先頭または末尾から指定した行/列を除外します。", 59),
     item("VSTACK", "検索/行列", "VSTACK(array1, [array2], ...)", "配列を縦方向に結合します。", 60),
     item("HSTACK", "検索/行列", "HSTACK(array1, [array2], ...)", "配列を横方向に結合します。", 61),
+    item("ISOMITTED", "論理", "ISOMITTED(argument)", "LAMBDA の引数が省略されたかどうかを判定します。", 62),
     item("LAMBDA", "論理", "LAMBDA(parameter1, [parameter2], ..., calculation)", "再利用できる計算式を定義します。", 62),
     item("MAKEARRAY", "検索/行列", "MAKEARRAY(rows, cols, lambda)", "指定した行数と列数の計算配列を返します。", 62),
     item("BYROW", "検索/行列", "BYROW(array, lambda)", "配列の各行に LAMBDA を適用します。", 62),
@@ -3714,6 +3699,7 @@ function additionalFormulaCatalogDefinitions(item) {
     item("DEC2HEX", "エンジニアリング", "DEC2HEX(number, [places])", "10 進数を 16 進数に変換します。", 180),
     item("HEX2DEC", "エンジニアリング", "HEX2DEC(number)", "16 進数を 10 進数に変換します。", 181),
     item("DSUM", "データベース", "DSUM(database, field, criteria)", "条件に一致するデータベース列の合計を返します。", 182),
+    item("DGET", "データベース", "DGET(database, field, criteria)", "条件に一致する一件の値を返します。", 183),
     item("DCOUNT", "データベース", "DCOUNT(database, field, criteria)", "条件に一致する数値セルの個数を返します。", 183),
     item("DCOUNTA", "データベース", "DCOUNTA(database, field, criteria)", "条件に一致する空白でないセルの個数を返します。", 184),
     item("DAVERAGE", "データベース", "DAVERAGE(database, field, criteria)", "条件に一致するデータベース列の平均を返します。", 185),
@@ -4025,7 +4011,6 @@ export {
   toggleRibbonCollapsed,
   toggleRibbonDisplayMenu,
   trimSheetToViewportExtent,
-  tryExtendFormulaSheet,
   unquoteFormulaSheetName,
   updateWorkbookModifierState,
   upsertDefinedName,

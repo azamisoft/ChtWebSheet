@@ -1,4 +1,17 @@
 import { textDecorationWithToken } from "../rendering/grid-and-canvas.js";
+import { mapObjectReferences, shiftPrintLayout } from "../workbook/object-references.js";
+import { rebindMovedTables } from "./table-move.js";
+import { tableKey } from "../workbook/table-identity.js";
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
+import { compactTableReference, coversBand, offsetReference, transformReferences } from "../formula/reference-transform.js";
+import { EXCEL_MAX_ROWS, EXCEL_MAX_COLS } from "../../app-core.js";
+import { shiftFillFields } from "./fill-fields.js";
+import { moveFormulaReferences } from "./move-references.js";
+import { setNumberFormat } from "../workbook/typed-values.js";
+import { shiftIgnoredErrors } from "../workbook/excel-metadata.js";
+import {shiftPivotSources} from "../workbook/pivot-dependencies.js";
+import {shiftPermissionAreas} from "../workbook/excel-permissions.js";
+import { shiftConditionReferences } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -18,7 +31,7 @@ import {
   state,
 } from "../../app-core.js";
 import {
-  startShapeDrawing,
+  startShapeDrawing, pivotChartData,
 } from "../drawing/charts-and-insertion.js";
 import {
   isLineShapeObject,
@@ -99,6 +112,7 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   cellEffectiveCss,
   cloneCellModel,
   cloneJsonLikeValue,
@@ -311,6 +325,7 @@ function cellEditInlineCssFromElement(element) {
   if (tag === "i" || tag === "em") css.fontStyle = "italic";
   if (tag === "u") css.textDecoration = "underline";
   const style = element.style || {};
+  if (style.verticalAlign) css.verticalAlign = style.verticalAlign;
   if (style.fontFamily) css.fontFamily = style.fontFamily;
   if (style.fontSize) css.fontSize = style.fontSize;
   if (style.color) css.color = normalizeCellEditColor(style.color);
@@ -326,6 +341,7 @@ function cellEditInlineCssFromElement(element) {
 function normalizeCellEditInlineCss(css = {}, options = {}) {
   const normalized = {};
   const keepNormal = options.keepNormal !== false;
+  if (["super", "sub"].includes(css.verticalAlign)) normalized.verticalAlign = css.verticalAlign;
   if (css.fontFamily) normalized.fontFamily = String(css.fontFamily);
   if (css.fontSize) normalized.fontSize = String(css.fontSize);
   const color = normalizeCellEditColor(css.color);
@@ -758,7 +774,7 @@ function applyAutoFill(sourceRange, fillRange, targetRange, direction, options =
     assumeFormula: rangeHasFormulaContent(sheet, sourceRange),
   });
   const sheetBefore = tableEditCandidate ? captureSheetForHistory(sheet) : null;
-  const sheetsBefore = tableEditCandidate ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index)) : null;
+  const sheetsBefore = tableEditCandidate ? captureTableEditHistory() : null;
   const before = captureCellsForHistory(sheet, targetRange);
   const mergesBefore = cloneMerges(sheet.merges);
   ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
@@ -1391,6 +1407,7 @@ function storeBlankAutoFillCellWithFormatting(sheet, key, row, col, formatCell) 
   nextCell.row = row;
   nextCell.col = col;
   nextCell.raw = null;
+  delete nextCell[editIntent];
   nextCell.formula = null;
   nextCell.cached = null;
   nextCell.display = "";
@@ -1409,7 +1426,9 @@ function cloneCellForAutoFill(sheet, sourceRange, sourceCell, sourcePoint, targe
     applyAutoFillCellFormatting(nextCell, options.beforeCell);
   }
   if (typeof nextCell.formula === "string" && nextCell.formula.startsWith("=")) {
-    nextCell.formula = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset);
+    const planned = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset, true);
+    planFormula(nextCell, planned);
+    nextCell.formula = planned;
     nextCell.raw = nextCell.formula;
     nextCell.cached = null;
     nextCell.display = nextCell.formula;
@@ -1421,6 +1440,7 @@ function cloneCellForAutoFill(sheet, sourceRange, sourceCell, sourcePoint, targe
     explicitMode: options.explicitMode === true,
   });
   if (seriesValue) {
+    delete nextCell[editIntent];
     nextCell.raw = seriesValue.raw;
     nextCell.cached = seriesValue.cached ?? seriesValue.raw;
     nextCell.display = seriesValue.display ?? "";
@@ -1447,7 +1467,7 @@ function applyAutoFillCellFormatting(targetCell, formatCell) {
   targetCell.hasFill = Boolean(formatCell?.hasFill);
   targetCell.hasFontColor = Boolean(formatCell?.hasFontColor);
   targetCell.borders = cloneJsonLikeValue(formatCell?.borders) || {};
-  targetCell.numFmt = formatCell?.numFmt || "";
+  setNumberFormat(targetCell, formatCell?.numFmt);
 }
 
 
@@ -1599,9 +1619,11 @@ function autoFillDateSeriesValue(sheet, sourceRange, sourcePoint, targetRow, tar
   } else if (options.mode === "date-year") {
     nextSerial = addCalendarMonthsToExcelSerial(source.serial, delta * 12);
   } else {
+    const clock = source.pattern?.kind === "time" ||
+      (source.kind === "number" && !autoFillDateValueSupportsCalendarOptions(source));
     const step = length >= 2
       ? (values[length - 1].serial - values[0].serial) / (length - 1)
-      : (values[0]?.pattern?.kind === "time" ? 1 / 24 : 1);
+      : (clock ? 1 / 24 : 1);
     if (!Number.isFinite(step) || step === 0) return null;
     nextSerial = source.serial + step * delta;
   }
@@ -1642,7 +1664,7 @@ function addCalendarMonthsToExcelSerial(serial, monthDelta) {
   const targetYear = year + Math.floor(targetMonthIndex / 12);
   const normalizedMonth = positiveModulo(targetMonthIndex, 12);
   const targetDay = Math.min(day, daysInMonthUtc(targetYear, normalizedMonth));
-  return dateToExcelSerial(new Date(Date.UTC(targetYear, normalizedMonth, targetDay))) + fraction;
+  return dateToExcelSerial(new Date(targetYear, normalizedMonth, targetDay)) + fraction;
 }
 
 
@@ -2009,67 +2031,39 @@ function parseAutoFillNumber(value) {
 
 
 
-function shiftFormulaReferences(formula, rowOffset, colOffset) {
+function shiftFormulaReferences(formula, rowOffset, colOffset, fill = false) {
   const text = String(formula);
-  const referencePattern = /(^|[^A-Za-z0-9_.])((?:(?:'(?:(?:[^']|'')*)'|[A-Za-z0-9_]+)!)?(?:\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d+:\$?\d+))/gi;
-  return text.replace(referencePattern, (match, leading, reference, offset) => {
-    const referenceStart = offset + String(leading || "").length;
-    if (isFormulaIndexInsideStringLiteral(text, referenceStart)) return match;
-    return `${leading || ""}${shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset)}`;
+  const copied = transformReferences(text, formulaReferenceTokensInText(text), token =>
+    shiftFormulaReferenceForAutoFill(token.text, rowOffset, colOffset));
+  return fill && colOffset && copied.includes("[") ? shiftFillFields(copied, colOffset, state.model) : copied;
+}
+
+function shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
+  const index = reference.lastIndexOf("!") + 1;
+  const shifted = shiftBareFormulaReferenceForAutoFill(reference.slice(index), rowOffset, colOffset);
+  return shifted === "#REF!" ? shifted : reference.slice(0, index) + shifted;
+}
+
+function shiftBareFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
+  return offsetReference(reference, rowOffset, colOffset, {
+    maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS, columnName, columnNumber,
   });
 }
 
-
-
-function shiftFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
-  const sheetMatch = String(reference || "").match(/^((?:'(?:(?:[^']|'')*)'|[A-Za-z0-9_]+)!)/);
-  const sheetPrefix = sheetMatch?.[1] || "";
-  const bareReference = sheetPrefix ? String(reference).slice(sheetPrefix.length) : String(reference || "");
-  const shifted = shiftBareFormulaReferenceForAutoFill(bareReference, rowOffset, colOffset);
-  return `${sheetPrefix}${shifted}`;
-}
-
-
-
-function shiftBareFormulaReferenceForAutoFill(reference, rowOffset, colOffset) {
-  const columnRangeMatch = String(reference || "").match(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/i);
-  if (columnRangeMatch) {
-    const [, startAbs, startText, endAbs, endText] = columnRangeMatch;
-    const startCol = startAbs ? columnNumber(startText) : Math.max(1, columnNumber(startText) + colOffset);
-    const endCol = endAbs ? columnNumber(endText) : Math.max(1, columnNumber(endText) + colOffset);
-    return `${startAbs || ""}${columnName(startCol)}:${endAbs || ""}${columnName(endCol)}`;
-  }
-
-  const rowRangeMatch = String(reference || "").match(/^(\$?)(\d+):(\$?)(\d+)$/);
-  if (rowRangeMatch) {
-    const [, startAbs, startText, endAbs, endText] = rowRangeMatch;
-    const startRow = startAbs ? Number(startText) : Math.max(1, Number(startText) + rowOffset);
-    const endRow = endAbs ? Number(endText) : Math.max(1, Number(endText) + rowOffset);
-    return `${startAbs || ""}${startRow}:${endAbs || ""}${endRow}`;
-  }
-
-  const match = String(reference || "").match(/^(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?$/i);
-  if (!match) return reference;
-  const [, colAbs, colName, rowAbs, rowNumber, endColAbs, endColName, endRowAbs, endRowNumber] = match;
-  const startCol = colAbs ? columnNumber(colName) : Math.max(1, columnNumber(colName) + colOffset);
-  const startRow = rowAbs ? Number(rowNumber) : Math.max(1, Number(rowNumber) + rowOffset);
-  if (!endColName) return `${colAbs || ""}${columnName(startCol)}${rowAbs || ""}${startRow}`;
-  const endCol = endColAbs ? columnNumber(endColName) : Math.max(1, columnNumber(endColName) + colOffset);
-  const endRow = endRowAbs ? Number(endRowNumber) : Math.max(1, Number(endRowNumber) + rowOffset);
-  return `${colAbs || ""}${columnName(startCol)}${rowAbs || ""}${startRow}:${endColAbs || ""}${columnName(endCol)}${endRowAbs || ""}${endRow}`;
-}
-
-
-
 function structureReferenceShiftForOperation(kind, option, range, sheetIndex = state.activeSheetIndex) {
   if (!range || (kind !== "insert" && kind !== "delete")) return null;
-  if (option !== "entire-row" && option !== "entire-column") return null;
-  const axis = option === "entire-row" ? "row" : "col";
+  const row = ["entire-row", "shift-down", "shift-up"].includes(option);
+  if (!row && !["entire-column", "shift-right", "shift-left"].includes(option)) return null;
+  const axis = row ? "row" : "col";
+  const band = option.startsWith("shift-") ? {
+    low: row ? range.left : range.top, high: row ? range.right : range.bottom,
+  } : null;
   const start = axis === "row" ? range.top : range.left;
   const amount = axis === "row" ? range.bottom - range.top + 1 : range.right - range.left + 1;
   if (!Number.isFinite(start) || !Number.isFinite(amount) || amount <= 0) return null;
   return {
     targetSheetIndex: sheetIndex,
+    band,
     axis,
     action: kind,
     start,
@@ -2083,8 +2077,14 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
   const model = state.model;
   const targetSheet = model?.sheets?.[context?.targetSheetIndex];
   if (!model || !targetSheet) return false;
-  let changed = false;
+  const move = context.move;
+  let changed = !move && shiftPivotSources(model,context,context.axis==="row"?shiftRangeRows:shiftRangeColumns,shiftStructureIndex);
   (model.sheets || []).forEach((sheet, sheetIndex) => {
+    if (sheetIndex === context.targetSheetIndex)
+      shiftPrintLayout(sheet.pageLayout, context, context.axis === "row" ? shiftRangeRows : shiftRangeColumns, shiftStructureIndex, rangeToLabel);
+    if (!move && sheetIndex === context.targetSheetIndex && shiftIgnoredErrors(sheet, context, shiftA1ReferenceForStructureChange)) changed = true;
+    if(sheetIndex===context.targetSheetIndex && shiftPermissionAreas(sheet,context,shiftA1ReferenceForStructureChange)) changed=true;
+    if (shiftConditionReferences(sheet,context,sheetIndex,move ? ref => ref : shiftA1ReferenceForStructureChange,shiftFormulaReferencesForStructureChange)) changed = true;
     for (const detail of sheet.deferredDataValidations || []) {
       const validation = shiftValidationReferencesForStructureChange(detail.validation, context, sheetIndex);
       if (validation !== detail.validation) {
@@ -2095,24 +2095,27 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
     Object.entries(sheet.cells || {}).forEach(([key, cell]) => {
       if (!cell) return;
       let cellChanged = false;
-      const nextFormula = shiftFormulaReferencesForStructureChange(cell.formula, context, sheetIndex);
+      const carried = move && move.to.sheetIndex === sheetIndex &&
+        cell.row >= move.to.top && cell.row <= move.to.bottom && cell.col >= move.to.left && cell.col <= move.to.right;
+      const cellContext = carried ? { ...context, carried } : context;
+      if (cell.hyperlink || cell.sparkline)
+        mapObjectReferences(cell, ref => shiftFormulaReferencesForStructureChange(ref, cellContext, sheetIndex), () => { cellChanged = true; });
+      // Inserted calculated cells are already expressed at their final
+      // addresses. Only formulas that predate the insertion move.
+      const inserted = sheetIndex === context.targetSheetIndex && context.action === "insert" &&
+        context.axis === "row" && cell.row >= context.start && cell.row < context.start + context.amount &&
+        (!context.band || (cell.col >= context.band.low && cell.col <= context.band.high));
+      const nextFormula = inserted ? cell.formula :
+        shiftFormulaReferencesForStructureChange(cell.formula, cellContext, sheetIndex);
       if (nextFormula !== cell.formula) {
+        planFormula(cell, nextFormula);
         cell.formula = nextFormula;
         cell.raw = typeof cell.raw === "string" && cell.raw.trim().startsWith("=") ? nextFormula : cell.raw;
         cell.cached = null;
         cell.display = "";
         cellChanged = true;
-      } else if (typeof cell.raw === "string" && cell.raw.trim().startsWith("=")) {
-        const nextRaw = shiftFormulaReferencesForStructureChange(cell.raw, context, sheetIndex);
-        if (nextRaw !== cell.raw) {
-          cell.raw = nextRaw;
-          cell.formula = nextRaw;
-          cell.cached = null;
-          cell.display = "";
-          cellChanged = true;
-        }
       }
-      const validation = shiftValidationReferencesForStructureChange(cell.validation, context, sheetIndex);
+      const validation = shiftValidationReferencesForStructureChange(cell.validation, cellContext, sheetIndex);
       if (validation !== cell.validation) {
         cell.validation = validation;
         cellChanged = true;
@@ -2126,8 +2129,13 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       (table.columns || []).forEach((column) => {
         ["calculatedColumnFormula", "totalsRowFormula"].forEach((field) => {
           if (!column?.[field]) return;
+          if (field === "calculatedColumnFormula" && sheetIndex === context.targetSheetIndex &&
+              context.action === "insert" && context.axis === "row" && table.range &&
+              context.start === table.range.top + (table.showHeaderRow === false ? 0 : 1)) return;
           const formula = String(column[field]);
-          const shifted = shiftFormulaReferencesForStructureChange(formula.startsWith("=") ? formula : `=${formula}`, context, sheetIndex);
+          const carried = move?.tables?.has(tableKey(table.name || table.displayName));
+          const shifted = shiftFormulaReferencesForStructureChange(formula.startsWith("=") ? formula : "=" + formula,
+            carried ? { ...context, carried } : context, sheetIndex);
           const normalized = shifted.startsWith("=") ? shifted.slice(1) : shifted;
           if (normalized !== column[field]) {
             column[field] = normalized;
@@ -2137,6 +2145,8 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
       });
     });
     (sheet.images || []).forEach((image) => {
+      if (image?.hyperlink)
+        mapObjectReferences(image, ref => shiftFormulaReferencesForStructureChange(ref, context, sheetIndex), () => { changed = true; });
       if (!image?.chart) return;
       if (shiftChartReferencesForStructureChange(image.chart, context, sheetIndex)) {
         refreshChartDataFromSources(image.chart, sheetIndex);
@@ -2149,6 +2159,7 @@ function applyWorkbookReferenceShiftForStructureChange(context) {
     const ownerSheetIndex = definition.scope === "sheet" ? Number(definition.sheetIndex) : null;
     const shifted = shiftFormulaReferencesForStructureChange(definition.refersTo, context, ownerSheetIndex);
     if (shifted !== definition.refersTo) {
+      definition[editIntent] = shifted;
       definition.refersTo = shifted;
       changed = true;
     }
@@ -2175,7 +2186,7 @@ function shiftChartReferencesForStructureChange(chart, context, ownerSheetIndex)
   shiftTextField(chart, "sourceRef");
   if (typeof chart.sourceRange === "string") {
     shiftTextField(chart, "sourceRange");
-  } else if (chart.sourceRange && typeof chart.sourceRange === "object") {
+  } else if (!context.move && chart.sourceRange && typeof chart.sourceRange === "object") {
     const shiftedRange = context.axis === "row"
       ? shiftRangeRows(chart.sourceRange, context.start, context.amount, context.action)
       : shiftRangeColumns(chart.sourceRange, context.start, context.amount, context.action);
@@ -2189,7 +2200,9 @@ function shiftChartReferencesForStructureChange(chart, context, ownerSheetIndex)
   }
 
   (chart.series || []).forEach((series) => {
-    ["nameRef", "valuesRef", "yValuesRef", "xValuesRef"].forEach((field) => shiftTextField(series, field));
+    ["nameRef", "valuesRef", "yValuesRef", "xValuesRef", "bubbleSizesRef"].forEach((field) => shiftTextField(series, field));
+    for (const bar of series.errorBars || [])
+      for (const key of ["plusRef", "minusRef"]) shiftTextField(bar, key);
   });
   return changed;
 }
@@ -2235,6 +2248,15 @@ function refreshWorkbookChartsAfterSourceEdit(sourceSheetIndex, sourceRange) {
 
 
 function refreshChartDataFromSources(chart, ownerSheetIndex) {
+  if (chart?.pivotId) {
+    const sheet = state.model.sheets[ownerSheetIndex];
+    const table = sheet?.tables?.find((t) => t.pivotSource && t.id === chart.pivotId);
+    if (!table) return false;
+    const data = pivotChartData(sheet, table, chart.type);
+    if (Object.keys(data).every((k) => JSON.stringify(data[k]) === JSON.stringify(chart[k]))) return false;
+    Object.assign(chart, data);
+    return true;
+  }
   if (!chart?.series?.length) return false;
   let changed = false;
   const title = chartSingleTextValueForReference(chart.titleRef, ownerSheetIndex);
@@ -2242,7 +2264,12 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
     chart.title = title;
     changed = true;
   }
-  const labels = chartTextValuesForReference(chart.labelsRef, ownerSheetIndex);
+  const depth=chart.series[0]?.levels?.length||1;
+  const levels=chartLevelsForReference(chart.labelsRef,ownerSheetIndex,depth);
+  if(depth>1&&levels)for(const series of chart.series){
+    if(JSON.stringify(series.levels)!==JSON.stringify(levels)){series.levels=levels;changed=true;}
+  }
+  const labels = levels?.[0];
   if (labels && !chartArraysEqual(chart.labels, labels)) {
     chart.labels = labels;
     changed = true;
@@ -2253,9 +2280,24 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
       series.name = name;
       changed = true;
     }
+    for (const bar of series.errorBars || []) {
+      for (const side of ["plus","minus"]) {
+        if (!bar[side+"Ref"]) continue;
+        const data = chartNumericValuesForReference(bar[side+"Ref"], ownerSheetIndex);
+        if (data && !chartArraysEqual(bar[side],data)) {
+          bar[side] = data;
+          changed = true;
+        }
+      }
+    }
     const values = chartNumericValuesForReference(series.valuesRef || series.xValuesRef, ownerSheetIndex);
     if (values && !chartArraysEqual(series.values, values)) {
       series.values = values;
+      changed = true;
+    }
+    const sizes = chartNumericValuesForReference(series.bubbleSizesRef, ownerSheetIndex);
+    if (sizes && !chartArraysEqual(series.bubbleSizes, sizes)) {
+      series.bubbleSizes = sizes;
       changed = true;
     }
     const yValues = chartNumericValuesForReference(series.yValuesRef, ownerSheetIndex);
@@ -2268,6 +2310,19 @@ function refreshChartDataFromSources(chart, ownerSheetIndex) {
 }
 
 
+
+
+
+export function chartLevelsForReference(reference, ownerSheetIndex,count){
+  const values=chartTextValuesForReference(reference,ownerSheetIndex);
+  if(!values)return null;
+  if(count===1)return [values];
+  const {range}=chartReferenceRange(reference,ownerSheetIndex);
+  const width=range.right-range.left+1;
+  if(width===count)return Array.from({length:count},(_,i)=>Array.from({length:values.length/count},(_,j)=>values[j*count+count-i-1]));
+  if(range.bottom-range.top+1===count)return Array.from({length:count},(_,i)=>values.slice((count-i-1)*width,(count-i)*width));
+  return null;
+}
 
 function chartTextValuesForReference(reference, ownerSheetIndex) {
   const parsed = chartReferenceRange(reference, ownerSheetIndex);
@@ -2319,6 +2374,7 @@ function chartCellNumericValue(sheet, sheetId, row, col) {
   if (value == null) value = cell?.cached ?? cell?.raw ?? getDisplayForCell(sheet, sheetId, row, col);
   if (value instanceof Date && !Number.isNaN(value.getTime())) return dateToExcelSerial(value);
   if (typeof value === "object" && value?.value != null) value = value.value;
+  if(value==null||value==="")return null;
   const number = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,¥$€£%]/g, ""));
   return Number.isFinite(number) ? number : null;
 }
@@ -2423,7 +2479,13 @@ function chartReferenceRanges(chart, ownerSheetIndex) {
     if (range) references.push(range);
   });
   (chart?.series || []).forEach((series) => {
-    ["nameRef", "valuesRef", "yValuesRef", "xValuesRef"].forEach((field) => {
+    for (const bar of series.errorBars || []) {
+      for (const key of ["plusRef","minusRef"]) {
+        const range = chartReferenceRange(bar[key], ownerSheetIndex);
+        if (range) references.push(range);
+      }
+    }
+    ["nameRef", "valuesRef", "yValuesRef", "xValuesRef", "bubbleSizesRef"].forEach((field) => {
       const range = chartReferenceRange(series?.[field], ownerSheetIndex);
       if (range) references.push(range);
     });
@@ -2437,6 +2499,13 @@ function shiftValidationReferencesForStructureChange(validation, context, ownerS
   if (!validation) return validation;
   let changed = false;
   let nextValidation = validation;
+  if (!context.move && validation.anchor && context.targetSheetIndex === ownerSheetIndex) {
+    const anchor = shiftA1PointForStructureChange(validation.anchor, context);
+    if (anchor && (anchor.row !== validation.anchor.row || anchor.col !== validation.anchor.col)) {
+      nextValidation = { ...validation, anchor };
+      changed = true;
+    }
+  }
   if (typeof validation.formula === "string" && validation.formula) {
     const shiftedFormula = shiftReferenceFormulaTextForStructureChange(validation.formula, context, ownerSheetIndex);
     if (shiftedFormula !== validation.formula) {
@@ -2481,28 +2550,20 @@ function referenceFormulaTextLooksLikeReference(formula) {
 
 function shiftFormulaReferencesForStructureChange(formula, context, ownerSheetIndex) {
   if (typeof formula !== "string" || !formula || !context) return formula;
+  if (context.move) return rebindMovedTables(
+    moveFormulaReferences(formula, context.move, ownerSheetIndex, context.carried), context.move);
   const targetSheet = state.model?.sheets?.[context.targetSheetIndex];
   if (!targetSheet) return formula;
-  const tokens = formulaReferenceTokensInText(formula);
-  if (!tokens.length) return formula;
-  let output = "";
-  let cursor = 0;
-  for (const token of tokens) {
-    output += formula.slice(cursor, token.start);
-    const sheetPrefix = token.sheetToken ? `${token.sheetToken}!` : "";
-    if (!formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, context.targetSheetIndex, targetSheet.name)) {
-      output += token.text;
-      cursor = token.end;
-      continue;
-    }
-    const shifted = shiftA1ReferenceForStructureChange(token.body, context);
-    output += shifted === "#REF!" ? "#REF!" : `${sheetPrefix}${shifted}`;
-    cursor = token.end;
-  }
-  output += formula.slice(cursor);
-  return output;
+  return transformReferences(formula, formulaReferenceTokensInText(formula), token => {
+    const prefix = token.sheetToken ? token.sheetToken + "!" : "";
+    if (!formulaReferenceTargetsSheet(prefix, ownerSheetIndex, context.targetSheetIndex, targetSheet.name))
+      return token.text;
+    const shifted = context.compaction
+      ? compactTableReference(token.body, context.compaction, columnNumber)
+      : shiftA1ReferenceForStructureChange(token.body, context);
+    return shifted === "#REF!" ? shifted : prefix + shifted;
+  });
 }
-
 
 
 function formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, targetSheetIndex, targetSheetName) {
@@ -2519,7 +2580,7 @@ function formulaReferenceTargetsSheet(sheetPrefix, ownerSheetIndex, targetSheetI
 function shiftA1ReferenceForStructureChange(reference, context) {
   const columnRangeMatch = String(reference || "").match(/^(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})$/i);
   if (columnRangeMatch) {
-    if (context.axis !== "col") return reference;
+    if (context.band || context.axis !== "col") return reference;
     const [, startAbs, startText, endAbs, endText] = columnRangeMatch;
     const startCol = columnNumber(startText);
     const endCol = columnNumber(endText);
@@ -2530,7 +2591,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
       context.amount,
       context.action,
     );
-    if (!shifted) return "#REF!";
+    if (!shifted || shifted.end > EXCEL_MAX_COLS) return "#REF!";
     const nextStart = startCol <= endCol ? shifted.start : shifted.end;
     const nextEnd = startCol <= endCol ? shifted.end : shifted.start;
     return `${startAbs || ""}${columnName(nextStart)}:${endAbs || ""}${columnName(nextEnd)}`;
@@ -2538,7 +2599,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
 
   const rowRangeMatch = String(reference || "").match(/^(\$?)(\d+):(\$?)(\d+)$/);
   if (rowRangeMatch) {
-    if (context.axis !== "row") return reference;
+    if (context.band || context.axis !== "row") return reference;
     const [, startAbs, startText, endAbs, endText] = rowRangeMatch;
     const startRow = Number(startText);
     const endRow = Number(endText);
@@ -2549,7 +2610,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
       context.amount,
       context.action,
     );
-    if (!shifted) return "#REF!";
+    if (!shifted || shifted.end > EXCEL_MAX_ROWS) return "#REF!";
     const nextStart = startRow <= endRow ? shifted.start : shifted.end;
     const nextEnd = startRow <= endRow ? shifted.end : shifted.start;
     return `${startAbs || ""}${nextStart}:${endAbs || ""}${nextEnd}`;
@@ -2571,7 +2632,7 @@ function shiftA1ReferenceForStructureChange(reference, context) {
     right: Math.max(startPoint.col, endPoint.col),
   };
   const shiftedRange = shiftA1RangeForStructureChange(range, context);
-  if (!shiftedRange) return "#REF!";
+  if (!shiftedRange || shiftedRange.bottom > EXCEL_MAX_ROWS || shiftedRange.right > EXCEL_MAX_COLS) return "#REF!";
   const start = {
     col: startPoint.col <= endPoint.col ? shiftedRange.left : shiftedRange.right,
     row: startPoint.row <= endPoint.row ? shiftedRange.top : shiftedRange.bottom,
@@ -2590,17 +2651,19 @@ function shiftA1ReferenceForStructureChange(reference, context) {
 
 
 function shiftA1PointForStructureChange(point, context) {
+  if (!coversBand(context, { left: point.col, right: point.col, top: point.row, bottom: point.row })) return point;
   if (context.axis === "row") {
     const row = shiftStructureIndex(point.row, context.start, context.amount, context.action);
-    return row == null ? null : { ...point, row };
+    return row == null || row > EXCEL_MAX_ROWS ? null : { ...point, row };
   }
   const col = shiftStructureIndex(point.col, context.start, context.amount, context.action);
-  return col == null ? null : { ...point, col };
+  return col == null || col > EXCEL_MAX_COLS ? null : { ...point, col };
 }
 
 
 
 function shiftA1RangeForStructureChange(range, context) {
+  if (!coversBand(context, range)) return range;
   if (context.axis === "row") {
     const rows = shiftRangeAxisForStructureChange(range.top, range.bottom, context.start, context.amount, context.action);
     if (!rows) return null;
@@ -3048,6 +3111,7 @@ function startShapeTextEdit(event) {
 
 
 
+import {outline, outlineText} from "../drawing/smart-art.js";
 function openShapeTextEditor(imageId = state.selectedImage?.id, options = {}) {
   const image = selectedImageObjectById(imageId);
   if (!image?.shape || isLineShapeObject(image)) {
@@ -3075,6 +3139,12 @@ function openShapeTextEditor(imageId = state.selectedImage?.id, options = {}) {
     editor.addEventListener(type, stopShapeTextEditorPointerEvent);
   });
   applyShapeTextEditorStyle(editor, image, box);
+  if (image.smartArt) {
+    editor.dataset.outline = "true";
+    editor.title = ({zh:"Enter 新建节点，Tab 缩进，Shift+Tab 减少缩进", ja:"Enter で追加、Tab で下げる、Shift+Tab で上げる"})[document.documentElement.lang.slice(0,2)] || "Enter adds a node, Tab indents, Shift+Tab outdents";
+    editor.style.cssText += ";text-align:left;tab-size:2;white-space:pre;overflow:auto;color:#172033;background:white";
+    setStatus(editor.title);
+  }
   grid.append(editor);
   hideRenderedShapeText(image);
   state.shapeTextEditor = {
@@ -3161,6 +3231,24 @@ function handleShapeTextEditorKeydown(event) {
   event.stopPropagation();
   event.stopImmediatePropagation?.();
   if (isElementImeCompositionEvent(event)) return;
+  const input=event.target;
+  if(input.dataset.outline && ["Tab","Enter"].includes(event.key)){
+    event.preventDefault();
+    const pos=input.selectionStart;
+    const start=input.value.slice(0,pos).lastIndexOf("\n")+1;
+    const tabs=input.value.slice(start).match(/^\t*/)[0];
+    if(event.key==="Enter") input.setRangeText("\n"+tabs,pos,input.selectionEnd,"end");
+    else if(event.shiftKey && tabs)input.setRangeText("",start,start+1,"preserve");
+    else if(!event.shiftKey && start){
+      const before=input.value.slice(0,start-1).split("\n").at(-1);
+      if(before.match(/^\t*/)[0].length>=tabs.length){
+        const end=input.selectionEnd;
+        input.setRangeText("\t",start,start);
+        input.setSelectionRange(pos+1,end+1);
+      }
+    }
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     cancelShapeTextEditor();
@@ -3205,7 +3293,8 @@ function cancelShapeTextEditor(options = {}) {
 function commitShapeTextEditor() {
   const editor = state.shapeTextEditor;
   if (!editor) return false;
-  const text = editableShapeText(editor.element);
+  const raw = editableShapeText(editor.element);
+  const text = editor.element.dataset.outline ? outlineText(outline(raw)) : raw;
   state.shapeTextEditor = null;
   editor.element?.remove();
   if (editor.sheetIndex !== state.activeSheetIndex) return false;

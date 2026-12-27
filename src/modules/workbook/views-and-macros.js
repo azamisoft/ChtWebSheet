@@ -1,3 +1,9 @@
+import { recordMacro } from "./excel-host-state.js";
+import { setNumberFormat } from "./typed-values.js";
+import { assertWritable, WriteDenied } from "./write-policy.js";
+import { restoreSheetsFromHistory, retainRangeLocks } from "../editing/structure-and-history.js";
+import {procedureModule, callProcedure} from "./vba-procedures.js";
+import {setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -103,6 +109,7 @@ import {
 import {
   activateSheetView,
   captureWorkbookMacroState,
+  restoreWorkbookMacroState,
   captureWorkbookViewState,
   commitWorkbookViewChange,
   createSheetView,
@@ -1253,6 +1260,9 @@ function restoreWorksheetFocusAfterViewCommand() {
 function restoreWorksheetFocusAfterCommandPopup() {
   const restore = () => {
     if (!state.model) return;
+    // A menu command can open a modal before either scheduled frame.
+    // Keep keyboard input (including Enter and Escape) with that dialog.
+    if (document.activeElement?.closest?.('[aria-modal="true"]')) return;
     if (state.sheetTabRename) return;
     if (document.querySelector("#dataDialog, #messageBox, #zoomDialog, #findDialog, #goToDialog, #specialDialog, #homeCommandMenu, #viewCommandMenu, #dataCommandMenu, #dataValidationMenu, #whatIfMenu, #ribbonColorPalette, #ribbonBorderMenu, #ribbonUnderlineMenu, #ribbonInkEraserMenu, #ribbonShapeMenu, #shapeFormatMenu, #sheetTabContextMenu, #sheetTabNavigatorMenu, #cellContextMenu, #statusBarContextMenu, #queryPaneContextMenu, #quickAnalysisPopup, #fileSideMenu:not(.hidden), #ribbonDisplayMenu:not(.hidden), #nameBoxMenu, #cellAnnotationEditor, #cellCommentThreadPopup, #cellNotePopup, #translationPane, #shapeTextEditor")) return;
     const editor = activeCellEditElementForFormatting();
@@ -2092,8 +2102,9 @@ function runMacroFromDialog(dialog) {
 
 function runWorkbookMacro(macro, macroIndex = -1) {
   if (!state.model || !macro) return;
-  const statements = parseVbaMacroStatements(macro.code || "");
+  const statements = parseVbaMacroStatements(macro.code || "", macro.name);
   if (!statements.length) {
+    recordMacro(state.model,macro,null);
     showUnsupportedMacroRunMessage();
     return;
   }
@@ -2122,6 +2133,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   const macroStateBefore = captureWorkbookMacroState();
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges();
+  const activeBefore = state.activeSheetIndex, selectedBefore = { ...state.selected };
   const context = {
     activeSheetIndex: state.activeSheetIndex,
     messages: [],
@@ -2132,9 +2144,32 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     writeCount: 0,
   };
 
-  executeVbaMacroStatementsSequence(statements, context);
+  try {
+    context.procedures = statements.procedures || parseVbaMacroStatements(macro.code || "", macro.name).procedures;
+    context.depth = context.calls = 0;
+    executeVbaMacroStatementsSequence(statements, context);
+  } catch (error) {
+    context.denied = error instanceof WriteDenied;
+    context.unsupported.push(error.message);
+  }
+  // One explicit run (or debugger step) is a transaction. A rejected
+  // operation cannot leave earlier writes or announce a success message.
+  if(context.unsupported.length){
+    restoreSheetsFromHistory(sheetsBefore);
+    restoreWorkbookMacroState(macroStateBefore);
+    state.activeSheetIndex = activeBefore;
+    state.selected = selectedBefore;
+    state.selectionRange = selectionBefore;
+    state.selectionRanges = selectionBeforeRanges;
+    state.hf = buildFormulaEngine(state.model);
+    context.writeCount = 0;
+    context.touchedSheetIndexes.clear();
+    context.messages.length = 0;
+    context.rolledBack = true;
+  }
+  recordMacro(state.model,macro,context);
   const storedMacro = state.model.macros?.[macroIndex];
-  if (storedMacro && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
+  if (storedMacro && !context.unsupported.length && options.updateLastRun !== false) storedMacro.lastRunAt = new Date().toISOString();
 
   const touched = context.touchedSheetIndexes.size > 0;
   if (touched) {
@@ -2142,7 +2177,7 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
   }
   const selectionAfter = activeSelectionRange();
   const selectionAfterRanges = activeSelectionRanges();
-  if (touched || storedMacro) {
+  if (!context.rolledBack && (touched || storedMacro)) {
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -2165,18 +2200,20 @@ function executeWorkbookMacroStatements(macro, macroIndex = -1, statements = [],
     ? `\n\n実行できなかったステートメント:\n${context.unsupported.slice(0, 5).join("\n")}`
     : "";
   const statusLabel = options.statusLabel || macro.name || "マクロ";
-  setStatus(`${statusLabel} を実行しました。${context.writeCount ? `${context.writeCount} 個のセルを更新しました。` : ""}`.trim());
-  if (options.showMessages !== false && context.messages.length) {
+  setStatus(context.unsupported.length ? statusLabel + unsupportedText : `${statusLabel} を実行しました。${context.writeCount ? `${context.writeCount} 個のセルを更新しました。` : ""}`.trim());
+  if (options.showMessages !== false && context.denied) {
+    showMessageBox(`保護された範囲への操作を中止し、変更を元に戻しました。${unsupportedText}`, { title: "Cht WebSheet", tone: "warning" });
+  } else if (options.showMessages !== false && context.messages.length) {
     showMessageBox(`${context.messages.join("\n")}${unsupportedText}`, { title: "Cht WebSheet" });
   } else if (options.showMessages !== false && context.unsupported.length) {
-    showMessageBox(`対応しているステートメントを実行しました。${unsupportedText}`, { title: "Cht WebSheet" });
+    showMessageBox(`処理を中止し、今回の変更を元に戻しました。${unsupportedText}`, { title: "Cht WebSheet" });
   }
   return context;
 }
 
 
 
-function parseVbaMacroStatements(code) {
+function parseVbaMacroStatements(code, name) {
   const normalized = String(code || "")
     .replace(/\\r\\n/g, "\n")
     .replace(/\\n/g, "\n")
@@ -2198,7 +2235,20 @@ function parseVbaMacroStatements(code) {
     continuation = "";
   });
   if (continuation && !isIgnoredVbaStatement(continuation)) statements.push(continuation);
-  return statements;
+  try {
+    const module = procedureModule(statements, name, splitVbaTopLevelArguments);
+    Object.defineProperty(module.lines, "procedures", {value:module.procedures});
+    return module.lines;
+  } catch (error) {
+    return ["VBA: " + error.message];
+  }
+}
+
+function invokeVbaProcedure(proc, args, context) {
+  return callProcedure(proc, args?.trim() ? splitVbaTopLevelArguments(args) : [], context, {
+    execute:executeVbaMacroStatementsSequence, evaluate:evaluateVbaExpression,
+    range:(value,ctx)=>vbaRangeHandle(parseVbaRangeTarget(value,ctx)),
+  });
 }
 
 
@@ -2284,7 +2334,7 @@ function splitVbaTopLevelArguments(text) {
 
 
 function isIgnoredVbaStatement(statement) {
-  return /^(?:Option\s+Explicit|(?:Private\s+|Public\s+)?Sub\b.*|End\s+Sub|Dim\b.*|Set\b.*|With\b.*|End\s+With)$/i.test(String(statement || "").trim());
+  return /^(?:Option\s+Explicit|Dim\b.*)$/i.test(String(statement || "").trim());
 }
 
 
@@ -2292,6 +2342,7 @@ function isIgnoredVbaStatement(statement) {
 function executeVbaMacroStatementsSequence(statements, context) {
   const source = Array.isArray(statements) ? statements : [];
   for (let index = 0; index < source.length; index += 1) {
+    if (context.unsupported.length) return;
     const statement = String(source[index] || "").trim();
     const ifStatement = parseVbaIfStatement(statement);
     if (ifStatement) {
@@ -2605,7 +2656,20 @@ function executeVbaMacroStatement(statement, context) {
   if (!text) return;
   if (/^Exit\s+For$/i.test(text)) return "exitFor";
   if (/^Exit\s+Do$/i.test(text)) return "exitDo";
-  if (/^Exit\s+Sub$/i.test(text)) return "exitSub";
+  if (/^Exit\s+(Sub|Function)$/i.test(text)) return "exitSub";
+  const set = text.match(/^Set\s+(\w+)\s*=\s*(.+)$/i);
+  if (set) {
+    const target = parseVbaRangeTarget(set[2], context);
+    if (!target && !/^Nothing$/i.test(set[2])) throw Error(text);
+    context.variables[vbaVariableKey(set[1])] = vbaRangeHandle(target);
+    return;
+  }
+  const call = text.match(/^(?:Call\s+)?(\w+)(?:\s*\((.*)\)|\s+(.+))?$/i);
+  const proc = call && context.procedures?.get(vbaVariableKey(call[1]));
+  if (proc && !/^\s*=/.test(call[3] || "")) {
+    invokeVbaProcedure(proc,call[2]??call[3],context);
+    return;
+  }
   const msgBox = parseVbaMsgBoxStatement(text, context);
   if (msgBox) {
     context.messages.push(msgBox.message);
@@ -2649,6 +2713,10 @@ function executeVbaAssignmentStatement(statement, context) {
   const targetText = parts.shift();
   const expression = parts.join("=");
   const value = evaluateVbaExpression(expression, context);
+  if (/^Application\.EnableEvents$/i.test(targetText.trim())) {
+    context.eventsDisabled = !vbaTruthy(value);
+    return true;
+  }
   const target = parseVbaRangeTarget(targetText, context);
   if (!target) {
     const variableMatch = String(targetText || "").trim().match(/^([A-Za-z_][A-Za-z0-9_]*)$/);
@@ -2673,15 +2741,16 @@ function vbaVariableKey(name) {
 function parseVbaRangeTarget(targetText, context) {
   let text = String(targetText || "").trim();
   let sheetIndex = state.activeSheetIndex;
+  text = text.replace(/^Application\./i,"");
   text = text.replace(/^(?:Application\.)?(?:ActiveSheet|ThisWorkbook\.ActiveSheet)\./i, "");
   const sheetMatch = text.match(/^(?:(?:ThisWorkbook|ActiveWorkbook)\.)?(?:Worksheets?|Sheets)\(\s*(?:"((?:[^"]|"")*)"|(\d+))\s*\)\.(.+)$/i);
   if (sheetMatch) {
     const sheetName = sheetMatch[1]?.replace(/""/g, '"');
     const sheetNumber = Number(sheetMatch[2]);
     const index = sheetName
-      ? state.model?.sheets?.findIndex((sheet) => sheet.name === sheetName)
-      : Math.max(0, sheetNumber - 1);
-    if (index == null || index < 0) return null;
+      ? state.model?.sheets?.findIndex((sheet) => sheet.name.toUpperCase() === sheetName.toUpperCase())
+      : sheetNumber - 1;
+    if (index == null || index < 0 || !state.model?.sheets?.[index]) return null;
     sheetIndex = index;
     text = sheetMatch[3].trim();
   }
@@ -2833,6 +2902,19 @@ function applyVbaRangePostfix(target, postfix, context) {
     return target;
   }
   while (remaining) {
+    const item = remaining.match(/^(?:Item|Cells)\s*\(([^()]+)\)(?:\.(.*))?$/i);
+    if (item) {
+      const offsets = splitVbaTopLevelArguments(item[1]).map(v=>Number(evaluateVbaExpression(v,context)));
+      const {top,left,right}=target.range;
+      if(!offsets.length||offsets.length>2||!offsets.every(n=>Number.isSafeInteger(n)&&n>0))return null;
+      const width=right-left+1;
+      const row=top+(offsets.length===1?Math.floor((offsets[0]-1)/width):offsets[0]-1);
+      const col=left+(offsets.length===1?(offsets[0]-1)%width:offsets[1]-1);
+      if(row>1048576||col>16384)return null;
+      target.range={sheetIndex:target.sheetIndex,top:row,bottom:row,left:col,right:col};
+      remaining=item[2]||"";
+      continue;
+    }
     const offsetMatch = remaining.match(/^Offset\s*\(([\s\S]*?)\)(?:\.(.*))?$/i);
     if (offsetMatch) {
       applyVbaRangeOffset(target, offsetMatch[1], context);
@@ -2934,6 +3016,9 @@ function executeVbaMethodStatement(statement, context) {
   if (!target) return false;
   const method = String(match[2] || "").toLowerCase();
   const args = String(match[3] || "").trim();
+  const sheet = state.model?.sheets?.[target.sheetIndex];
+  if (["merge", "unmerge", "cut"].includes(method)) assertWritable(sheet, target.range);
+  if (["merge", "unmerge"].includes(method)) assertWritable(sheet, target.range, "allowFormatCells");
   if (method === "copy" || method === "cut") {
     executeVbaCopyCutStatement(target, method, args, context);
   } else if (method === "pastespecial") {
@@ -2952,17 +3037,40 @@ function executeVbaMethodStatement(statement, context) {
 
 
 
+// Restrict events to writes in the module explicitly run by the user.
+// Opening a workbook, refreshing data or typing in a cell cannot run code.
+function dispatchMacroChange(target, context) {
+  if (context.eventsDisabled || context.handlingChange || context.unsupported.length) return;
+  const handler = context.procedures?.get("worksheet_change");
+  if (!handler || handler.kind !== "sub") return;
+  const range = () => vbaRangeHandle({...target, property:"Value"});
+  context.handlingChange = true;
+  try {
+    callProcedure(handler, ["<Target>"], context, {
+      execute:executeVbaMacroStatementsSequence, evaluate:range, range,
+    });
+  } finally {
+    context.handlingChange = false;
+  }
+}
+
 function applyVbaRangePropertyAssignment(target, value, context) {
   const property = String(target?.property || "Value").toLowerCase();
   if (["value", "value2", "formula", "formula2", "formulalocal", "formula2local", "text"].includes(property)) {
     writeVbaValueToRange(target, value, context);
+    dispatchMacroChange(target, context);
     return true;
   }
   if (["formular1c1", "formula2r1c1", "formular1c1local", "formula2r1c1local"].includes(property)) {
     writeVbaFormulaR1C1ToRange(target, value, context);
+    dispatchMacroChange(target, context);
     return true;
   }
+  const permission = property === "columnwidth" || (property === "hidden" && target.range.fullColumn)
+    ? "allowFormatColumns" : ["rowheight", "hidden"].includes(property) ? "allowFormatRows" : "allowFormatCells";
+  assertWritable(state.model?.sheets?.[target.sheetIndex], target.range, permission);
   if (property === "mergecells") {
+    assertWritable(state.model?.sheets?.[target.sheetIndex], target.range);
     if (vbaTruthy(value)) {
       mergeVbaRangeTarget(target, false, context);
     } else {
@@ -3067,7 +3175,7 @@ function applyVbaRangePropertyAssignment(target, value, context) {
         break;
       case "numberformat":
       case "numberformatlocal":
-        cell.numFmt = String(value ?? "");
+        setNumberFormat(cell, value);
         break;
       case "horizontalalignment": {
         const alignment = vbaHorizontalAlignment(value);
@@ -3163,7 +3271,7 @@ function applyVbaHidden(target, value, context) {
   } else {
     for (let row = target.range.top; row <= target.range.bottom; row += 1) {
       const rowModel = sheet.rows[row - 1] ||= {};
-      rowModel.hidden = hidden;
+      setManualHidden(rowModel,hidden);
     }
     context.writeCount += Math.max(1, target.range.bottom - target.range.top + 1);
   }
@@ -3327,6 +3435,9 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
     bottom: destinationTarget.range.top + clipboard.rowCount - 1,
     right: destinationTarget.range.left + clipboard.colCount - 1,
   };
+  assertWritable(destinationSheet, targetRange);
+  if (options.cut) assertWritable(state.model.sheets[sourceTarget.sheetIndex], sourceTarget.range);
+  const restoreLocks = retainRangeLocks(destinationSheet, targetRange);
   ensureSheetSize(destinationSheet, targetRange.bottom, targetRange.right);
   removeIntersectingMerges(destinationSheet, targetRange);
   clearCellsInRange(destinationSheet, targetRange);
@@ -3346,6 +3457,7 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
       },
     );
   });
+  restoreLocks();
   clipboard.merges.forEach((merge) => {
     destinationSheet.merges.push({
       top: targetRange.top + merge.top - 1,
@@ -3359,7 +3471,9 @@ function copyVbaRangeToTarget(sourceTarget, destinationTarget, options = {}, con
   if (options.cut === true) {
     const sourceSheet = state.model?.sheets?.[sourceTarget.sheetIndex];
     if (sourceSheet) {
+      const restoreSourceLocks = retainRangeLocks(sourceSheet, sourceTarget.range);
       clearCellsInRange(sourceSheet, sourceTarget.range);
+      restoreSourceLocks();
       removeIntersectingMerges(sourceSheet, sourceTarget.range);
       context.touchedSheetIndexes.add(sourceTarget.sheetIndex);
     }
@@ -3409,12 +3523,15 @@ function unmergeVbaRangeTarget(target, context) {
 function applyVbaRangeStructureMethod(target, method, args, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
-  ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const option = vbaStructureOption(method, args, target.range);
   if (!option) {
     context.unsupported.push(`${method} ${args}`.trim());
     return;
   }
+  const axis = option === "entire-row" ? "Rows" : option === "entire-column" ? "Columns" : "";
+  assertWritable(sheet, target.range, (method === "insert" ? "allowInsert" : "allowDelete") + axis);
+  if (method === "delete") assertWritable(sheet, target.range);
+  ensureSheetSize(sheet, target.range.bottom, target.range.right);
   if (method === "insert") {
     applyInsertOperation(sheet, target.range, option);
   } else {
@@ -3449,6 +3566,7 @@ function rangeCellCount(range) {
 function evaluateVbaExpression(expression, context) {
   let text = String(expression || "").trim();
   text = trimVbaOuterParentheses(text);
+  if (/^Application\.EnableEvents$/i.test(text)) return !context.eventsDisabled;
   const orParts = splitVbaTopLevelWord(text, "Or");
   if (orParts.length > 1) return orParts.some((part) => vbaTruthy(evaluateVbaExpression(part, context)));
   const andParts = splitVbaTopLevelWord(text, "And");
@@ -3502,6 +3620,9 @@ function evaluateVbaExpression(expression, context) {
       values: splitVbaTopLevelArguments(arrayMatch[1]).map((part) => evaluateVbaExpression(part, context)),
     };
   }
+  const call = text.match(/^(\w+)\s*\((.*)\)$/);
+  const proc = call && context.procedures?.get(vbaVariableKey(call[1]));
+  if (proc?.kind === "function") return invokeVbaProcedure(proc,call[2],context);
   const builtInFunction = evaluateVbaBuiltInFunctionExpression(text, context);
   if (builtInFunction !== undefined) return builtInFunction;
   const worksheetFunction = evaluateVbaWorksheetFunctionExpression(text, context);
@@ -3518,6 +3639,7 @@ function evaluateVbaExpression(expression, context) {
   if (variable !== undefined) return variable;
   const target = parseVbaRangeTarget(text, context);
   if (target) return readVbaRangeValue(target);
+  if (call) throw Error(text);
   return text;
 }
 

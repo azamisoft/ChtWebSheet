@@ -1,3 +1,13 @@
+import {renderLegacyControls} from "./form-controls.js";
+import { columnBounds, prepareColumnViewport } from "./column-viewport.js";
+import { printArea, printRanges } from "../workbook/object-references.js";
+import { setNumberFormat as applyCellNumberFormat } from "../workbook/typed-values.js";
+import { hiddenFormula } from "../workbook/excel-style-state.js";
+import { syncVisibility } from "../formula/visibility-aggregates.js";
+import { sparklineForDisplay } from "../workbook/excel-cell-objects.js";
+import { renderPivotPanel } from "../ui/pivot-panel.js";
+import { arrayCell, hasArrayResults } from "../formula/excel-arrays.js";
+import { conditionalPainter } from "../workbook/excel-conditions.js";
 import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
 import { reconcileViewportGrid } from './viewport-reconciliation.js';
@@ -44,6 +54,7 @@ import {
   normalizeCellEditInlineCss,
   normalizeCellEditRichTextForModel,
   renderAutoFillOptions,
+  hideRenderedShapeText,
   toggleCellEditCssForSelection,
 } from "../editing/autofill.js";
 import {
@@ -62,6 +73,7 @@ import {
   expandRangeForMerges,
   findMergeForCell,
   formulaSpillRenderCacheForSheet,
+  generalNumberForLayout,
   getDisplayForCell,
   invalidateFormulaSpillAnchorCache,
   invalidateSheetUsedRangeCache,
@@ -636,7 +648,7 @@ function applyCellFormat(sheet, row, col, format = {}) {
   cell.hasFill = Boolean(format.hasFill);
   cell.hasFontColor = Boolean(format.hasFontColor);
   cell.borders = cloneCellBorders(format.borders || {});
-  cell.numFmt = format.numFmt || "";
+  applyCellNumberFormat(cell, format.numFmt);
   if (format.protection) cell.protection = cloneJsonLikeValue(format.protection);
   else delete cell.protection;
   if (cssPatchResetsCellRichText(cell.css || {})) delete cell.richText;
@@ -775,6 +787,7 @@ function applyNumberFormatToSheetGroup(numFmt, label, targetRanges, activeRange)
       });
       internCellsInRanges(item.sheet, item.ranges);
     });
+    if (state.model.calcProperties?.fullPrecision === false) state.hf = buildFormulaEngine(state.model);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       sheetsBefore,
@@ -819,6 +832,7 @@ function applyNumberFormatToSelection(numFmt, label) {
     });
   });
   internCellsInRanges(sheet, targetRanges);
+  if (state.model.calcProperties?.fullPrecision === false) state.hf = buildFormulaEngine(state.model);
   const after = captureCellsForHistoryRanges(sheet, targetRanges);
   const labelText = rangesToLabel(targetRanges);
   pushHistory({
@@ -834,36 +848,6 @@ function applyNumberFormatToSelection(numFmt, label) {
   renderSheet();
   updateFormulaBarForSelection();
   setStatus(`${labelText} に表示形式を適用しました：${label}`);
-}
-
-
-
-function applyCellNumberFormat(cell, numFmt) {
-  if (!cell) return;
-  const nextNumFmt = String(numFmt || "");
-  const previousNumFmt = String(cell.numFmt || "");
-  if (isDateFormat(nextNumFmt)) {
-    normalizeCellDateValueForNumberFormat(cell, nextNumFmt);
-  }
-  cell.numFmt = nextNumFmt;
-  if (nextNumFmt !== previousNumFmt && cellCanRecomputeDisplayText(cell)) {
-    cell.display = "";
-  }
-}
-
-
-
-function normalizeCellDateValueForNumberFormat(cell, numFmt) {
-  if (!cell || !isDateFormat(numFmt)) return;
-  const serial =
-    dateSerialFromValueForNumberFormat(cell.raw, numFmt) ??
-    dateSerialFromValueForNumberFormat(cell.cached, numFmt) ??
-    dateSerialFromValueForNumberFormat(cell.display, numFmt);
-  if (serial == null) return;
-  if (cell.formula) cell.cached = serial;
-  else cell.raw = serial;
-  if (cell.cached != null && !cell.formula) cell.cached = serial;
-  if (cell.display) cell.display = "";
 }
 
 
@@ -1388,6 +1372,8 @@ function unmergeSelection() {
   removeIntersectingMerges(sheet, range);
   const removed = before - sheet.merges.length;
   if (removed) {
+    // An empty merged range can be the sole obstruction to a spill.
+    if (hasArrayResults(sheet)) state.hf = buildFormulaEngine(state.model);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
       before: beforeCells,
@@ -1457,7 +1443,10 @@ function ensureCellModel(sheet, row, col) {
       hasFill: Boolean(styleCell?.hasFill),
       hasFontColor: Boolean(styleCell?.hasFontColor),
       borders: styleCell?.borders ? { ...styleCell.borders } : {},
-      numFmt: "",
+      numFmt: styleCell?.numFmt || "",
+      ...(styleCell?.protection ? {protection:{...styleCell.protection}} : {}),
+      ...(styleCell?.excelNative ? { excelNative: structuredClone(styleCell.excelNative) } : {}),
+      ...(styleCell?.excelDecoration ? {excelDecoration:{...styleCell.excelDecoration}} : {}),
     };
   }
   sheet.cells[key].css = mutableCssObject(sheet.cells[key].css);
@@ -1467,7 +1456,10 @@ function ensureCellModel(sheet, row, col) {
 
 
 
+
 function renderSheet(scrollOverride = null, options = {}) {
+  syncVisibility(state, buildFormulaEngine);
+  renderPivotPanel();
   if (!state.model) {
     removeLineConnectionPreviewOverlay();
     return;
@@ -1482,6 +1474,7 @@ function renderSheet(scrollOverride = null, options = {}) {
   ensureSheetCoversViewport(sheet);
   const mergeMaps = buildMergeMaps(sheet.merges);
   const sheetId = getSheetId(sheet.name);
+  scrollOverride = prepareColumnViewport(sheet, $sheetHost[0], scrollOverride);
   const visibleRange = visibleGridRange(sheet, scrollOverride);
   const freezeRows = frozenPaneRowCount(sheet);
   const freezeColumns = frozenPaneColumnCount(sheet);
@@ -1512,8 +1505,9 @@ function renderSheet(scrollOverride = null, options = {}) {
   });
 
   const renderedCells = new Set();
+  const frozenConditions = freezeRows || freezeColumns ? conditionalPainter(sheet, sheetId) : null;
   const appendCell = (row, col) => {
-    const cellHtml = renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands);
+    const cellHtml = renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands, frozenConditions);
     if (cellHtml) {
       renderedCells.add(cellKey(row, col));
       html.push(cellHtml);
@@ -1546,6 +1540,7 @@ function renderSheet(scrollOverride = null, options = {}) {
   html.push(renderViewPaneGuides(sheet, visibleRange));
   html.push(renderFormulaAuditOverlay(sheet, visibleRange));
   html.push(renderImageLayer(sheet, visibleRange));
+  html.push(renderLegacyControls(sheet, visibleRange));
   html.push(renderInkLayer(sheet, visibleRange));
   html.push(renderImageSelectionFrames(sheet, visibleRange));
   html.push(renderSelectionFrame(sheet, visibleRange));
@@ -1556,13 +1551,25 @@ function renderSheet(scrollOverride = null, options = {}) {
   html.push(renderAnnotationEditor(sheet, visibleRange));
   html.push("</div>");
   const markup = html.join("");
+  const editing = state.shapeTextEditor;
+  const editedShape = editing && editing.sheetIndex === state.activeSheetIndex &&
+    sheet.images?.find(image => image.id === editing.imageId);
+  const editor = editedShape ? editing.element : null;
+  const restoreFocus = editor && document.activeElement === editor;
   let reconciled = false;
   if (options.viewportOnly) {
     const template = document.createElement("template");
     template.innerHTML = markup;
-    reconciled = reconcileViewportGrid($sheetHost[0]?.firstElementChild, template.content.firstElementChild);
+    reconciled = reconcileViewportGrid($sheetHost[0]?.firstElementChild, template.content.firstElementChild, editor);
   }
   if (!reconciled) $sheetHost.html(markup);
+  if (Number.isFinite(scrollOverride?.scrollLeft) && $sheetHost[0].scrollLeft !== scrollOverride.scrollLeft)
+    $sheetHost[0].scrollLeft = scrollOverride.scrollLeft;
+  if (editor && state.shapeTextEditor === editing) {
+    if (!editor.isConnected) $sheetHost[0].querySelector(".sheet-grid")?.append(editor);
+    hideRenderedShapeText(editedShape);
+    if (restoreFocus && document.activeElement !== editor) editor.focus({ preventScroll: true });
+  }
   if (!state.imageTransform || state.imageTransform.mode !== "line-point") {
     removeLineConnectionPreviewOverlay();
   }
@@ -1619,7 +1626,7 @@ function renderSheetBackgroundLayer(sheet) {
   if (!background?.src) return "";
   const left = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
   const top = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
-  const width = Math.max(0, coordinateToPixels(sheet, "col", sheet.colCount) - left);
+  const width = columnBounds(sheet, 1, sheet.colCount).width;
   const height = Math.max(0, coordinateToPixels(sheet, "row", sheet.rowCount) - top);
   const size = background.mode === "stretch"
     ? "100% 100%"
@@ -1783,7 +1790,7 @@ function renderFrozenPaneBackgroundLayer(sheet, visibleRange, renderedRows, rend
   }
 
   if (freezeColumns > 0) {
-    const width = Math.max(0, coordinateToPixels(sheet, "col", freezeColumns) - dataLeft);
+    const { width, left: frozenLeft } = columnBounds(sheet, 1, freezeColumns);
     const lines = [];
     (renderedRows || []).forEach((row) => {
       if (row < 1 || row > sheet.rowCount) return;
@@ -1795,13 +1802,13 @@ function renderFrozenPaneBackgroundLayer(sheet, visibleRange, renderedRows, rend
     for (let col = 1; col <= freezeColumns; col += 1) {
       const column = sheet.columns[col - 1] || {};
       if (column.hidden) continue;
-      const x = coordinateToPixels(sheet, "col", col) - dataLeft;
+      const x = coordinateToPixels(sheet, "col", col) - frozenLeft;
       lines.push(`<span class="sheet-frozen-bg-line is-vertical" style="${escapeAttr(`left:${roundCssPx(x)}px;top:0;height:100%`)}"></span>`);
     }
     const horizontalSticky = sheetColumnsRightToLeft(sheet)
       ? `right:${roundCssPx(frozenColumnStickyRight(sheet, 1))}px`
       : `left:${roundCssPx(dataLeft)}px`;
-    parts.push(`<div class="sheet-frozen-pane-background is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:2 / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines.join("")}</div>`);
+    parts.push(`<div class="sheet-frozen-pane-background is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:${visualGridColumnStart(sheet, 1, freezeColumns)} / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines.join("")}</div>`);
   }
   return parts.join("");
 }
@@ -1815,8 +1822,8 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
   const dataLeft = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
   const dataTop = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
   const parts = [];
-  const renderLines = (range) => borderLinesForSheet(sheet, mergeMaps, range)
-    .map((line) => borderLineHtml(line, "sheet-border-line sheet-frozen-border-line", dataLeft, dataTop))
+  const renderLines = (range, origin = dataLeft) => borderLinesForSheet(sheet, mergeMaps, range)
+    .map((line) => borderLineHtml(line, "sheet-border-line sheet-frozen-border-line", origin, dataTop))
     .join("");
 
   if (freezeRows > 0) {
@@ -1840,13 +1847,13 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
       left: 1,
       right: freezeColumns,
     };
-    const lines = renderLines(range);
+    const { width, left: frozenLeft } = columnBounds(sheet, 1, freezeColumns);
+    const lines = renderLines(range, frozenLeft);
     if (lines) {
-      const width = Math.max(0, coordinateToPixels(sheet, "col", freezeColumns) - dataLeft);
       const horizontalSticky = sheetColumnsRightToLeft(sheet)
         ? `right:${roundCssPx(frozenColumnStickyRight(sheet, 1))}px`
         : `left:${roundCssPx(dataLeft)}px`;
-      parts.push(`<div class="sheet-frozen-border-layer is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:2 / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines}</div>`);
+      parts.push(`<div class="sheet-frozen-border-layer is-frozen-columns" aria-hidden="true" style="${escapeAttr(`grid-column:${visualGridColumnStart(sheet, 1, freezeColumns)} / span ${freezeColumns};grid-row:2 / span ${sheet.rowCount};${horizontalSticky};width:${roundCssPx(width)}px`)}">${lines}</div>`);
     }
   }
 
@@ -1857,10 +1864,9 @@ function renderFrozenPaneBorderLayer(sheet, mergeMaps, visibleRange) {
 
 function renderViewPaneGuides(sheet, visibleRange) {
   const guides = [];
-  const gridRight = coordinateToPixels(sheet, "col", sheet.colCount);
+  const gridRight = columnBounds(sheet, 1, sheet.colCount).right;
   const gridBottom = coordinateToPixels(sheet, "row", sheet.rowCount);
-  const visibleLeft = coordinateToPixels(sheet, "col", Math.max(0, visibleRange.left - 1));
-  const visibleRight = coordinateToPixels(sheet, "col", visibleRange.right);
+  const { left: visibleLeft, right: visibleRight } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const visibleTop = coordinateToPixels(sheet, "row", Math.max(0, visibleRange.top - 1));
   const visibleBottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   const topOffset = sheetHeadingsVisible(sheet) ? COLUMN_HEADER_HEIGHT : 0;
@@ -1904,8 +1910,7 @@ function renderViewPaneGuides(sheet, visibleRange) {
 function renderFormulaAuditOverlay(sheet, visibleRange) {
   const audits = normalizeFormulaAudits(sheet?.formulaAudits);
   if (!audits.arrows.length) return "";
-  const visibleLeft = coordinateToPixels(sheet, "col", Math.max(0, visibleRange.left - 1));
-  const visibleRight = coordinateToPixels(sheet, "col", visibleRange.right);
+  const { left: visibleLeft, right: visibleRight } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const visibleTop = coordinateToPixels(sheet, "row", Math.max(0, visibleRange.top - 1));
   const visibleBottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   const visibleBox = {
@@ -2082,8 +2087,9 @@ function renderPageLayoutGuides(sheet, visibleRange, guides, geometry) {
     }
   }
 
-  if (layout.printArea?.range && rangeIntersects(layout.printArea.range, visibleRange)) {
-    appendPageLayoutRect(guides, rangePixelRect(sheet, layout.printArea.range), "sheet-page-layout-print-area", "印刷範囲", viewBox);
+  for (const area of printRanges(layout.printArea)) {
+    if (!rangeIntersects(area, visibleRange)) continue;
+    appendPageLayoutRect(guides, rangePixelRect(sheet, area), "sheet-page-layout-print-area", "印刷範囲", viewBox);
   }
   if (layout.printTitles?.rows) {
     const rows = { ...layout.printTitles.rows, left: visibleRange.left, right: visibleRange.right };
@@ -2216,32 +2222,37 @@ function renderPageBreakGuides(sheet, visibleRange, guides, addVertical, addHori
   const manualCols = new Set(layout.pageBreaks.cols || []);
   const plan = pageBreakPreviewPlan(sheet, layout);
   const printRect = plan.range ? rangePixelRect(sheet, plan.range) : null;
+  // A saved manual guide remains editable even when Fit to Pages ignores
+  // it for pagination. Do not add it to the printable segments.
+  const fitting = pageLayoutFitTargets(layout).active;
+  const manualClass = "is-page-break is-manual" + (fitting ? " is-suspended" : "");
+  const guideLabel = fitting ? "手動改ページ（拡大縮小印刷中は無効）" : "改ページ";
   appendPageBreakPreviewPages(sheet, visibleRange, guides, geometry, plan, layout);
   manualCols.forEach((col) => {
-    if (!plan.cols.breakIndexes.has(Number(col))) return;
+    if (col <= plan.range.left || col > plan.range.right + 1) return;
     const position = coordinateToPixels(sheet, "col", col - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("col", position, printRect)) return;
     addVertical(
       position,
-      "is-page-break is-manual",
-      "改ページ",
+      manualClass,
+      guideLabel,
       pageBreakGuideAttributes("col", col, true),
     );
   });
   manualRows.forEach((row) => {
-    if (!plan.rows.breakIndexes.has(Number(row))) return;
+    if (row <= plan.range.top || row > plan.range.bottom + 1) return;
     const position = coordinateToPixels(sheet, "row", row - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("row", position, printRect)) return;
     addHorizontal(
       position,
-      "is-page-break is-manual",
-      "改ページ",
+      manualClass,
+      guideLabel,
       pageBreakGuideAttributes("row", row, true),
     );
   });
 
   plan.cols.breaks.forEach((breakInfo) => {
-    if (breakInfo.manual) return;
+    if (breakInfo.manual || manualCols.has(breakInfo.index)) return;
     const position = coordinateToPixels(sheet, "col", breakInfo.index - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("col", position, printRect)) return;
     addVertical(
@@ -2252,7 +2263,7 @@ function renderPageBreakGuides(sheet, visibleRange, guides, addVertical, addHori
     );
   });
   plan.rows.breaks.forEach((breakInfo) => {
-    if (breakInfo.manual) return;
+    if (breakInfo.manual || manualRows.has(breakInfo.index)) return;
     const position = coordinateToPixels(sheet, "row", breakInfo.index - 1);
     if (pageBreakGuideCoincidesWithPrintAreaEdge("row", position, printRect)) return;
     addHorizontal(
@@ -2342,8 +2353,11 @@ function pageBreakPreviewPageNumber(pageRow, pageCol, totalRows, totalCols, layo
 function pageBreakPreviewPlan(sheet, layout = normalizedPageLayoutSettings(sheet?.pageLayout, sheet), rangeOverride = null) {
   const range = normalizePrintRange(sheet, rangeOverride) || printRangeForSheet(sheet, layout) || normalizePrintRange(sheet, { top: 1, left: 1, bottom: 1, right: 1 });
   const page = pageBreakPreviewPrintablePageSize(sheet, layout, range);
-  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, layout.pageBreaks?.rows || []);
-  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, layout.pageBreaks?.cols || []);
+  // Fit-to-pages temporarily overrides manual breaks. Keep them in the
+  // workbook so switching back to percent scaling restores the same pages.
+  const manual = pageLayoutFitTargets(layout).active ? {} : layout.pageBreaks;
+  const rows = pageBreakAxisPlan(sheet, "row", range.top, range.bottom, page.height, manual?.rows || [], layout.printTitles?.rows);
+  const cols = pageBreakAxisPlan(sheet, "col", range.left, range.right, page.width, manual?.cols || [], layout.printTitles?.cols);
   return { range, page, rows, cols };
 }
 
@@ -2351,17 +2365,53 @@ function pageBreakPreviewPlan(sheet, layout = normalizedPageLayoutSettings(sheet
 
 function pageBreakPreviewPrintablePageSize(sheet, layout, range) {
   const page = printablePageSizePixels(sheet, layout);
-  const rect = rangePixelRect(sheet, range);
   const { fitToWidth, fitToHeight } = pageLayoutFitTargets(layout);
-  return {
-    width: fitToWidth > 0 ? Math.max(page.width, rect.width / fitToWidth) : page.width,
-    height: fitToHeight > 0 ? Math.max(page.height, rect.height / fitToHeight) : page.height,
-  };
+  const base=Math.max(.1,Number(layout.scale||100)/100);
+  const display=Math.max(.1,Number(sheet.displayScale)||1);
+  const available={width:page.width*base,height:page.height*base};
+  function limit(axis,begin,end,pageSize,target,heading){
+    if(!target)return base;
+    const repeat = titleSizeBefore(sheet, axis, layout.printTitles?.[axis+"s"]);
+    const sizes=[];
+    for(let i=begin;i<=end;i++)sizes.push(Math.max(0,sheetAxisItemSize(sheet,axis,i-1)));
+    // A split cannot cut through a row or column. Search for the largest
+    // uniform scale that fits whole items on the requested number of pages.
+    let lo=.1,hi=base;
+    for(let i=0;i<20;i++){
+      const scale=i===0?hi:(lo+hi)/2,capacity=pageSize/scale-heading;
+      let used=repeat(begin),n=1;
+      for(const [index,size] of sizes.entries()){
+        if(used+size>capacity+.01){used=repeat(begin+index);n++;}
+        if(used+size>capacity+.01){n=target+1;break;}
+        used+=size;
+      }
+      if(n<=target){lo=scale;if(i===0)break;}else hi=scale;
+    }
+    return lo;
+  }
+  const headW=layout.printHeadings?rowHeaderWidthForSheet(sheet):0,headH=layout.printHeadings?COLUMN_HEADER_HEIGHT:0;
+  const scale=Math.min(limit("col",range.left,range.right,available.width,fitToWidth,headW),limit("row",range.top,range.bottom,available.height,fitToHeight,headH));
+  return {width:available.width/scale-headW,height:available.height/scale-headH,scale:scale/display};
 }
 
 
 
-function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBreaks = []) {
+// Reserve only titles preceding the segment. Never charge the same row
+// twice on the first page, or allocate space for hidden title cells.
+function titleSizeBefore(sheet, axis, title) {
+  if (!title) return () => 0;
+  const start = axis === "row" ? title.top : title.left;
+  const end = axis === "row" ? title.bottom : title.right;
+  const sums = [0];
+  return index => {
+    const count = Math.max(0, Math.min(index, end + 1) - start);
+    while (sums.length <= count) sums.push(sums.at(-1) + Math.max(0, sheetAxisItemSize(sheet, axis, start+sums.length-2)));
+    return sums[count] || 0;
+  };
+}
+
+function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBreaks = [], title = null) {
+  const repeat = titleSizeBefore(sheet, axis, title);
   const start = Math.max(1, Math.round(Number(startIndex) || 1));
   const end = Math.max(start, Math.round(Number(endIndex) || start));
   const page = Math.max(1, Number(pageSize) || 1);
@@ -2374,13 +2424,18 @@ function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBr
   const breaks = [];
 
   if (manual.length) {
-    manual.forEach((index) => breaks.push({ index, manual: true }));
+    let first=start;
+    for(const index of manual){
+      appendAutomaticPageBreaks(sheet,axis,first,index-1,page,breaks,repeat);
+      breaks.push({index,manual:true});
+      first=index;
+    }
     const lastManual = manual[manual.length - 1];
     if (lastManual <= end) {
-      appendAutomaticPageBreaks(sheet, axis, lastManual, end, page, breaks);
+      appendAutomaticPageBreaks(sheet, axis, lastManual, end, page, breaks, repeat);
     }
   } else {
-    appendAutomaticPageBreaks(sheet, axis, start, end, page, breaks);
+    appendAutomaticPageBreaks(sheet, axis, start, end, page, breaks, repeat);
   }
 
   const deduped = [];
@@ -2408,12 +2463,14 @@ function pageBreakAxisPlan(sheet, axis, startIndex, endIndex, pageSize, manualBr
 
 
 
-function appendAutomaticPageBreaks(sheet, axis, start, end, pageSize, breaks) {
+function appendAutomaticPageBreaks(sheet, axis, start, end, pageSize, breaks, repeat = () => 0) {
   let segmentStart = start;
   let used = 0;
   for (let index = start; index <= end; index += 1) {
     const size = Math.max(0, sheetAxisItemSize(sheet, axis, index - 1));
-    if (used > 0 && used + size > pageSize && index > segmentStart) {
+    // The page rectangle is computed from two pixel coordinates rounded to 0.01px.
+    // Its unrounded row/column sum can exceed a one-page fit by that amount.
+    if (used > 0 && size > 0 && repeat(segmentStart) + used + size > pageSize + 0.01 && index > segmentStart) {
       breaks.push({ index, manual: false });
       segmentStart = index;
       used = 0;
@@ -2749,7 +2806,7 @@ function sheetIndexFromPixelForPrintAreaDrag(sheet, axis, pixel) {
 function applyDraggedPrintAreaRange(sheet, range) {
   const layout = ensurePageLayoutSettings(sheet);
   const normalized = normalizePrintRange(sheet, range);
-  layout.printArea = normalized ? { range: { ...normalized }, label: rangeToLabel(normalized) } : null;
+  layout.printArea = normalized ? printArea([normalized, ...printRanges(layout.printArea).slice(1)], rangeToLabel) : null;
   sheet.pageLayout = normalizedPageLayoutSettings(layout, sheet);
 }
 
@@ -2892,6 +2949,7 @@ function paintSheetCanvas(sheet, mergeMaps, sheetId, visibleRange) {
 function paintCanvasCells(context, sheet, mergeMaps, sheetId, visibleRange, pixelCache = null, phase = "all") {
   const showGridLines = sheet.showGridLines !== false;
   const rendered = new Set();
+  const conditions = conditionalPainter(sheet,sheetId,visibleRange);
   const editedCellKey = phase === "base" ? "" : canvasEditedCellKey();
   const paintRange = phase === "text" ? canvasTextPaintRange(sheet, visibleRange, pixelCache) : visibleRange;
 
@@ -2913,7 +2971,7 @@ function paintCanvasCells(context, sheet, mergeMaps, sheetId, visibleRange, pixe
       }
       if (phase !== "text" && !rangeIntersects(range, visibleRange)) continue;
       rendered.add(masterKey);
-      paintCanvasCell(context, sheet, mergeMaps, sheetId, range.top, range.left, range, showGridLines, pixelCache, phase, editedCellKey);
+      paintCanvasCell(context, sheet, mergeMaps, sheetId, range.top, range.left, range, showGridLines, pixelCache, phase, editedCellKey,conditions);
     }
   }
 }
@@ -2937,10 +2995,11 @@ function canvasTextPaintRange(sheet, visibleRange, pixelCache = null) {
 
 
 
-function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, showGridLines, pixelCache = null, phase = "all", editedCellKey = "") {
+function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, showGridLines, pixelCache = null, phase = "all", editedCellKey = "", conditions = null) {
   const key = cellKey(row, col);
   const sourceCell = sheet.cells[key] || null;
-  const cell = sheetDisplayCell(sheet, row, col, sourceCell) || { row, col };
+  const base = sheetDisplayCell(sheet, row, col, sourceCell) || { row, col };
+  const cell = conditions ? conditions(base,row,col) : base;
   const rowModel = sheet.rows[row - 1] || {};
   const column = sheet.columns[col - 1] || {};
   if (rowModel.hidden || column.hidden) return;
@@ -2963,7 +3022,7 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
     }
 
     if (cell.sparkline) {
-      paintCanvasSparkline(context, cell.sparkline, rect);
+      paintCanvasSparkline(context, sparklineForDisplay(state.model, sheet, cell.sparkline), rect);
     }
 
     if (cell.quickAnalysisIcon) {
@@ -2971,9 +3030,9 @@ function paintCanvasCell(context, sheet, mergeMaps, sheetId, row, col, range, sh
     }
   }
 
-  if (phase === "base") return;
+  if (phase === "base" || cell.hideConditionalValue || (cell.excelValue?.picture && cell.raw===cell.excelValue.raw) || (cell.excelCheckbox && typeof cell.raw === "boolean")) return;
   if (editedCellKey && editedCellKey === key) return;
-  if (cellHasCanvasTextCandidate(cell) || (sourceCell && getCellFormula(sheetId, row, col))) {
+  if (cellHasCanvasTextCandidate(cell) || arrayCell(sheet,row,col) || (sourceCell && getCellFormula(sheetId, row, col))) {
     paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect);
   }
 }
@@ -3114,7 +3173,7 @@ function paintCanvasQuickAnalysisDataBar(context, dataBar, rect) {
   const insetX = 2;
   const insetY = 3;
   context.fillRect(
-    rect.left + insetX,
+    rect.left + insetX + (dataBar.offset || 0) * (rect.width-insetX*2),
     rect.top + insetY,
     Math.max(1, (rect.width - insetX * 2) * ratio),
     Math.max(1, rect.height - insetY * 2),
@@ -3135,6 +3194,14 @@ function paintCanvasQuickAnalysisIcon(context, icon, rect) {
   context.strokeStyle = "#ffffff";
   context.lineWidth = 1;
   context.beginPath();
+  if (icon?.glyph) {
+    context.font = "bold "+(size+3)+"px sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(icon.glyph,x,y);
+    context.restore();
+    return;
+  }
   if (icon?.shape === "same") {
     context.arc(x, y, size / 2, 0, Math.PI * 2);
   } else if (icon?.shape === "down") {
@@ -3235,14 +3302,16 @@ function cellShowsValidationDropdown(cell, sheet = activeSheet()) {
 
 
 function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range, cell, rect) {
+  if (cell.quickAnalysisIcon && rect.width>18) rect = {...rect,left:rect.left+16,width:rect.width-16};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, sheetId, row, col);
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
   if (display == null || display === "") return;
 
   const text = String(display);
   const css = cellEffectiveCss(sheet, cell);
   const controlInset = autoFitCellControlInset(sheet, row, col, cell) * canvasFontDisplayScale(sheet);
-  const clipWidth = (textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
+  const number = generalNumberForLayout(sheet,sheetId,row,col,cell,css,display);
+  const clipWidth = (number != null || cell.excelTextAlignment?.shrinkToFit ? rect.width : textOverflowWidth(sheet, mergeMaps, row, col, range.right - range.left + 1, cell, display) || rect.width) - controlInset;
   let clipRect = { left: rect.left, top: rect.top, width: Math.max(1, clipWidth), height: rect.height };
   // Match the space reserved by the DOM filter/validation buttons and auto-fit.
   // Both wrapped text and right/center alignment must use the remaining area.
@@ -3255,7 +3324,9 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
   context.save();
   try {
     if (displayScale !== 1) context.scale(displayScale, displayScale);
-    paintCanvasCellTextLayout(context, text, css, cell, rect, clipRect);
+    const label = number == null ? text :
+      measuredNumber(context, canvasFont(css), text, number, clipRect.width - 7);
+    paintCanvasCellTextLayout(context, label, css, cell, rect, clipRect);
   } finally {
     context.restore();
   }
@@ -3263,9 +3334,11 @@ function paintCanvasCellText(context, sheet, mergeMaps, sheetId, row, col, range
 
 
 
+import {fitCell} from "./office-text.js";
+import { measuredNumber } from "./general-numbers.js";
 function paintCanvasCellTextLayout(context, text, css, cell, rect, clipRect) {
   const paddingX = 3;
-  const fontScale = 1;
+  const fontScale = fitCell(context,text,css,cell,rect.width,rect.height,canvasFontSize(css.fontSize),canvasFont(css));
   const fontSize = canvasFontSize(css.fontSize, fontScale);
   const lineHeight = canvasTextLineHeight(fontSize);
   const font = canvasFont(css, fontSize);
@@ -3452,7 +3525,9 @@ function richSegmentCss(baseCss, segmentCss) {
 function measureRichLine(context, line, css, fontScale = 1) {
   return (line || []).reduce((width, segment) => {
     const mergedCss = richSegmentCss(css, segment.css);
-    context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale));
+    const script = mergedCss.verticalAlign;
+    const size = canvasFontSize(mergedCss.fontSize, fontScale);
+    context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
     return width + context.measureText(segment.text || "").width;
   }, 0);
 }
@@ -3463,15 +3538,18 @@ function drawCanvasRichLine(context, line, css, x, baselineY, lineHeight, fontSc
   let cursor = x;
   (line || []).forEach((segment) => {
     const mergedCss = richSegmentCss(css, segment.css);
-    context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale));
+    const script = mergedCss.verticalAlign;
+    const size = canvasFontSize(mergedCss.fontSize, fontScale);
+    context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
     context.fillStyle = mergedCss.color || "#1d2433";
     context.textAlign = "left";
     const text = segment.text || "";
-    context.fillText(text, cursor, baselineY);
+    const y = baselineY + (script === "super" ? -size * 0.34 : script === "sub" ? size * 0.18 : 0);
+    context.fillText(text, cursor, y);
     const textDecoration = String(mergedCss.textDecoration || "");
     if (textDecoration.includes("underline")) {
       const width = context.measureText(text).width;
-      const underlineY = baselineY + Math.max(1, Math.min(3, lineHeight * 0.12));
+      const underlineY = y + Math.max(1, Math.min(3, lineHeight * 0.12));
       const underlineGap = Math.max(2, Math.min(3, lineHeight * 0.16));
       context.save();
       context.strokeStyle = context.fillStyle;
@@ -3488,7 +3566,7 @@ function drawCanvasRichLine(context, line, css, x, baselineY, lineHeight, fontSc
     }
     if (textDecoration.includes("line-through")) {
       const width = context.measureText(text).width;
-      const strikeY = baselineY - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
+      const strikeY = y - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
       context.save();
       context.strokeStyle = context.fillStyle;
       context.lineWidth = 1;
@@ -3608,7 +3686,6 @@ export {
   mergeSelection,
   mergeSelectionForSheetGroup,
   mergeSheetRange,
-  normalizeCellDateValueForNumberFormat,
   normalizeRichTextLineEndings,
   numberFormatForRibbon,
   numberFormatWithDecimals,

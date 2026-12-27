@@ -1,4 +1,5 @@
 // Feature module; shared bindings are imported explicitly.
+import {openPivotSlicer,openPivotTimeline} from "../ui/pivot-panel.js";
 import {
   $formulaInput,
   CUSTOM_SHAPE_TYPE,
@@ -443,47 +444,26 @@ function insertOfficeAddinObject(addinId) {
 
 
 function insertSlicerObject() {
-  insertPresetTextObject("スライサー", {
-    type: "rect",
-    text: "スライサー\n(すべて)\n項目 1\n項目 2",
-    width: 180,
-    height: 150,
-    fillColor: "#ffffff",
-    outlineColor: "#5b9bd5",
-    outlineWidth: 1.2,
-    textColor: "#1f2937",
-    textFontSize: 12,
-    textFontFamily: "Yu Gothic UI, Meiryo, sans-serif",
-    textBold: false,
-    textAlign: "left",
-    textVAlign: "top",
-    textMargin: { left: 12, right: 10, top: 10, bottom: 8 },
-    objectKind: "slicer",
-  });
+  if (openPivotSlicer()) return;
+  const lang = document.documentElement.lang;
+  setStatus(lang.startsWith("zh") ? "请选择表格或透视表中的单元格，再插入切片器。" :
+    lang.startsWith("en") ? "Select a cell in a table or PivotTable to insert a slicer." :
+    "スライサーを挿入するには、テーブルまたはピボットテーブル内のセルを選択してください。");
 }
 
 
 
 function insertTimelineObject() {
-  insertPresetTextObject("タイムライン", {
-    type: "rect",
-    text: "タイムライン\n2026\n1月   2月   3月",
-    width: 300,
-    height: 112,
-    fillColor: "#ffffff",
-    outlineColor: "#5b9bd5",
-    outlineWidth: 1.2,
-    textColor: "#1f2937",
-    textFontSize: 12,
-    textFontFamily: "Yu Gothic UI, Meiryo, sans-serif",
-    textAlign: "left",
-    textVAlign: "top",
-    textMargin: { left: 12, right: 10, top: 10, bottom: 8 },
-    objectKind: "timeline",
-  });
+  if (openPivotTimeline()) return;
+  const lang = document.documentElement.lang;
+  setStatus(
+    lang.startsWith("zh")
+      ? "请选择数据透视表，再插入时间线。"
+      : lang.startsWith("en")
+        ? "Select a PivotTable to insert a timeline."
+        : "タイムラインを挿入するにはピボットテーブルを選択してください。",
+  );
 }
-
-
 
 function insertPresetTextObject(label, options = {}) {
   const descriptor = shapeDescriptorForType(options.type || "textBox", options);
@@ -971,7 +951,7 @@ function shapeDescriptorForType(type, style = {}) {
   const glow = normalizeShapeGlow(Object.prototype.hasOwnProperty.call(style, "glow") ? style.glow : themeEffectPatch.glow);
   const softEdges = normalizeShapeSoftEdges(Object.prototype.hasOwnProperty.call(style, "softEdges") ? style.softEdges : themeEffectPatch.softEdges);
   const reflection = normalizeShapeReflection(Object.prototype.hasOwnProperty.call(style, "reflection") ? style.reflection : themeEffectPatch.reflection);
-  const svg = shapeSvgMarkup(preset.type, { width, height, fillColor, fillGradient, fillPattern, outlineColor, outlineWidth, lineDash, lineCompound, lineCap, lineJoin, points, lineStartArrow, lineEndArrow, lineStartArrowType, lineEndArrowType, lineStartArrowSize, lineEndArrowSize, adjust, customPath, shadow, glow, softEdges, reflection, text, textRuns, textColor, textFontSize, textAlign, textVAlign, textBold, textItalic, textUnderline, textFontFamily, textMargin, textOutlineColor, textOutlineWidth, includeTextInSvg });
+  const svg = shapeSvgMarkup(preset.type, { route:style.route, customDash:style.customDash, width, height, fillColor, fillGradient, fillPattern, outlineColor, outlineWidth, lineDash, lineCompound, lineCap, lineJoin, points, lineStartArrow, lineEndArrow, lineStartArrowType, lineEndArrowType, lineStartArrowSize, lineEndArrowSize, adjust, customPath, shadow, glow, softEdges, reflection, text, textRuns, textColor, textFontSize, textAlign, textVAlign, textBold, textItalic, textUnderline, textFontFamily, textMargin, textOutlineColor, textOutlineWidth, includeTextInSvg });
   return {
     name: preset.label || "図形",
     src: svgDataUrl(svg),
@@ -981,6 +961,7 @@ function shapeDescriptorForType(type, style = {}) {
     height,
     shape: {
       type: preset.type,
+      ...Object.fromEntries(["route","customDash","sites","textLayout"].filter(k=>style[k]).map(k=>[k,style[k]])),
       label: preset.label || "図形",
       fillColor,
       ...(fillGradient ? { fillGradient } : {}),
@@ -1512,7 +1493,7 @@ function shapeSvgMarkup(type, options = {}) {
   const lineDash = normalizeShapeLineDash(options.lineDash);
   const lineCap = normalizeShapeLineCap(options.lineCap);
   const lineJoin = normalizeShapeLineJoin(options.lineJoin);
-  const dashArray = shapeLineDashArray(lineDash, strokeWidth);
+  const dashArray = strokeDash(options,lineDash,strokeWidth);
   const dashAttr = dashArray ? ` stroke-dasharray="${dashArray}"` : "";
   const dark = "#1f2937";
   const adjust = normalizeShapeAdjustments(type, options.adjust);
@@ -1538,6 +1519,7 @@ function shapeSvgMarkup(type, options = {}) {
       lineCap,
       lineJoin,
       dashAttr,
+      route:options.route,customDash:options.customDash,
       adjust,
       points,
       lineStartArrow,
@@ -2045,6 +2027,11 @@ function shapeSvgMarkup(type, options = {}) {
 
 
 
+function strokeDash(options,dash,width){
+  if(Array.isArray(options.customDash)&&options.customDash.length&&options.customDash.every(n=>Number.isFinite(n)&&n>=0))return options.customDash.map(n=>roundSvgNumber(n*width)).join(" ");
+  return shapeLineDashArray(dash,width);
+}
+
 function shapeLineSvgMarkup(type, options = {}) {
   const width = Math.max(1, Number(options.width) || 180);
   const height = Math.max(1, Number(options.height) || 70);
@@ -2052,7 +2039,7 @@ function shapeLineSvgMarkup(type, options = {}) {
   const strokeWidth = normalizeShapeOutlineWidth(options.strokeWidth);
   const lineCap = normalizeShapeLineCap(options.lineCap);
   const lineJoin = normalizeShapeLineJoin(options.lineJoin);
-  const dashArray = shapeLineDashArray(options.lineDash, strokeWidth);
+  const dashArray = strokeDash(options,options.lineDash,strokeWidth);
   const dashAttr = dashArray ? ` stroke-dasharray="${dashArray}"` : "";
   const lineAttrs = `fill="none" stroke="${escapeXml(stroke)}" stroke-width="${stroke === "none" ? 0 : strokeWidth}" stroke-linecap="${escapeXml(lineCap)}" stroke-linejoin="${escapeXml(lineJoin)}"${dashAttr} vector-effect="non-scaling-stroke"`;
   const points = normalizeShapeLinePoints(options.points);
@@ -2075,7 +2062,7 @@ function shapeLineSvgMarkup(type, options = {}) {
   let body = "";
   switch (type) {
     case "elbowConnector":
-      body = shapePolylineSvgWithArrows(elbowConnectorRoutePointsPx(p1, p2, options.adjust, width, height), arrowOptions);
+      body = shapePolylineSvgWithArrows(options.route?.length?options.route.map(p=>({x:p.x*width,y:p.y*height})):elbowConnectorRoutePointsPx(p1, p2, options.adjust, width, height), arrowOptions);
       break;
     case "curvedConnector":
       {
@@ -2479,7 +2466,7 @@ function shapeGradientDefSvg(gradient) {
   const stops = gradient.stops
     .map((stop) => {
       const color = svgColorParts(stop.color);
-      return `<stop offset="${roundSvgNumber(stop.pos * 100)}%" stop-color="${escapeXml(color.color)}"${color.opacity < 1 ? ` stop-opacity="${roundSvgNumber(color.opacity)}"` : ""}/>`;
+      return `<stop offset="${roundSvgNumber(stop.pos * 100)}%" stop-color="${escapeXml(color.color)}"${color.opacity < 1 ? ` stop-opacity="${color.opacity}"` : ""}/>`;
     })
     .join("");
   return `<defs><linearGradient id="shapeFillGradient" gradientUnits="objectBoundingBox" x1="${vector.x1}" y1="${vector.y1}" x2="${vector.x2}" y2="${vector.y2}">${stops}</linearGradient></defs>`;
@@ -2490,12 +2477,12 @@ function shapeGradientDefSvg(gradient) {
 function shapePatternDefSvg(pattern) {
   const foreground = svgColorParts(pattern.foreground);
   const background = svgColorParts(pattern.background);
-  const bg = `<rect width="8" height="8" fill="${escapeXml(background.color)}"${background.opacity < 1 ? ` opacity="${roundSvgNumber(background.opacity)}"` : ""}/>`;
-  const fgAttr = `stroke="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${roundSvgNumber(foreground.opacity)}"` : ""} stroke-width="1"`;
-  const fillDot = `<circle cx="2" cy="2" r="0.7" fill="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${roundSvgNumber(foreground.opacity)}"` : ""}/>`;
+  const bg = `<rect width="8" height="8" fill="${escapeXml(background.color)}"${background.opacity < 1 ? ` opacity="${background.opacity}"` : ""}/>`;
+  const fgAttr = `stroke="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${foreground.opacity}"` : ""} stroke-width="1"`;
+  const fillDot = `<circle cx="2" cy="2" r="0.7" fill="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${foreground.opacity}"` : ""}/>`;
   const body = {
     pct5: `${bg}${fillDot}`,
-    pct10: `${bg}${fillDot}<circle cx="6" cy="6" r="0.7" fill="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${roundSvgNumber(foreground.opacity)}"` : ""}/>`,
+    pct10: `${bg}${fillDot}<circle cx="6" cy="6" r="0.7" fill="${escapeXml(foreground.color)}"${foreground.opacity < 1 ? ` opacity="${foreground.opacity}"` : ""}/>`,
     pct20: `${bg}<path d="M0 0 L8 8 M8 0 L0 8" ${fgAttr}/>`,
     pct25: `${bg}<path d="M0 0 H8 M0 4 H8" ${fgAttr}/>`,
     pct50: `${bg}<path d="M0 0 H8 M0 2 H8 M0 4 H8 M0 6 H8" ${fgAttr}/>`,
@@ -2519,7 +2506,7 @@ function shapeEffectsSvg(options = {}, width = 150, height = 100) {
   const primitives = [];
   if (shadow) {
     const color = svgColorParts(shadow.color);
-    primitives.push(`<feDropShadow dx="${shapeEffectX(shadow.dx, width)}" dy="${shapeEffectY(shadow.dy, height)}" stdDeviation="${shapeEffectRadius(shadow.blur, width, height)}" flood-color="${escapeXml(color.color)}" flood-opacity="${roundSvgNumber(color.opacity)}"/>`);
+    primitives.push(`<feDropShadow dx="${shapeEffectX(shadow.dx, width)}" dy="${shapeEffectY(shadow.dy, height)}" stdDeviation="${shapeEffectRadius(shadow.blur, width, height)}" flood-color="${escapeXml(color.color)}" flood-opacity="${color.opacity}"/>`);
   }
   if (glow) {
     const color = svgColorParts(glow.color);

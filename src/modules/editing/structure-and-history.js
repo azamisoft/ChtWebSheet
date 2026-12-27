@@ -1,3 +1,18 @@
+import { copyInkAnchor, positionedInk, shiftInkAnchors } from "./ink-anchors.js";
+import { indexSheetTables } from "../workbook/sheet-references.js";
+import { deleteTableRows } from "../workbook/table-state.js";
+import { checkEdit, editIntent, planFormula } from "../workbook/edit-intent.js";
+import { coversBand } from "../formula/reference-transform.js";
+import { excelSerial1900To1904, workbookUses1904DateSystem } from "../ui/help-and-utilities.js";
+import { numericText } from "../formula/numeric-text.js";
+import { clipboardRows } from "./clipboard-text.js";
+import { errorCode } from "../formula/excel-values.js";
+import { workbookLiteral, setNumberFormat } from "../workbook/typed-values.js";
+import { inheritedCell } from "../workbook/excel-style-state.js";
+import { storedFormula } from "../workbook/cell-content.js";
+import { shiftQueryOutputs } from "../data/query-output.js";
+import {setManualHidden} from "../data/row-visibility.js";
+import {rebindTableControls,checkReportDestination} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $horizontalScrollbar,
@@ -36,6 +51,7 @@ import {
 import {
   cloneRelationships,
   openRelationshipsDialog,
+  validateCellInput,
 } from "../data/validation-and-consolidation.js";
 import {
   rangesOverlap1d,
@@ -52,8 +68,10 @@ import {
   normalizeColorValue,
 } from "./ink-and-clipboard.js";
 import {
+  applyClipboardTableEdit,
   clearCutSourceAfterInternalPaste,
   cutPasteHistorySheetIndexes,
+  prepareCutPaste,
   pasteTargetSizeForClipboard,
   repeatedClipboardSourceOffset,
 } from "./keyboard-and-paste.js";
@@ -62,9 +80,9 @@ import {
   activeSelectionRanges,
   activeSheetGroupEditIndexes,
   affectedSheetIndexesForGroupedRanges,
-  coerceUserInput,
+  prepareCellInput,
+  formulaScalarValueForCell,
   expandRangeForMerges,
-  getDisplayForCell,
   invalidateFormulaSpillAnchorCache,
   invalidateSheetUsedRangeCache,
   materializeSelectionRange,
@@ -74,6 +92,7 @@ import {
   rangeToLabel,
   rangesToLabel,
   refreshChartsForGroupedRanges,
+  showValidationErrorForCell,
   restoreGroupedSheetsAfterFailure,
   updateCellModel,
   updateSelectionUi,
@@ -158,6 +177,7 @@ import {
   normalizedCellDisplayText,
 } from "../workbook/saving-and-export.js";
 import {
+  rebindTableReferences,
   applyTableRangeEditBehaviors,
   copyTableCalculatedColumnFormula,
   copyTableCellFormatting,
@@ -166,6 +186,8 @@ import {
   applyImportedDataValidationDetails,
   refreshImportedTableVisualStyleForTableMutation,
   syncTableColumnNamesFromHeaders,
+  tableHeaderIntersectsRange,
+  intersectsTableHeader,
   tableAutoFilterRange,
   tableRangeEditMayChangeMetadata,
 } from "../workbook/tables-and-validation.js";
@@ -243,7 +265,7 @@ function sourceOffsetForPasteSpecial(rowOffset, colOffset, transpose = false) {
 
 function isBlankClipboardCell(sourceCell) {
   if (!sourceCell) return true;
-  const values = [sourceCell.raw, sourceCell.formula, sourceCell.cached, sourceCell.display];
+  const values = [sourceCell.pasteScalar, sourceCell.raw, sourceCell.formula, sourceCell.cached, sourceCell.display];
   return values.every((value) => value == null || value === "");
 }
 
@@ -254,70 +276,88 @@ function pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, so
     writeClonedClipboardCellContent(sheet, row, col, clipboard, sourceCell, sourceOffset);
     return;
   }
+  const keepBorders = special.mode === "allExceptBorders";
+  const borders = keepBorders ? sheet.cells[cellKey(row, col)]?.borders : null;
   pasteClipboardCellFormat(sheet, row, col, sourceCell);
-  const value = pasteDisplayValueFromClipboardCell(clipboard, sourceCell, sourceOffset.row, sourceOffset.col);
-  const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation);
-  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value);
+  if (keepBorders) ensureCellModel(sheet, row, col).borders = borders || {};
+  const value = pasteScalarFromClipboardCell(sourceCell);
+  const computed = pasteSpecialOperatedValue(sheet, row, col, value, special.operation, special.operands);
+  if (computed.ok) writeCellContent(sheet, sheetId, row, col, computed.value, { literal: true, workbookValue: true, operation: true });
 }
 
 
 
 function pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special) {
-  let content = null;
-  if (special.mode === "values" || special.mode === "valuesNumberFormats") {
-    content = pasteDisplayValueFromClipboardCell(clipboard, sourceCell, sourceOffset.row, sourceOffset.col);
-  } else {
-    content = pasteValueFromClipboardCell(sourceCell, {
-      clipboard,
-      targetRow: row,
-      targetCol: col,
-      sourceOffset,
-    });
+  const valuesOnly = special.mode === "values" || special.mode === "valuesNumberFormats";
+  const content = valuesOnly || special.operation !== "none" ? pasteScalarFromClipboardCell(sourceCell) : pasteValueFromClipboardCell(sourceCell, {
+    clipboard, targetRow: row, targetCol: col, sourceOffset,
+  });
+  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation, special.operands);
+  if (["formulasNumberFormats", "valuesNumberFormats"].includes(special.mode)) {
+    setNumberFormat(ensureCellModel(sheet, row, col), sourceCell?.numFmt);
   }
-  const computed = pasteSpecialOperatedValue(sheet, row, col, content, special.operation);
-  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content);
-  if (["formulas", "formulasNumberFormats", "valuesNumberFormats"].includes(special.mode) && sourceCell?.numFmt) {
-    const targetCell = ensureCellModel(sheet, row, col);
-    targetCell.numFmt = sourceCell.numFmt;
-    storeCellModelForSheet(sheet, cellKey(row, col), targetCell);
+  if (!valuesOnly && !computed.ok && sourceCell?.spillFollower) {
+    // The pasted anchor owns this position. Remove any previous physical
+    // value, but never write to its just-created engine child. The paste
+    // transaction rebuilds the array once the whole block is in place.
+    updateCellModel(sheet, row, col, null);
+    return;
   }
+  writeCellContent(sheet, sheetId, row, col, computed.ok ? computed.value : content, {
+    literal: computed.ok || valuesOnly || !storedFormula(sourceCell),
+    operation: computed.ok,
+    workbookValue: true,
+  });
 }
 
 
 
-function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation) {
+// Capture before changing any cells or formats: a later target can depend
+// on an earlier target, or even on the source of an overlapping paste.
+function pasteOperand(sheet, sheetId, row, col) {
+  const cell = sheet.cells[cellKey(row, col)];
+  if (!cell?.formula && cell?.raw != null) return workbookLiteral(cell);
+  if (cell?.formula && state.model?.calcProperties?.calcMode === "manual" && cell.cached != null)
+    return cell.cached;
+  return formulaScalarValueForCell(sheet, sheetId, row, col);
+}
+
+function snapshotPasteOperands(sheet, range) {
+  const operands = new Map();
+  const sheetId = getSheetId(sheet.name);
+  forEachCellInRange(range, (row, col) => {
+    operands.set(cellKey(row, col), pasteOperand(sheet, sheetId, row, col));
+  });
+  return operands;
+}
+
+function pasteSpecialOperatedValue(sheet, row, col, sourceValue, operation, operands) {
   if (operation === "none") return { ok: false, value: sourceValue };
-  const sourceNumber = pasteSpecialNumericValue(sourceValue);
-  if (!Number.isFinite(sourceNumber)) return { ok: false, value: sourceValue };
-  const targetCell = sheet.cells[cellKey(row, col)];
-  const targetNumber = pasteSpecialNumericValue(targetCell?.raw ?? targetCell?.cached ?? targetCell?.display ?? 0);
-  const base = Number.isFinite(targetNumber) ? targetNumber : 0;
-  if (operation === "add") return { ok: true, value: base + sourceNumber };
-  if (operation === "subtract") return { ok: true, value: base - sourceNumber };
-  if (operation === "multiply") return { ok: true, value: base * sourceNumber };
-  if (operation === "divide") {
-    if (sourceNumber === 0) return { ok: true, value: "#DIV/0!" };
-    return { ok: true, value: base / sourceNumber };
-  }
-  return { ok: false, value: sourceValue };
+  const target = operands ? operands.get(cellKey(row, col)) : pasteOperand(sheet, getSheetId(sheet.name), row, col);
+  const error = errorCode(target) || errorCode(sourceValue);
+  if (error) return { ok: true, value: { error } };
+  const source = pasteSpecialNumericValue(sourceValue);
+  const base = pasteSpecialNumericValue(target);
+  if (!Number.isFinite(source) || !Number.isFinite(base)) return { ok: true, value: { error: "#VALUE!" } };
+  if (operation === "divide" && source === 0) return { ok: true, value: { error: "#DIV/0!" } };
+  const value = operation === "add" ? base + source : operation === "subtract" ? base - source :
+    operation === "multiply" ? base * source : base / source;
+  return { ok: true, value: Number.isFinite(value) ? value : { error: "#NUM!" } };
 }
-
 
 
 function pasteSpecialNumericValue(value) {
+  if (typeof value === "boolean") return Number(value);
   if (typeof value === "number") return value;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return dateToExcelSerial(value);
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const serial = dateToExcelSerial(value);
+    return workbookUses1904DateSystem() ? excelSerial1900To1904(serial) : serial;
+  }
   const text = String(value ?? "").trim();
   if (!text) return 0;
   if (text.startsWith("=")) return Number.NaN;
-  const normalized = text
-    .replace(/[,\s￥¥$€£]/g, "")
-    .replace(/%$/, "");
-  const number = Number(normalized);
-  if (!Number.isFinite(number)) return Number.NaN;
-  return text.endsWith("%") ? number / 100 : number;
+  return numericText(text, state.model?.workbookProperties?.date1904) ?? Number.NaN;
 }
-
 
 
 function pasteClipboardCellAllExceptBorders(sheet, row, col, sourceCell, clipboard = null, sourceOffset = null) {
@@ -353,24 +393,11 @@ function pasteClipboardColumnWidths(sheet, clipboard, startCol, targetColCount, 
 
 
 
-function pasteDisplayValueFromClipboardCell(clipboard, sourceCell, rowOffset, colOffset) {
-  const sourceSheet = state.model?.sheets?.[clipboard.sourceSheetIndex];
-  if (sourceSheet && clipboard.sourceRange) {
-    const display = getDisplayForCell(
-      sourceSheet,
-      getSheetId(sourceSheet.name),
-      clipboard.sourceRange.top + rowOffset - 1,
-      clipboard.sourceRange.left + colOffset - 1,
-    );
-    if (display != null && display !== "") return display;
-  }
-  if (!sourceCell) return null;
-  if (sourceCell.formula || String(sourceCell.raw || "").startsWith("=")) {
-    if (sourceCell.cached != null && sourceCell.cached !== sourceCell.formula) return sourceCell.cached;
-    if (sourceCell.display != null && sourceCell.display !== sourceCell.formula) return sourceCell.display;
-    return null;
-  }
-  return pasteValueFromClipboardCell(sourceCell);
+function pasteScalarFromClipboardCell(cell) {
+  if (!cell) return null;
+  if (Object.hasOwn(cell, "pasteScalar")) return cell.pasteScalar;
+  if (storedFormula(cell)) return cell.cached === cell.formula ? null : cell.cached ?? null;
+  return workbookLiteral(cell) ?? cell.cached ?? null;
 }
 
 
@@ -381,7 +408,11 @@ function pasteClipboardCellFormat(sheet, row, col, sourceCell) {
   target.hasFill = Boolean(sourceCell?.hasFill);
   target.hasFontColor = Boolean(sourceCell?.hasFontColor);
   target.borders = mutableBordersObject(cloneJsonLikeValue(sourceCell?.borders) || {});
-  target.numFmt = sourceCell?.numFmt || "";
+  setNumberFormat(target, sourceCell?.numFmt);
+  for (const key of ["excelNative", "excelDecoration", "excelTextAlignment", "excelFontName"]) {
+    if (sourceCell?.[key]) target[key] = cloneJsonLikeValue(sourceCell[key]);
+    else delete target[key];
+  }
   storeCellModelForSheet(sheet, cellKey(row, col), target);
 }
 
@@ -391,6 +422,7 @@ function pasteClipboardCellComments(sheet, row, col, sourceCell) {
   const target = ensureCellModel(sheet, row, col);
   target.comment = cloneJsonLikeValue(sourceCell?.comment);
   target.note = cloneJsonLikeValue(sourceCell?.note);
+  target.excelNote = cloneJsonLikeValue(sourceCell?.excelNote);
   target.noteVisible = Boolean(sourceCell?.noteVisible);
   storeCellModelForSheet(sheet, cellKey(row, col), target);
 }
@@ -502,7 +534,7 @@ function applyClipboardDimensionsToRange(sheet, clipboard, range) {
     const targetRow = range.top + offset;
     sheet.rows[targetRow - 1] = { ...defaultRowModel(sheet), ...(sheet.rows[targetRow - 1] || {}) };
     sheet.rows[targetRow - 1].height = height;
-    sheet.rows[targetRow - 1].hidden = false;
+    setManualHidden(sheet.rows[targetRow - 1],false);
   });
 }
 
@@ -539,11 +571,13 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
+  if (!prepareCutPaste(clipboard, targetRange, null, entries)) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
+  const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const appliesDimensions = options.applyDimensions === true && !pasteSize.repeating && clipboardHasDimensions(clipboard);
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length || appliesDimensions;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;
@@ -556,6 +590,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     ensureSheetSize(sheet, targetRows, targetCols);
     if (appliesDimensions) applyClipboardDimensionsToRange(sheet, clipboard, range);
     removeIntersectingMerges(sheet, targetRange);
+    const restoreLocks = retainRangeLocks(sheet, targetRange);
     clearCellsInRange(sheet, targetRange);
     const entriesByOffset = new Map(entries.map((sourceCell) => [cellKey(sourceCell.row, sourceCell.col), sourceCell]));
     for (let rowOffset = 1; rowOffset <= pasteSize.targetRowCount; rowOffset += 1) {
@@ -568,6 +603,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
         changed += 1;
       }
     }
+    restoreLocks();
     if (!pasteSize.repeating) clipboard.merges?.forEach((merge) => {
       sheet.merges.push({
         top: range.top + merge.top - 1,
@@ -576,7 +612,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
         right: range.left + merge.right - 1,
       });
     });
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
     clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -590,6 +626,7 @@ function pasteInternalClipboardAtRange(range, options = {}) {
     pushHistory(usesSheetHistory
       ? {
           sheetIndex: state.activeSheetIndex,
+          ...(namesBefore && { definedNamesBefore: namesBefore, definedNamesAfter: structuredClone(state.model.definedNames || []) }),
           ...(sheetsBefore?.length
             ? { sheetsBefore, sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)) }
             : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
@@ -645,10 +682,12 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
     assumeNonEmpty: hasClipboardContent,
     assumeFormula: clipboardHasFormula(clipboard),
   });
+  if (!prepareCutPaste(clipboard, targetRange, { mode: "values", operation: "none" })) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
+  const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || cutSheetIndexes.length;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;
@@ -670,11 +709,11 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
           targetRow: row,
           targetCol: col,
           sourceOffset,
-        }));
+        }), { literal: !storedFormula(sourceCell), workbookValue: true });
         changed += 1;
       }
     }
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
     clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -693,6 +732,7 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
     pushHistory(usesSheetHistory
       ? {
           sheetIndex: state.activeSheetIndex,
+          ...(namesBefore && { definedNamesBefore: namesBefore, definedNamesAfter: structuredClone(state.model.definedNames || []) }),
           ...(sheetsBefore?.length
             ? { sheetsBefore, sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)) }
             : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
@@ -722,16 +762,10 @@ function pasteInternalClipboardValuesAtRange(range, clipboard) {
 
 
 function pasteValueFromClipboardCell(sourceCell, context = {}) {
-  if (!sourceCell) return null;
+  if (!sourceCell || sourceCell.spillFollower) return null;
   const formula = shiftedClipboardFormulaForTarget(sourceCell, context);
   if (formula) return formula;
-  if (typeof sourceCell.raw === "string" && sourceCell.raw.trim().startsWith("=")) {
-    return shiftedClipboardFormulaTextForTarget(sourceCell.raw, context);
-  }
-  if (sourceCell.raw != null) return sourceCell.raw;
-  if (sourceCell.cached != null) return sourceCell.cached;
-  if (sourceCell.display != null && sourceCell.display !== "") return sourceCell.display;
-  return null;
+  return pasteScalarFromClipboardCell(sourceCell);
 }
 
 
@@ -747,24 +781,34 @@ function writeClonedClipboardCellContent(sheet, row, col, clipboard, sourceCell,
 
 
 
+// Copying content on a protected sheet must not copy permissions, including
+// on cells that are currently editable via a password grant.
+function retainRangeLocks(sheet, range) {
+  if (!sheet.protection?.enabled) return () => {};
+  const previous = new Map();
+  forEachCellInRange(range, (row, col) => {
+    const key = cellKey(row, col);
+    const protection = sheet.cells?.[key]?.protection;
+    if (protection) previous.set(key, protection);
+  });
+  return () => forEachCellInRange(range, (row, col) => {
+    const key = cellKey(row, col);
+    if (previous.has(key)) ensureCellModel(sheet, row, col).protection = previous.get(key);
+    else if (sheet.cells?.[key]) delete sheet.cells[key].protection;
+  });
+}
+
 function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
   const key = cellKey(row, col);
   if (sourceCell) {
     const nextCell = cloneCellModel(sourceCell);
     const formula = shiftedClipboardFormulaForTarget(nextCell, context);
     if (formula) {
+      if (context.clipboard) planFormula(nextCell, formula);
       nextCell.formula = formula;
       nextCell.raw = formula;
       nextCell.cached = null;
       nextCell.display = "";
-    } else if (typeof nextCell.raw === "string" && nextCell.raw.trim().startsWith("=")) {
-      const shiftedRaw = shiftedClipboardFormulaTextForTarget(nextCell.raw, context);
-      if (shiftedRaw !== nextCell.raw) {
-        nextCell.raw = shiftedRaw;
-        nextCell.formula = shiftedRaw;
-        nextCell.cached = null;
-        nextCell.display = "";
-      }
     }
     nextCell.row = row;
     nextCell.col = col;
@@ -777,9 +821,7 @@ function writeClonedCellContent(sheet, row, col, sourceCell, context = {}) {
 
 
 function shiftedClipboardFormulaForTarget(sourceCell, context = {}) {
-  const formula = typeof sourceCell?.formula === "string" && sourceCell.formula.trim().startsWith("=")
-    ? sourceCell.formula
-    : "";
+  const formula = storedFormula(sourceCell);
   return formula ? shiftedClipboardFormulaTextForTarget(formula, context) : "";
 }
 
@@ -789,7 +831,7 @@ function shiftedClipboardFormulaTextForTarget(formula, context = {}) {
   const text = String(formula || "");
   if (!text.trim().startsWith("=")) return text;
   if (context.clipboard?.mode === "cut" || context.clipboard?.cut === true) return text;
-  const offset = clipboardFormulaPasteOffset(context);
+  const offset = context.referenceOffset ?? clipboardFormulaPasteOffset(context);
   if (!offset || (!offset.rowOffset && !offset.colOffset)) return text;
   return shiftFormulaReferences(text, offset.rowOffset, offset.colOffset);
 }
@@ -814,11 +856,7 @@ function clipboardFormulaPasteOffset(context = {}) {
 
 function pasteTextAtRange(text, range) {
   const sheet = activeSheet();
-  const rows = String(text ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((line) => line.split("\t"));
+  const rows = clipboardRows(text);
   let changed = 0;
   const targetRows = range.top + rows.length - 1;
   const targetCols = range.left + Math.max(...rows.map((row) => row.length), 1) - 1;
@@ -827,6 +865,21 @@ function pasteTextAtRange(text, range) {
     { sheetIndex: state.activeSheetIndex, row: targetRows, col: targetCols },
   );
   if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け")) return;
+  // Plain text keeps destination rules. Check the entire paste before
+  // growing the grid or committing any cells from a rejected rectangle.
+  for (const [dy, values] of rows.entries()) {
+    for (const [dx, value] of values.entries()) {
+      const row = range.top + dy, col = range.left + dx;
+      const rule = sheet.cells[cellKey(row, col)]?.validation;
+      if (!rule || (rule.errorStyle && rule.errorStyle !== "stop")) continue;
+      const input = prepareCellInput(sheet, row, col, value, { preserveWhitespace: true });
+      const result = validateCellInput(sheet, row, col, input.content);
+      if (!result.valid) {
+        showValidationErrorForCell(row, col, input.content, result);
+        return;
+      }
+    }
+  }
   const hasPastedContent = rows.some((values) => values.some((value) => String(value ?? "") !== ""));
   const hasPastedFormula = rows.some((values) => values.some((value) => String(value ?? "").trim().startsWith("=")));
   const tableEditCandidate = tableRangeEditMayChangeMetadata(sheet, targetRange, {
@@ -834,7 +887,7 @@ function pasteTextAtRange(text, range) {
     assumeFormula: hasPastedFormula,
   });
   const sheetBefore = tableEditCandidate ? captureSheetForHistory(sheet) : null;
-  const sheetsBefore = tableEditCandidate ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index)) : null;
+  const sheetsBefore = tableEditCandidate ? captureTableEditHistory() : null;
   const before = captureCellsForHistory(sheet, targetRange);
 
   try {
@@ -844,7 +897,8 @@ function pasteTextAtRange(text, range) {
       values.forEach((value, colOffset) => {
         const row = range.top + rowOffset;
         const col = range.left + colOffset;
-        writeCellContent(sheet, sheetId, row, col, coerceUserInput(value));
+        const input = prepareCellInput(sheet, row, col, value, { preserveWhitespace: true });
+        writeCellContent(sheet, sheetId, row, col, input.content, input.options);
         changed += 1;
       });
     });
@@ -892,6 +946,29 @@ function pasteTextAtRange(text, range) {
 
 
 
+// A cell shift affects the entire tail of its band, even when the
+// selection itself is above or to the left of the table. Preflight every
+// selected sheet before changing cells, dependencies or history.
+function splitsTable(shift) {
+  if (!shift) return false;
+  const { band, axis, start, targetSheetIndex } = shift;
+  const rows = axis === "row";
+  const tables = state.model.sheets[targetSheetIndex]?.tables || [];
+  if (rows && shift.action === "delete" && tables.some(({ range: r, showHeaderRow }) =>
+    r && showHeaderRow !== false && start <= r.top && start + shift.amount > r.top &&
+    start + shift.amount <= r.bottom && coversBand(shift, r))) {
+    showMessageBox("テーブルの見出し行だけを削除できません。", { title: "Cht WebSheet" });
+    return true;
+  }
+  if (!band) return false;
+  const split = tables.some(({ range }) => range && !coversBand(shift, range) &&
+    (rows ? range.bottom : range.right) >= start &&
+    (rows ? range.left : range.top) <= band.high &&
+    (rows ? range.right : range.bottom) >= band.low);
+  if (split) showMessageBox("テーブルの一部だけを移動できません。行全体または列全体を選択してください。", { title: "Cht WebSheet" });
+  return split;
+}
+
 function applyCellStructureOperation(kind, option, range) {
   if (!range || range.sheetIndex !== state.activeSheetIndex) return false;
   const sheet = activeSheet();
@@ -901,6 +978,7 @@ function applyCellStructureOperation(kind, option, range) {
   if (!ensureStructureAllowedForProtection(kind, option)) return false;
 
   const referenceShift = structureReferenceShiftForOperation(kind, option, normalizedRange);
+  if (splitsTable(referenceShift)) return false;
   const affectedSheetIndexes = referenceShift ? state.model.sheets.map((_item, index) => index) : null;
   const sheetsBefore = affectedSheetIndexes ? captureSheetsForHistory(affectedSheetIndexes) : null;
   const definedNamesBefore = referenceShift ? cloneDefinedNames(state.model.definedNames) : null;
@@ -982,6 +1060,7 @@ function applyCellStructureOperationToSheetGroup(kind, option, range) {
   const referenceShifts = items
     .map((item) => structureReferenceShiftForOperation(kind, option, item.range, item.sheetIndex))
     .filter(Boolean);
+  if (referenceShifts.some(splitsTable)) return true;
   const affectedSheetIndexes = referenceShifts.length
     ? state.model.sheets.map((_item, index) => index)
     : items.map((item) => item.sheetIndex);
@@ -1104,6 +1183,7 @@ function insertCellsShiftRight(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, right: oldColCount + amount });
   shiftDeferredValidations(sheet, "col", range.left, amount, "insert", range.top, range.bottom);
+  shiftTablesForColumns(sheet, range.left, amount, "insert", {low:range.top, high:range.bottom});
 }
 
 
@@ -1122,6 +1202,7 @@ function insertCellsShiftDown(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, bottom: oldRowCount + amount });
   shiftDeferredValidations(sheet, "row", range.top, amount, "insert", range.left, range.right);
+  shiftTablesForRows(sheet, range.top, amount, "insert", {low:range.left, high:range.right});
 }
 
 
@@ -1139,6 +1220,7 @@ function deleteCellsShiftLeft(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, right: oldColCount });
   shiftDeferredValidations(sheet, "col", range.left, amount, "delete", range.top, range.bottom);
+  shiftTablesForColumns(sheet, range.left, amount, "delete", {low:range.top, high:range.bottom});
 }
 
 
@@ -1156,11 +1238,13 @@ function deleteCellsShiftUp(sheet, range) {
   }
   removeIntersectingMerges(sheet, { ...range, bottom: oldRowCount });
   shiftDeferredValidations(sheet, "row", range.top, amount, "delete", range.left, range.right);
+  shiftTablesForRows(sheet, range.top, amount, "delete", {low:range.left, high:range.right});
 }
 
 
 
 function insertEntireRows(sheet, startRow, amount) {
+  shiftInkAnchors(sheet, "row", startRow, amount);
   const oldRowCount = sheet.rowCount;
   const colCount = sheet.colCount;
   ensureSheetSize(sheet, oldRowCount + amount, colCount, { shiftingCells: true });
@@ -1186,6 +1270,7 @@ function insertEntireRows(sheet, startRow, amount) {
 
 
 function insertEntireColumns(sheet, startCol, amount) {
+  shiftInkAnchors(sheet, "col", startCol, amount);
   const oldColCount = sheet.colCount;
   const rowCount = sheet.rowCount;
   ensureSheetSize(sheet, rowCount, oldColCount + amount, { shiftingCells: true });
@@ -1215,6 +1300,7 @@ function deleteEntireRows(sheet, startRow, amount) {
   const colCount = sheet.colCount;
   const endRow = Math.min(oldRowCount, startRow + amount - 1);
   const actualAmount = endRow - startRow + 1;
+  shiftInkAnchors(sheet, "row", startRow, -actualAmount);
   for (let row = startRow; row <= oldRowCount - actualAmount; row += 1) {
     for (let col = 1; col <= colCount; col += 1) {
       writeClonedCellContent(sheet, row, col, cloneCellModel(sheet.cells[cellKey(row + actualAmount, col)] || null));
@@ -1241,6 +1327,7 @@ function deleteEntireColumns(sheet, startCol, amount) {
   const rowCount = sheet.rowCount;
   const endCol = Math.min(oldColCount, startCol + amount - 1);
   const actualAmount = endCol - startCol + 1;
+  shiftInkAnchors(sheet, "col", startCol, -actualAmount);
   for (let col = startCol; col <= oldColCount - actualAmount; col += 1) {
     for (let row = 1; row <= rowCount; row += 1) {
       writeClonedCellContent(sheet, row, col, cloneCellModel(sheet.cells[cellKey(row, col + actualAmount)] || null));
@@ -1327,8 +1414,22 @@ function shiftMergesForColumnDelete(sheet, startCol, amount) {
 
 
 function shiftDeferredValidations(sheet, axis, start, amount, action, bandStart = 1, bandEnd = Infinity) {
-  if (!sheet.deferredDataValidations?.length) return;
   const rows = axis === "row";
+  // Inserting inside a continuous validation region extends it. Compare
+  // both sides *including the shared formula anchor* before moving anchors.
+  if (action === "insert" && start > 1) {
+    const end = Math.min(bandEnd, rows ? sheet.colCount : sheet.rowCount);
+    for (let cross = bandStart; cross <= end; cross++) {
+      const at = i => sheet.cells[cellKey(rows ? i : cross, rows ? cross : i)]?.validation;
+      const rule = at(start - 1);
+      if (!rule || JSON.stringify(rule) !== JSON.stringify(at(start + amount))) continue;
+      for (let i = start; i < start + amount; i++) {
+        const cell = ensureCellModel(sheet, rows ? i : cross, rows ? cross : i);
+        cell.validation ??= cloneJsonLikeValue(rule);
+      }
+    }
+  }
+  if (!sheet.deferredDataValidations?.length) return;
   const low = rows ? "left" : "top";
   const high = rows ? "right" : "bottom";
   const shift = rows ? shiftRangeRows : shiftRangeColumns;
@@ -1379,6 +1480,7 @@ function shiftStyleRangesForColumns(sheet, startCol, amount, action) {
 function shiftImagesForRows(sheet, startRow, amount, action) {
   const zeroBasedStart = startRow - 1;
   (sheet.images || []).forEach((image) => {
+    if (image.editAs === "absolute") return;
     shiftImageAnchor(image.tl, "row", zeroBasedStart, amount, action);
     shiftImageAnchor(image.br, "row", zeroBasedStart, amount, action);
   });
@@ -1389,6 +1491,7 @@ function shiftImagesForRows(sheet, startRow, amount, action) {
 function shiftImagesForColumns(sheet, startCol, amount, action) {
   const zeroBasedStart = startCol - 1;
   (sheet.images || []).forEach((image) => {
+    if (image.editAs === "absolute") return;
     shiftImageAnchor(image.tl, "col", zeroBasedStart, amount, action);
     shiftImageAnchor(image.br, "col", zeroBasedStart, amount, action);
   });
@@ -1396,14 +1499,20 @@ function shiftImagesForColumns(sheet, startCol, amount, action) {
 
 
 
-function shiftTablesForRows(sheet, startRow, amount, action) {
+function shiftTablesForRows(sheet, startRow, amount, action, band = null) {
+  const affected = range => coversBand({ band, axis: "row" }, range);
+  shiftQueryOutputs(sheet, (range, ...args) => affected(range) ? shiftRangeRows(range, ...args) : range, startRow, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {
       const oldRange = table.range;
+      if (!affected(oldRange)) return table;
       const nextRange = shiftRangeRows(oldRange, startRow, amount, action);
-      if (!nextRange) return null;
-      const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
+      checkReportDestination(table,nextRange);
+      if (!nextRange) rebindTableReferences(sheet, table, { destroyed: true });
+      if (!nextRange) { rebindTableControls(table,null); return null; }
+      const resized = action === "delete" ? deleteTableRows(table, startRow, amount, shiftFormulaReferences) : table;
+      const nextTable = { ...resized, range: nextRange, ref: rangeToLabel(nextRange) };
       if (table.autoFilterState?.range) {
         const nextFilterRange = shiftRangeRows(table.autoFilterState.range, startRow, amount, action);
         nextTable.autoFilterState = {
@@ -1441,7 +1550,7 @@ function initializeInsertedTableRowsForRowInsert(sheet, table, oldRange, startRo
         copyTableCellFormatting(sheet, sourceRow, col, row, col);
       }
       for (let col = table.range.left; col <= table.range.right; col += 1) {
-        copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col);
+        copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col, { oldRange, startRow, amount });
       }
     }
   }
@@ -1476,13 +1585,22 @@ function copyTableRowMetrics(sheet, sourceRow, targetRow) {
 
 
 
-function shiftTablesForColumns(sheet, startCol, amount, action) {
+function shiftTablesForColumns(sheet, startCol, amount, action, band = null) {
+  const affected = range => coversBand({ band, axis: "col" }, range);
+  shiftQueryOutputs(sheet, (range, ...args) => affected(range) ? shiftRangeColumns(range, ...args) : range, startCol, amount, action);
   if (!sheet?.tables?.length) return;
   sheet.tables = sheet.tables
     .map((table) => {
       const oldRange = table.range;
+      if (!affected(oldRange)) return table;
       const nextRange = shiftRangeColumns(oldRange, startCol, amount, action);
-      if (!nextRange) return null;
+      checkReportDestination(table,nextRange);
+      if (action === "delete") {
+        const removed = (table.columns || []).filter((_,i) =>
+          oldRange.left + i >= startCol && oldRange.left + i < startCol + amount).map(c => c.name);
+        if (!nextRange || removed.length) rebindTableReferences(sheet, table, { removed, destroyed: !nextRange });
+      }
+      if (!nextRange) { rebindTableControls(table,null); return null; }
       const nextTable = { ...table, range: nextRange, ref: rangeToLabel(nextRange) };
       if (action === "insert" && oldRange && startCol > oldRange.left && startCol <= oldRange.right) {
         nextTable.columns = insertTableColumnMetadata(table.columns, startCol - oldRange.left, amount);
@@ -1501,6 +1619,7 @@ function shiftTablesForColumns(sheet, startCol, amount, action) {
         };
       }
       ensureTableColumnMetadata(sheet, nextTable);
+      rebindTableControls(table,nextTable);
       if (action === "insert") {
         initializeInsertedTableColumnsForColumnInsert(sheet, nextTable, oldRange, startCol, amount);
       } else if (tableStructureChangeTouchesColumns(oldRange, startCol, amount)) {
@@ -1642,8 +1761,9 @@ function tableStructureChangeTouchesColumns(range, startCol, amount) {
 
 function insertTableColumnMetadata(columns, offset, amount) {
   const next = Array.isArray(columns) ? columns.map((column) => ({ ...column })) : [];
+  const maxId = next.reduce((max,c)=>Math.max(max,Number(c.id)||0), next.length);
   const inserts = Array.from({ length: amount }, (_item, index) => ({
-    id: String(next.length + index + 1),
+    id: String(maxId + index + 1),
     name: `Column${offset + index + 1}`,
   }));
   next.splice(Math.max(0, offset), 0, ...inserts);
@@ -1836,16 +1956,16 @@ function shiftRangeColumns(range, startCol, amount, action) {
 
 
 function shiftImageAnchor(anchor, axis, start, amount, action) {
-  if (!anchor || !Number.isFinite(Number(anchor[axis]))) return;
-  if (action === "insert") {
-    if (anchor[axis] >= start) anchor[axis] += amount;
-  } else if (anchor[axis] >= start + amount) {
-    anchor[axis] -= amount;
-  } else if (anchor[axis] >= start) {
-    anchor[axis] = start;
-  }
-  const nativeKey = axis === "row" ? "nativeRow" : "nativeCol";
-  if (Number.isFinite(Number(anchor[nativeKey]))) anchor[nativeKey] = Math.max(0, Math.floor(anchor[axis]));
+  if (!anchor) return;
+  const key = axis === "row" ? "nativeRow" : "nativeCol";
+  const native = Number.isFinite(anchor[key]);
+  const value = native ? anchor[key] : Number(anchor[axis]);
+  if (!Number.isFinite(value) || value < start) return;
+  const clipped = action !== "insert" && value < start + amount;
+  const offset = action === "insert" ? amount : -amount;
+  if (native) anchor[key] = clipped ? start : value + offset;
+  if (clipped) anchor[key + "Off"] = 0;
+  if (Number.isFinite(anchor[axis])) anchor[axis] = clipped ? start : anchor[axis] + offset;
 }
 
 
@@ -1872,9 +1992,34 @@ function syncHfDataFromCells(sheet) {
 
 
 
+// Writing or clearing a header is a rename. Include names and dependent sheets
+// in the same undo entry, but only regenerate headers within the write ranges.
+function tableHeaderWritePlan(items, mode = "contents") {
+  if (mode !== "contents" && mode !== "all") return null;
+  const edits = items.filter(({ sheet, ranges }) => ranges.some(r => tableHeaderIntersectsRange(sheet, r)));
+  if (!edits.length) return null;
+  const definedNamesBefore = cloneDefinedNames(state.model.definedNames);
+  return {
+    indexes: state.model.sheets.map((_, i) => i),
+    restore() { state.model.definedNames = definedNamesBefore; },
+    apply() {
+      for (const { sheet, ranges } of edits) {
+        for (const table of sheet.tables) {
+          if (!ranges.some(r => intersectsTableHeader(table, r))) continue;
+          syncTableColumnNamesFromHeaders(sheet, table, ranges);
+        }
+      }
+      return { definedNamesBefore, definedNamesAfter: cloneDefinedNames(state.model.definedNames) };
+    },
+  };
+}
+
 function clearSelectionContentsForSheetGroup(label = "クリア") {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1) return false;
+  if (!sheetIndexes.length) {
+    if (!activeSelectionRanges().some(r => tableHeaderIntersectsRange(activeSheet(), r))) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const range = activeSelectionRange();
   const sourceRanges = activeSelectionRanges();
   if (!range || !sourceRanges.length) return false;
@@ -1888,15 +2033,19 @@ function clearSelectionContentsForSheetGroup(label = "クリア") {
     if (cells.length) items.push({ sheetIndex, sheet, sheetId: getSheetId(sheet.name), targetRanges, ranges: targetRanges, cells });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
       item.cells.forEach(({ row, col }) => writeCellContent(item.sheet, item.sheetId, row, col, null));
     });
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshChartsForGroupedRanges(items);
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore: range,
@@ -1912,6 +2061,7 @@ function clearSelectionContentsForSheetGroup(label = "クリア") {
     setStatus(`${sheetIndexes.length} 個のシートで ${cellCount} 個のセルをクリアしました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`クリアに失敗しました：${error.message || error}`);
   }
@@ -2010,12 +2160,19 @@ function captureCellsForHistoryRanges(sheet, ranges) {
 
 
 
+// Structured edits can also change workbook- and sheet-scoped names.
+const tableNamesSnapshot = Symbol("table dependencies");
 function captureSheetForHistory(sheet) {
   return {
+    ...(sheet.tables?.length && state.model?.definedNames?.length && {
+      [tableNamesSnapshot]: cloneDefinedNames(state.model.definedNames),
+    }),
+    pivotIdentity: cloneJsonLikeValue(sheet.pivotIdentity),
     name: sheet.name,
     state: sheet.state || "visible",
     tabColor: sheet.tabColor || "",
     chartSheet: sheet.chartSheet === true,
+    nativeChartSheet: cloneJsonLikeValue(sheet.nativeChartSheet),
     sheetKind: normalizeSheetKind(sheet.sheetKind, sheet),
     specialSheet: cloneJsonLikeValue(sheet.specialSheet),
     macroSheet: sheet.macroSheet === true,
@@ -2049,19 +2206,22 @@ function captureSheetForHistory(sheet) {
     sheetViews: cloneJsonLikeValue(sheet.sheetViews),
     activeSheetViewId: sheet.activeSheetViewId || null,
     codeModule: cloneJsonLikeValue(sheet.codeModule),
+    excelConditions: cloneJsonLikeValue(sheet.excelConditions || []),
     formulaAudits: cloneJsonLikeValue(sheet.formulaAudits),
     pageLayout: cloneJsonLikeValue(sheet.pageLayout),
     rows: (sheet.rows || []).map((row) => ({ ...row })),
     columns: (sheet.columns || []).map((column) => ({ ...column })),
     merges: cloneMerges(sheet.merges),
     images: cloneImages(sheet.images),
-    inkStrokes: cloneInkStrokes(sheet.inkStrokes),
+    inkStrokes: sheetInkStrokes(sheet),
     tables: cloneTables(sheet.tables),
     queries: cloneJsonLikeValue(sheet.queries),
     autoFilter: cloneJsonLikeValue(sheet.autoFilter),
     sortState: cloneJsonLikeValue(sheet.sortState),
     headerFooter: cloneJsonLikeValue(sheet.headerFooter),
     protection: cloneJsonLikeValue(sheet.protection),
+    excelMetadata: cloneJsonLikeValue(sheet.excelMetadata),
+    excelEditRanges: cloneJsonLikeValue(sheet.excelEditRanges),
     cells: Object.fromEntries(Object.entries(sheet.cells || {}).map(([key, cell]) => [key, cloneCellModel(cell)])),
     deferredDataValidations: cloneJsonLikeValue(sheet.deferredDataValidations || []),
     styleRanges: cloneJsonLikeValue(sheet.styleRanges || []),
@@ -2072,11 +2232,14 @@ function captureSheetForHistory(sheet) {
 
 
 function restoreSheetFromHistory(sheet, snapshot) {
+  if (snapshot?.[tableNamesSnapshot]) state.model.definedNames = cloneDefinedNames(snapshot[tableNamesSnapshot]);
   if (!snapshot) return;
   if (snapshot.name != null) sheet.name = snapshot.name;
+  sheet.pivotIdentity = cloneJsonLikeValue(snapshot.pivotIdentity);
   sheet.state = snapshot.state || "visible";
   sheet.tabColor = snapshot.tabColor || "";
   sheet.chartSheet = snapshot.chartSheet === true;
+  sheet.nativeChartSheet = cloneJsonLikeValue(snapshot.nativeChartSheet);
   sheet.sheetKind = normalizeSheetKind(snapshot.sheetKind, snapshot);
   sheet.specialSheet = normalizeSpecialSheetDescriptor(snapshot.specialSheet, sheet);
   sheet.macroSheet = sheet.sheetKind === "macro" || sheet.sheetKind === "intlMacro" || snapshot.macroSheet === true;
@@ -2110,6 +2273,7 @@ function restoreSheetFromHistory(sheet, snapshot) {
   sheet.sheetViews = Array.isArray(snapshot.sheetViews) ? snapshot.sheetViews.map(normalizeSheetView).filter(Boolean) : [];
   sheet.activeSheetViewId = sheet.sheetViews.some((view) => view.id === snapshot.activeSheetViewId) ? snapshot.activeSheetViewId : null;
   sheet.codeModule = normalizeSheetCodeModule(snapshot.codeModule, sheet);
+  if (snapshot.excelConditions) sheet.excelConditions = cloneJsonLikeValue(snapshot.excelConditions);
   sheet.formulaAudits = cloneJsonLikeValue(snapshot.formulaAudits) || { precedents: [], dependents: [] };
   sheet.pageLayout = normalizedPageLayoutSettings(snapshot.pageLayout, sheet);
   sheet.rows = (snapshot.rows || []).map((row) => ({ ...row }));
@@ -2123,6 +2287,10 @@ function restoreSheetFromHistory(sheet, snapshot) {
   sheet.sortState = cloneJsonLikeValue(snapshot.sortState);
   sheet.headerFooter = normalizedHeaderFooterSettings(snapshot.headerFooter, sheet.pageLayout);
   sheet.protection = cloneJsonLikeValue(snapshot.protection);
+  sheet.excelMetadata = cloneJsonLikeValue(snapshot.excelMetadata);
+  if (JSON.stringify(sheet.excelEditRanges) !== JSON.stringify(snapshot.excelEditRanges)) {
+    sheet.excelEditRanges = cloneJsonLikeValue(snapshot.excelEditRanges);
+  }
   sheet.deferredDataValidations = cloneJsonLikeValue(snapshot.deferredDataValidations || []);
   sheet.styleRanges = cloneJsonLikeValue(snapshot.styleRanges || []);
   normalizeSheetStyleRanges(sheet);
@@ -2139,6 +2307,14 @@ function restoreSheetFromHistory(sheet, snapshot) {
 }
 
 
+
+const tableNameSnapshots = new WeakMap();
+
+function captureTableEditHistory() {
+  const sheets = captureSheetsForHistory(state.model.sheets.map((_, index) => index));
+  if (state.model.definedNames?.length) tableNameSnapshots.set(sheets, cloneDefinedNames(state.model.definedNames));
+  return sheets;
+}
 
 function captureSheetsForHistory(sheetIndexes) {
   const indexes = [...new Set((sheetIndexes || []).map((index) => Number(index)).filter((index) => state.model?.sheets?.[index]))];
@@ -2178,13 +2354,19 @@ function cloneCellModel(cell) {
     row: cell.row,
     col: cell.col,
     ...(cell.semantic ? { semantic: cloneJsonLikeValue(cell.semantic) } : {}),
+    ...(cell[editIntent] && { [editIntent]: cell[editIntent] }),
+    ...(cell.inferredFormat && { inferredFormat: cell.inferredFormat }),
     raw: cloneCellScalarValue(cell.raw),
+    ...(cell.protection && { protection: { ...cell.protection } }),
     formula: cell.formula ?? null,
     cached: cloneCellScalarValue(cell.cached),
     display: cell.display ?? "",
     hyperlink: cloneJsonLikeValue(cell.hyperlink),
     comment: cloneJsonLikeValue(cell.comment),
     note: cloneJsonLikeValue(cell.note),
+    ...(cell.excelNote && { excelNote: cloneJsonLikeValue(cell.excelNote) }),
+    ...(cell.excelValue && { excelValue: cloneJsonLikeValue(cell.excelValue) }),
+    ...(cell.excelFeature && { excelFeature: cell.excelFeature, excelCheckbox: cell.excelCheckbox }),
     noteVisible: Boolean(cell.noteVisible),
     validation: cloneJsonLikeValue(cell.validation),
     sparkline: cloneJsonLikeValue(cell.sparkline),
@@ -2192,6 +2374,15 @@ function cloneCellModel(cell) {
     quickAnalysisIcon: cloneJsonLikeValue(cell.quickAnalysisIcon),
     quickAnalysisStyle: cloneJsonLikeValue(cell.quickAnalysisStyle),
     dataTableFormula: cell.dataTableFormula || "",
+    ...(cell.excelFontName ? { excelFontName: cell.excelFontName } : {}),
+    ...(cell.excelNative && { excelNative: cloneJsonLikeValue(cell.excelNative) }),
+    ...(cell.excelDecoration && { excelDecoration: cloneJsonLikeValue(cell.excelDecoration) }),
+    ...(cell.excelLink && { excelLink: cloneJsonLikeValue(cell.excelLink) }),
+    ...(cell.hostFormula && { hostFormula: cell.hostFormula }),
+    ...(cell.excelSerial && { excelSerial: cloneJsonLikeValue(cell.excelSerial) }),
+    ...(cell.excelImplicitAxis && { excelImplicitAxis: true }),
+    ...(cell.excelArray && { excelArray: cloneJsonLikeValue(cell.excelArray) }),
+    ...(cell.excelTextAlignment ? { excelTextAlignment: cloneJsonLikeValue(cell.excelTextAlignment) } : {}),
     richText: cloneJsonLikeValue(cell.richText),
     phonetics: cloneJsonLikeValue(cell.phonetics),
     phoneticProperties: cloneJsonLikeValue(cell.phoneticProperties),
@@ -2251,7 +2442,9 @@ function normalizeInkStrokes(strokes) {
         }))
         .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
       if (points.length < 2) return null;
+      const cellAnchor = copyInkAnchor(stroke.cellAnchor);
       return {
+        ...(cellAnchor && { cellAnchor }),
         id: String(stroke?.id || `ink-${Date.now()}-${index}`),
         name: String(stroke?.name || stroke?.label || "インク"),
         tool: String(stroke?.tool || "pen"),
@@ -2262,6 +2455,12 @@ function normalizeInkStrokes(strokes) {
       };
     })
     .filter(Boolean);
+}
+
+
+
+function sheetInkStrokes(sheet) {
+  return positionedInk(sheet, normalizeInkStrokes(sheet?.inkStrokes));
 }
 
 
@@ -2278,6 +2477,8 @@ function cloneInkStrokes(strokes) {
 function cloneTables(tables) {
   return (tables || []).map((table) => ({
     ...table,
+    ...(table.tableSlicers ? { tableSlicers: cloneJsonLikeValue(table.tableSlicers) } : {}),
+    ...(table.pivotSource ? { pivotSource: cloneJsonLikeValue(table.pivotSource), pivotLayout: cloneJsonLikeValue(table.pivotLayout) } : {}),
     range: table.range ? { ...table.range } : null,
     styleInfo: table.styleInfo ? { ...table.styleInfo } : table.styleInfo,
     columns: Array.isArray(table.columns) ? table.columns.map((column) => ({ ...column })) : table.columns,
@@ -2375,7 +2576,10 @@ function sheetStyleRangeCell(sheet, row, col) {
   const safeRow = Math.max(1, Math.floor(Number(row) || 0));
   const safeCol = Math.max(1, Math.floor(Number(col) || 0));
   const ranges = sheetStyleRangesForRow(sheet, safeRow);
-  if (!ranges.length) return null;
+  // Compacted ranges represent complete cell styles. A missing flag in
+  // such a style (e.g. wrapText) deliberately overrides a column default.
+  const fallback = () => sheet.cells?.[cellKey(safeRow, safeCol)] ? null : inheritedCell(sheet, safeRow, safeCol);
+  if (!ranges.length) return fallback();
   let css = null;
   let borders = null;
   let hasFill = false;
@@ -2387,7 +2591,7 @@ function sheetStyleRangeCell(sheet, row, col) {
     if (range.hasFill || range.css?.backgroundColor) hasFill = true;
     if (range.hasFontColor) hasFontColor = true;
   });
-  if (!css && !borders && !hasFill && !hasFontColor) return null;
+  if (!css && !borders && !hasFill && !hasFontColor) return fallback();
   const cell = { row: safeRow, col: safeCol };
   if (css) cell.css = internCssObject(css);
   if (borders) cell.borders = internBordersObject(borders);
@@ -2672,6 +2876,7 @@ function internCellModelStylesForSheet(sheet, cell) {
 function storeCellModelForSheet(sheet, key, cell) {
   const previousFormula = sheet?.cells?.[key]?.formula || null;
   const nextCell = internCellModelStylesForSheet(sheet, cell);
+  if (nextCell?.[editIntent]) checkEdit(nextCell, workbookLiteral);
   invalidateSheetUsedRangeCache(sheet);
   if (!isPersistentCell(nextCell)) {
     if (previousFormula) invalidateFormulaSpillAnchorCache(sheet);
@@ -2718,9 +2923,11 @@ function compactCellModelForStorage(cell) {
 
   if (storedRaw != null) compact.raw = storedRaw;
   if (formula) compact.formula = formula;
+  if (cell[editIntent]) compact[editIntent] = cell[editIntent];
   if (storedCached != null) compact.cached = storedCached;
   if (numFmt) compact.numFmt = numFmt;
   if (cell.semantic) compact.semantic = cloneJsonLikeValue(cell.semantic);
+  if (numFmt && cell.inferredFormat === numFmt) compact.inferredFormat = numFmt;
 
   const display = cellDisplayForStorage(cell, storedRaw, formula, storedCached, numFmt);
   if (display && display !== implicitCellDisplayText({ raw: storedRaw, formula, cached: storedCached, numFmt })) compact.display = display;
@@ -2729,11 +2936,22 @@ function compactCellModelForStorage(cell) {
   if (cell.note) compact.note = cloneJsonLikeValue(cell.note);
   if (cell.noteVisible) compact.noteVisible = true;
   if (cell.validation) compact.validation = cloneJsonLikeValue(cell.validation);
+  for(const key of ["excelNote","excelValue","excelFeature","excelCheckbox"]) if(cell[key]) compact[key]=cloneJsonLikeValue(cell[key]);
   if (cell.sparkline) compact.sparkline = cloneJsonLikeValue(cell.sparkline);
   if (cell.quickAnalysisBar) compact.quickAnalysisBar = cloneJsonLikeValue(cell.quickAnalysisBar);
   if (cell.quickAnalysisIcon) compact.quickAnalysisIcon = cloneJsonLikeValue(cell.quickAnalysisIcon);
   if (cell.quickAnalysisStyle) compact.quickAnalysisStyle = cloneJsonLikeValue(cell.quickAnalysisStyle);
   if (cell.dataTableFormula) compact.dataTableFormula = String(cell.dataTableFormula);
+  if (cell.excelFontName) compact.excelFontName = cell.excelFontName;
+  if (cell.excelNative) compact.excelNative = cloneJsonLikeValue(cell.excelNative);
+  if (cell.excelDecoration) compact.excelDecoration = cloneJsonLikeValue(cell.excelDecoration);
+  if (cell.excelLink) compact.excelLink = cloneJsonLikeValue(cell.excelLink);
+  // The result Excel saved for a function only Excel can run stays with the formula it belongs to.
+  if (formula && cell.hostFormula?.formula === formula) compact.hostFormula = cloneJsonLikeValue(cell.hostFormula);
+  if (cell.excelSerial) compact.excelSerial = cloneJsonLikeValue(cell.excelSerial);
+  if (cell.excelImplicitAxis) compact.excelImplicitAxis = true;
+  if (cell.excelArray) compact.excelArray = cloneJsonLikeValue(cell.excelArray);
+  if (cell.excelTextAlignment) compact.excelTextAlignment = cloneJsonLikeValue(cell.excelTextAlignment);
   if (cell.richText?.length) compact.richText = cloneJsonLikeValue(cell.richText);
   if (cell.phonetics?.length) compact.phonetics = cloneJsonLikeValue(cell.phonetics);
   if (cell.phonetics?.length && cell.phoneticProperties) compact.phoneticProperties = cloneJsonLikeValue(cell.phoneticProperties);
@@ -2745,7 +2963,7 @@ function compactCellModelForStorage(cell) {
   if (cell.hasFontColor) compact.hasFontColor = true;
   const borders = internBordersObject(cell.borders);
   if (Object.keys(borders).length) compact.borders = borders;
-  if (cell.protection && (cell.protection.locked === false || cell.protection.hidden === true)) {
+  if (cell.protection) {
     compact.protection = {
       locked: cell.protection.locked !== false,
       hidden: Boolean(cell.protection.hidden),
@@ -2905,6 +3123,16 @@ function workbookMemoryStats(model = state.model) {
 
 function pushHistory(entry) {
   if (state.isRestoringHistory || !hasHistoryPayload(entry)) return;
+  // Sheet snapshots include the table metadata and formulas, but the names
+  // that bind to those fields belong to the workbook.
+  const names = tableNameSnapshots.get(entry.sheetsBefore);
+  if (names) {
+    tableNameSnapshots.delete(entry.sheetsBefore);
+    if (!entry.definedNamesBefore && names.some((d, i) => d.refersTo !== state.model.definedNames?.[i]?.refersTo)) {
+      entry.definedNamesBefore = names;
+      entry.definedNamesAfter = cloneDefinedNames(state.model.definedNames);
+    }
+  }
   markWorkbookChanged();
   state.undoStack.push(entry);
   if (state.undoStack.length > HISTORY_LIMIT) {
@@ -3029,6 +3257,7 @@ function hasHistoryPayload(entry) {
         entry.scenariosAfter ||
         entry.relationshipsBefore ||
         entry.relationshipsAfter ||
+        entry.externalBefore ||
         entry.dataModelBefore ||
         entry.dataModelAfter ||
         entry.workbookThemeBefore ||
@@ -3120,6 +3349,8 @@ function applyHistoryEntry(entry, direction) {
     const sheet = activeSheet();
     let restoredWorkbookView = null;
     let restoredWorkbookWindowRecord = null;
+    const external = direction==="undo" ? entry.externalBefore : entry.externalAfter;
+    if(external) state.model.excelExternalBooks=external;
     const sheetSnapshots = direction === "undo" ? entry.sheetsBefore : entry.sheetsAfter;
     const sheetSnapshot = direction === "undo" ? entry.sheetBefore : entry.sheetAfter;
 	    if (sheetSnapshots?.length) {
@@ -3131,6 +3362,8 @@ function applyHistoryEntry(entry, direction) {
       if (cells?.length) {
         restoreCellsFromHistory(sheet, cells);
       }
+      const conditions = direction === "undo" ? entry.conditionsBefore : entry.conditionsAfter;
+      if (conditions) sheet.excelConditions = cloneJsonLikeValue(conditions);
       const merges = direction === "undo" ? entry.mergesBefore : entry.mergesAfter;
       if (merges) {
         sheet.merges = cloneMerges(merges);
@@ -3248,6 +3481,7 @@ function applyWorkbookSheetsHistoryEntry(entry, direction) {
   try {
     const snapshot = direction === "undo" ? entry.workbookSheetsBefore : entry.workbookSheetsAfter;
     cwsAgentRestoreWorkbookSheetsSnapshot(snapshot);
+    restoreSheetBindings(entry, direction);
     state.activeSheetIndex = Math.max(0, Math.min(
       Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || 0,
       state.model.sheets.length - 1,
@@ -3312,6 +3546,20 @@ function refreshDataDialogAfterHistory(entry) {
 
 
 
+// Commands capture before/after sheet indexes in their respective orders.
+// Restore references only after the tab splice and before rebuilding the graph.
+function restoreSheetBindings(entry, direction) {
+  const names = direction === "undo" ? entry.definedNamesBefore : entry.definedNamesAfter;
+  if (entry.sheetDelete || entry.sheetDeleteMany) {
+    const snapshots = direction === "undo" ? entry.sheetsBefore : entry.sheetsAfter;
+    if (snapshots?.length) restoreSheetsFromHistory(snapshots);
+  }
+  if (names) state.model.definedNames = cloneDefinedNames(names);
+  indexSheetTables(state.model);
+}
+
+
+
 function applySheetInsertHistoryEntry(entry, direction) {
   if (!state.model) return;
   state.isRestoringHistory = true;
@@ -3330,6 +3578,7 @@ function applySheetInsertHistoryEntry(entry, direction) {
       if (entry.dataModelAfter) restoreWorkbookDataModel(entry.dataModelAfter);
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || index, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     state.selectedSheetIndexes = [];
     state.selected = null;
     state.selectionRange = null;
@@ -3377,10 +3626,12 @@ function applySheetInsertManyHistoryEntry(entry, direction) {
       }
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetBefore) || 0, state.model.sheets.length - 1));
+      restoreSheetBindings(entry, direction);
       finishSheetStructureHistoryRestore();
     } else {
       state.model.sheets.splice(index, 0, ...sheets.map(cloneSheetModel));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || index, state.model.sheets.length - 1));
+      restoreSheetBindings(entry, direction);
       finishSheetStructureHistoryRestore({ selectedSheetNames: sheets.map((sheet) => sheet.name) });
     }
   } finally {
@@ -3404,6 +3655,7 @@ function applySheetDeleteHistoryEntry(entry, direction) {
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || 0, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3439,6 +3691,7 @@ function applySheetDeleteManyHistoryEntry(entry, direction) {
       if (!state.model.sheets.length) state.model.sheets.push(createBlankSheet("Sheet1"));
       state.activeSheetIndex = Math.max(0, Math.min(Number(entry.activeSheetAfter) || 0, state.model.sheets.length - 1));
     }
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3459,6 +3712,7 @@ function applySheetMoveHistoryEntry(entry, direction) {
       0,
       Math.min(Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || actualIndex, state.model.sheets.length - 1),
     );
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore();
   } finally {
     state.isRestoringHistory = false;
@@ -3478,6 +3732,7 @@ function applySheetMoveManyHistoryEntry(entry, direction) {
       0,
       Math.min(Number(direction === "undo" ? entry.activeSheetBefore : entry.activeSheetAfter) || 0, state.model.sheets.length - 1),
     );
+    restoreSheetBindings(entry, direction);
     finishSheetStructureHistoryRestore({ selectedSheetNames: direction === "redo" ? move.selectedSheetNames : [] });
   } finally {
     state.isRestoringHistory = false;
@@ -3521,12 +3776,14 @@ export {
   captureCellsForHistoryRanges,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
   cellCssColorLooksLight,
   cellDisplayForStorage,
   cellEffectiveCss,
   cellLooksExplicitlyStyled,
   clearSelectionContents,
   clearSelectionContentsForSheetGroup,
+  tableHeaderWritePlan,
   clipboardFormulaPasteOffset,
   clipboardHasDimensions,
   cloneCellModel,
@@ -3580,6 +3837,7 @@ export {
   mutableBordersObject,
   mutableCssObject,
   normalizeInkStrokes,
+  sheetInkStrokes,
   normalizePasteSpecialOptions,
   normalizeSheetModelAfterStructureChange,
   normalizeSheetStyleRanges,
@@ -3590,7 +3848,7 @@ export {
   pasteClipboardCellFormat,
   pasteClipboardCellValidation,
   pasteClipboardColumnWidths,
-  pasteDisplayValueFromClipboardCell,
+  pasteScalarFromClipboardCell,
   pasteInternalClipboardAtRange,
   pasteInternalClipboardLinkAtRange,
   pasteInternalClipboardValuesAtRange,
@@ -3599,6 +3857,7 @@ export {
   pasteSpecialModeWritesFormula,
   pasteSpecialNumericValue,
   pasteSpecialOperatedValue,
+  snapshotPasteOperands,
   pasteTextAtRange,
   pasteValueFromClipboardCell,
   pushHistory,
@@ -3613,6 +3872,7 @@ export {
   removeSheetStyleRangesAtCell,
   reorderSheetsByName,
   restoreSheetFromHistory,
+  retainRangeLocks,
   restoreSheetsFromHistory,
   sanitizeSheetDefaultCellCss,
   sheetDefaultCellCssKeyLooksDecorative,

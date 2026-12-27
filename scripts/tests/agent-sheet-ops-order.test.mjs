@@ -18,24 +18,32 @@ function fn(source, name) {
   return source.slice(match.index, end ? match.index + 10 + end.index : source.length);
 }
 const REAL = [
-  ["agent/contracts.js", ["normalizeCwsAgentOpsBatch", "cwsAgentOpsMayChangeSheetStructure", "cwsAgentSheetOpTypeReadAtRun"]],
+  ["agent/contracts.js", ["normalizeCwsAgentOpsBatch", "projectAgentSheetOperation", "withCwsAgentOpSemantic", "cwsAgentOpsMayChangeSheetStructure"]],
   ["agent/operations.js", ["cwsAgentResolveOperationForApply"]],
   ["agent/normalization.js", ["normalizeCwsAgentAddSheetOp", "normalizeCwsAgentRenameSheetOp", "normalizeCwsAgentMoveSheetOp",
     "normalizeCwsAgentDeleteSheetOp", "cwsAgentTargetSheetIndexForOp", "cwsAgentNamedSheetIndex", "cwsAgentSheetIndexByName",
     "cwsAgentSheetInsertIndexForOp", "cwsAgentHasSheetPlacementTarget", "cwsAgentSheetNameText", "cwsAgentInteger"]],
   ["agent/shapes-and-sheet-operations.js", ["applyCwsAgentAddSheetOp", "applyCwsAgentRenameSheetOp", "applyCwsAgentMoveSheetOp",
     "applyCwsAgentDeleteSheetOp"]],
-  ["ui/sheet-protection-and-translation.js", ["moveSheetToIndex"]],
 ];
+// The order of the sheets only: what a change does to the formulas that refer to
+// them is tested in excel-table-references.test.mjs.
+const ORDER = {
+  assertStructureWritable() {},
+  insertSheetModels(model, index, added) { model.sheets.splice(index, 0, ...added); },
+  moveSheetModel(model, from, to) { model.sheets.splice(to, 0, ...model.sheets.splice(from, 1)); },
+  removeSheetModels(model, indexes) { model.sheets = model.sheets.filter((_sheet, index) => !indexes.includes(index)); },
+  changeSheetOrder(_model, _order, { rename }) { rename.sheet.name = rename.name; },
+};
 
 function host(names) {
   const state = { model: { sheets: names.map((name) => ({ name, cells: {} })) }, activeSheetIndex: 0, selectionRange: null, selectionRanges: [] };
   const noop = () => {};
   const context = {
-    state, cwsAgentOperationSources: new WeakMap(), cloneJsonLikeValue: (value) => JSON.parse(JSON.stringify(value)),
-    normalizeSemantic: () => null, validateCwsAgentOpsContract: noop, setStatus: noop, clearSheetSelectionState: noop,
+    ...ORDER, state, cwsAgentOperationSources: new WeakMap(), cloneJsonLikeValue: (value) => JSON.parse(JSON.stringify(value)),
+    normalizeSemantic: (value) => value ?? null, validateCwsAgentOpsContract: noop, setStatus: noop, clearSheetSelectionState: noop,
     refreshCwsAgentWorkbookAfterSheetStructureChange: noop, pushSheetMoveHistory: noop, pushSheetInsertHistory: noop,
-    pushSheetDeleteHistory: noop, pushHistory: noop, ensureActiveSheetVisible: noop, captureSheetForHistory: (sheet) => ({ ...sheet }),
+    pushSheetDeleteHistory: noop, pushHistory: noop, ensureActiveSheetVisible: noop, captureSheetsForHistory: noop,
     activeSelectionRange: () => null, activeSelectionRanges: () => [], isSheetVisible: () => true,
     visibleSheetIndexes: () => state.model.sheets.map((_sheet, index) => index), createBlankSheet: (name) => ({ name, cells: {} }),
     uniqueSheetName: (taken) => `Sheet${taken.length + 1}`,
@@ -100,6 +108,20 @@ test("a sheet the list adds can be moved, renamed and written by the same list",
     { type: "setCell", sheetName: "N", value: "x" }, { type: "renameSheet", sheetName: "N", newName: "N2" }]);
   assert.equal(api.names(), "A,N2,B,C");
   assert.equal(api.state.model.sheets[1].cells.A1, "x");
+});
+
+test("what an operation says about its content is kept when it is read again", () => {
+  const api = host(["A", "B"]);
+  const [, op] = api.run([{ type: "addSheet", name: "N" }, { type: "setCell", sheetName: "N", value: "x", semantic: { role: "heading" } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(op.semantic)), { role: "heading" });
+});
+
+test("a list that takes away a sheet twice, or writes into one it took away, is refused before anything runs", () => {
+  for (const last of [{ type: "deleteSheet", sheetName: "B" }, { type: "moveSheet", sheetName: "B", position: "end" }]) {
+    const api = host(["A", "B", "C"]);
+    assert.throws(() => api.run([{ type: "moveSheet", sheetName: "A", position: "end" }, { type: "deleteSheet", sheetName: "B" }, last]), /シート/);
+    assert.equal(api.names(), "A,B,C");
+  }
 });
 
 test("a sheet operation that still names no sheet when it runs is refused then", () => {

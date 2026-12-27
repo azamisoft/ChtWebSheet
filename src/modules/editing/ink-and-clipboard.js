@@ -1,3 +1,6 @@
+import { bindTransparency, cancelTransparency, syncTransparency, transparencyControls } from "../ui/shape-transparency.js";
+import { svgColorParts } from "../drawing/shape-rendering.js";
+import { modelLiteral } from "../workbook/typed-values.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -1067,6 +1070,22 @@ function shapeColorButtonHtml(action, color) {
 
 
 
+let objectPaneObserver;
+
+function positionObjectPanes() {
+  const ribbon = document.querySelector(".ribbon");
+  if (!ribbon) return;
+  const update = () => {
+    const top = Math.max(0, Math.ceil(ribbon.getBoundingClientRect().bottom)) + 4;
+    document.body.style.setProperty("--object-pane-top", top + "px");
+  };
+  if (!objectPaneObserver && typeof ResizeObserver === "function") {
+    objectPaneObserver = new ResizeObserver(update);
+    objectPaneObserver.observe(ribbon);
+  }
+  update();
+}
+
 function openShapeFormatPane() {
   const objects = selectedImageObjects();
   if (!objects.length) {
@@ -1077,7 +1096,9 @@ function openShapeFormatPane() {
   closeShapeFormatMenu();
   closeShapeFormatPane();
   state.shapeFormatPane = { previousFocus: document.activeElement };
+  positionObjectPanes();
   $("body").append(shapeFormatPaneHtml(objects));
+  bindTransparency(document.querySelector("#shapeFormatPane"));
   syncShapeFormatPane();
   syncShapeSelectionPane();
   switchRibbonTab("shape-format");
@@ -1087,7 +1108,9 @@ function openShapeFormatPane() {
 
 
 function closeShapeFormatPane(options = {}) {
-  document.querySelector("#shapeFormatPane")?.remove();
+  const pane = document.querySelector("#shapeFormatPane");
+  cancelTransparency(pane);
+  pane?.remove();
   const previousFocus = state.shapeFormatPane?.previousFocus;
   state.shapeFormatPane = null;
   syncShapeSelectionPane();
@@ -1115,6 +1138,7 @@ function openShapeSelectionPane() {
     state.shapeSelectionPane = { previousFocus: document.activeElement };
   }
   if (!document.querySelector("#shapeSelectionPane")) {
+    positionObjectPanes();
     $("body").append(shapeSelectionPaneHtml());
   }
   syncShapeSelectionPane();
@@ -1216,11 +1240,23 @@ function syncShapeSelectionPane() {
     count.textContent = `${images.length} 個のオブジェクト${hiddenCount ? ` / 非表示 ${hiddenCount}` : ""}${selectedCount ? ` / 選択 ${selectedCount}` : ""}`;
   }
   const list = pane.querySelector(".shape-selection-pane-list");
-  if (list) list.innerHTML = shapeSelectionPaneListHtml();
+  if (list) {
+    // The selection, icon and sheet render paths can all refresh this list.
+    // Rebind keyboard focus to the same object, never to its old list index.
+    const focused = document.activeElement;
+    const id = list.contains(focused) && focused.matches("[data-shape-selection-pane-object]")
+      ? focused.dataset.imageId : null;
+    list.innerHTML = shapeSelectionPaneListHtml();
+    if (id) focusShapePaneObject(id);
+  }
   createIcons({ icons });
 }
 
 
+
+function focusShapePaneObject(id) {
+  document.querySelector(`#shapeSelectionPane [data-shape-selection-pane-object][data-image-id="${cssEscape(id)}"]`)?.focus({ preventScroll: true });
+}
 
 function handleShapeSelectionPaneAction(event) {
   const action = event.currentTarget.dataset.shapeSelectionPaneAction || "";
@@ -1324,9 +1360,7 @@ function handleShapeSelectionPaneObjectKeydown(event) {
   event.preventDefault();
   event.stopPropagation();
   selectShapeObjectFromPane(nextId, event);
-  requestAnimationFrame(() => {
-    document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(nextId)}"]`)?.focus({ preventScroll: true });
-  });
+  focusShapePaneObject(nextId);
 }
 
 
@@ -1421,9 +1455,7 @@ function reorderSelectionPaneObjects(direction) {
   reorderSelectedObjects(direction);
   syncShapeSelectionPane();
   const focusId = state.selectedImage?.id || selectedIds[0];
-  requestAnimationFrame(() => {
-    document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(focusId)}"]`)?.focus({ preventScroll: true });
-  });
+  focusShapePaneObject(focusId);
   return true;
 }
 
@@ -1514,9 +1546,7 @@ function toggleShapeObjectVisibility(imageId) {
   renderSheet();
   updateSelectionUi();
   if (restorePaneFocus) {
-    requestAnimationFrame(() => {
-      document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(imageId)}"]`)?.focus({ preventScroll: true });
-    });
+    focusShapePaneObject(imageId);
   }
   setStatus(`${label}を${image.hidden ? "非表示に" : "表示"}しました。`);
 }
@@ -1549,9 +1579,7 @@ function toggleShapeObjectVisibilityForSheetGroup(image, restorePaneFocus = fals
     renderSheet();
     updateSelectionUi();
     if (restorePaneFocus) {
-      requestAnimationFrame(() => {
-        document.querySelector(`[data-shape-selection-pane-object][data-image-id="${cssEscape(image.id)}"]`)?.focus({ preventScroll: true });
-      });
+      focusShapePaneObject(image.id);
     }
     setStatus(`${items.length} 個のシートの${label}を${nextHidden ? "非表示に" : "表示"}しました。`);
   } catch (error) {
@@ -1756,12 +1784,14 @@ function shapeFormatPaneHtml(objects) {
       <section class="${sectionClass("fill-line")}" data-shape-format-pane-section="fill-line">
         <h3>塗りつぶし</h3>
         <label><span>色</span><input type="color" data-shape-format-pane-field="fillColor" /></label>
+        ${transparencyControls("fill")}
         <label><span>パターン</span><select data-shape-format-pane-field="fillPattern">${SHAPE_FILL_PATTERN_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
         <button type="button" class="shape-format-pane-command" data-shape-format-pane-action="fill-none">塗りつぶしなし</button>
       </section>
       <section class="${sectionClass("fill-line")}" data-shape-format-pane-section="fill-line">
         <h3>線</h3>
         <label><span>色</span><input type="color" data-shape-format-pane-field="outlineColor" /></label>
+        ${transparencyControls("outline")}
         <label><span>幅</span><input type="number" min="0.6" max="6" step="0.25" data-shape-format-pane-field="outlineWidth" /></label>
         <label><span>実線/点線</span><select data-shape-format-pane-field="lineDash">${SHAPE_LINE_DASH_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
         <label><span>一重/多重</span><select data-shape-format-pane-field="lineCompound">${SHAPE_LINE_COMPOUND_PRESETS.map((item) => `<option value="${escapeAttr(item.value)}">${escapeHtml(item.label)}</option>`).join("")}</select></label>
@@ -2106,6 +2136,7 @@ function syncShapeFormatPane() {
   setShapePaneField("rotation", String(Math.round(imageRotationDegrees(image))));
   setShapePaneField("name", objects.length === 1 ? image.name || image.shape?.label || (image.shape ? "図形" : "画像") : `${objects.length} 個のオブジェクト`);
   setShapePaneControlAvailability({ hasShapeFields, hasPictureFields });
+  syncTransparency(pane, objects);
   const hasLineShape = objects.some(isLineShapeObject);
   setShapePaneFieldDisabled("arrow", !hasLineShape);
   setShapePaneFieldDisabled("lineStartArrowType", !hasLineShape);
@@ -2193,7 +2224,7 @@ function setShapePaneChecked(field, checked) {
 
 
 function shapeColorInputValue(value, fallback) {
-  const color = normalizeColorValue(value);
+  const color = normalizeColorValue(value) || (/^rgba\(/i.test(value) ? svgColorParts(value).color : "");
   return color && color !== "none" ? color : fallback;
 }
 
@@ -2970,8 +3001,13 @@ function excelHtmlClipboardFromHtml(html, fallbackText = "") {
         ...excelHtmlStyleForElement(cellElement, classStyles),
       };
       const text = excelHtmlCellText(cellElement);
-      const raw = excelHtmlCellRawValue(cellElement, text);
-      const cellModel = excelHtmlCellModelFromStyle(cellStyle, text, raw);
+      const format = excelHtmlNumberFormat(cellStyle);
+      const hasFormula = excelHtmlAttribute(cellElement, "fmla") || excelHtmlAttribute(cellElement, "formula");
+      const typedText = !hasFormula && (format === "@" || cellElement.hasAttribute("x:str") ||
+        excelHtmlAttribute(cellElement, "str") !== "");
+      const raw = typedText ? excelHtmlAttribute(cellElement, "str") || text : excelHtmlCellRawValue(cellElement, text);
+      const literal = typedText || (!hasFormula && text.startsWith("'"));
+      const cellModel = excelHtmlCellModelFromStyle(cellStyle, text, modelLiteral(raw, format), literal);
       cellModel.row = row;
       cellModel.col = col;
       cellEntries.push(cellModel);
@@ -3193,8 +3229,6 @@ function excelHtmlCellRawValue(cellElement, text) {
     const number = Number(String(numeric).replace(/,/g, ""));
     if (Number.isFinite(number)) return number;
   }
-  const explicitString = excelHtmlAttribute(cellElement, "str");
-  if (explicitString !== "") return explicitString;
   if (text === "") return null;
   return coerceUserInput(text, { preserveWhitespace: String(text) !== String(text).trim() });
 }
@@ -3214,7 +3248,7 @@ function excelHtmlAttribute(element, localName) {
 
 
 
-function excelHtmlCellModelFromStyle(style, text, raw) {
+function excelHtmlCellModelFromStyle(style, text, raw, literal = false) {
   const css = {};
   const fontFamily = cssFontFamilyForModel(styleValue(style, "font-family"));
   if (fontFamily) css.fontFamily = fontFamily;
@@ -3247,12 +3281,12 @@ function excelHtmlCellModelFromStyle(style, text, raw) {
     css.overflowWrap = "anywhere";
   }
 
-  const formula = typeof raw === "string" && raw.startsWith("=");
+  const formula = !literal && typeof raw === "string" && raw.startsWith("=");
   const model = {
     raw,
     formula: formula ? raw : null,
     cached: formula ? null : raw,
-    display: formula || raw == null ? "" : String(text ?? raw),
+    display: formula || raw == null ? "" : String(literal ? raw : text ?? raw),
     css,
     hasFill: Boolean(css.backgroundColor),
     hasFontColor: Boolean(css.color),
@@ -3692,6 +3726,7 @@ export {
   openRibbonUnderlineMenu,
   openShapeFormatMenu,
   openShapeFormatPane,
+  positionObjectPanes,
   openShapeSelectionPane,
   openSymbolDialog,
   outlinePointsToPathD,

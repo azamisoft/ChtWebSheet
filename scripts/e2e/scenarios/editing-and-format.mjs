@@ -954,8 +954,10 @@ async function runEditingAndFormat(scenarioState) {
   }), sheetGroupObjectsSheets);
 
 
-  await page.locator('.sheet-image[alt="四角形"]').first().click();
-
+  await page.locator('.sheet-image:is([alt="四角形"],[aria-label="四角形"])').first().click();
+  if (!await page.locator('[data-ribbon-panel="shape-format"].is-active').isVisible()) {
+    await page.click('[data-ribbon-tab="shape-format"]');
+  }
 
   await page.waitForSelector('[data-ribbon-panel="shape-format"].is-active', { timeout: 5000 });
 
@@ -1013,8 +1015,10 @@ async function runEditingAndFormat(scenarioState) {
   }, sheetGroupObjectsSheets, { timeout: 5000 });
 
 
-  await page.locator('.sheet-image[alt="四角形"]').first().click();
-
+  await page.locator('.sheet-image:is([alt="四角形"],[aria-label="四角形"])').first().click();
+  if (!await page.locator('[data-ribbon-panel="shape-format"].is-active').isVisible()) {
+    await page.click('[data-ribbon-tab="shape-format"]');
+  }
 
   await page.waitForSelector('[data-ribbon-panel="shape-format"].is-active', { timeout: 5000 });
 
@@ -1079,15 +1083,18 @@ async function runEditingAndFormat(scenarioState) {
   }, sheetGroupObjectsSheets);
 
 
-  await page.locator('.sheet-image[alt="ワードアート"]').first().click();
+  await page.locator('.sheet-image:is([alt="ワードアート"],[aria-label="ワードアート"])').first().click();
 
 
-  await page.locator('.sheet-image[alt="四角形"]').first().click({ modifiers: ["Meta"] });
+  await page.locator('.sheet-image:is([alt="四角形"],[aria-label="四角形"])').first().click({ modifiers: ["Meta"] });
 
 
   await page.waitForFunction(() => document.querySelectorAll(".sheet-image.is-selected, .sheet-image-link.is-selected").length >= 2, null, { timeout: 5000 });
 
 
+  if (!await page.locator('[data-ribbon-panel="shape-format"].is-active').isVisible()) {
+    await page.click('[data-ribbon-tab="shape-format"]');
+  }
   await page.click('[data-ribbon-command="shape-group"]');
 
 
@@ -1147,7 +1154,7 @@ async function runEditingAndFormat(scenarioState) {
   }), sheetGroupObjectsSheets);
 
 
-  await page.locator('.sheet-image[alt="四角形"]').first().click();
+  await page.locator('.sheet-image:is([alt="四角形"],[aria-label="四角形"])').first().click();
 
 
   await page.waitForFunction(() => !document.querySelector('[data-ribbon-tab="shape-format"]')?.classList.contains("hidden"), null, { timeout: 5000 });
@@ -1204,7 +1211,7 @@ async function runEditingAndFormat(scenarioState) {
   );
 
 
-  await page.locator('.sheet-image[alt="四角形"]').first().click();
+  await page.locator('.sheet-image:is([alt="四角形"],[aria-label="四角形"])').first().click();
 
 
   await page.keyboard.press("Delete");
@@ -3381,6 +3388,10 @@ async function runEditingAndFormat(scenarioState) {
   await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.viewMode === "page-layout", null, { timeout: 5000 });
 
 
+  // Page layout now enables the ruler when entering the view.
+  await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.showRuler === true, null, { timeout: 5000 });
+  await page.click('[data-ribbon-command="view-ruler"]');
+  await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.showRuler === false, null, { timeout: 5000 });
   await page.click('[data-ribbon-command="view-ruler"]');
 
 
@@ -3424,13 +3435,15 @@ async function runEditingAndFormat(scenarioState) {
   await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.showRuler !== true, null, { timeout: 5000 });
 
 
+  // The imported file can fit on a single page. Use fixed scaling for
+  // the separate test of automatic breaks and the manual-break menu.
   await page.evaluate(() => {
-    const sheet = window.__webSheetDevSheetModel?.("CHT");
-    if (!sheet) return;
-    sheet.pageLayout = { ...(sheet.pageLayout || {}), pageBreaks: { rows: [], cols: [] } };
+    window.__webSheetDevSetPageBreaks("CHT", [], []);
+    const scale = document.querySelector('[data-layout-field="scale"]');
+    scale.value = "100";
+    scale.dispatchEvent(new Event("change", { bubbles: true }));
   });
-
-
+  await page.waitForFunction(() => window.__webSheetDevSheetModel("CHT").pageLayout.fitToPage === false);
   await page.click('[data-ribbon-command="view-page-break"]');
 
 
@@ -4146,71 +4159,7 @@ async function runEditingAndFormat(scenarioState) {
 	  }));
 
 
-  const rtlVisualTarget = await page.evaluate(() => {
-    const host = document.querySelector("#sheetHost");
-    const hostRect = host?.getBoundingClientRect();
-    const rowHeaderRect = document.querySelector(".row-header")?.getBoundingClientRect();
-    const rowHeaderRight = rowHeaderRect?.right ?? hostRect?.left ?? 0;
-    const cells = [...document.querySelectorAll(".sheet-cell[data-row][data-col]")]
-      .map((cell) => {
-        const rect = cell.getBoundingClientRect();
-        const visibleLeft = Math.max(rect.left, rowHeaderRight, hostRect?.left ?? rect.left);
-        const visibleRight = Math.min(rect.right, hostRect?.right ?? rect.right);
-        const visibleTop = Math.max(rect.top, hostRect?.top ?? rect.top);
-        const visibleBottom = Math.min(rect.bottom, hostRect?.bottom ?? rect.bottom);
-        return {
-          row: Number(cell.dataset.row),
-          col: Number(cell.dataset.col),
-          address: cell.dataset.address || "",
-          left: rect.left,
-          right: rect.right,
-          top: rect.top,
-          bottom: rect.bottom,
-          width: rect.width,
-          height: rect.height,
-          visibleLeft,
-          visibleRight,
-          visibleTop,
-          visibleBottom,
-          visibleWidth: Math.max(0, visibleRight - visibleLeft),
-          visibleHeight: Math.max(0, visibleBottom - visibleTop),
-        };
-      })
-      .filter((cell) =>
-        Number.isFinite(cell.row) &&
-        Number.isFinite(cell.col) &&
-        cell.right > rowHeaderRight + 1 &&
-        cell.width > 0 &&
-        cell.height > 0 &&
-        cell.visibleWidth > 2 &&
-        cell.visibleHeight > 2 &&
-        (!hostRect || (cell.right > hostRect.left && cell.left < hostRect.right && cell.bottom > hostRect.top && cell.top < hostRect.bottom)),
-      )
-      .sort((a, b) => a.left - b.left || a.top - b.top);
-    const first = cells[0] || null;
-    const highestRendered = cells.reduce((max, cell) => Math.max(max, cell.col), 0);
-    return {
-      firstVisualCol: first?.col || 0,
-      firstVisualAddress: first?.address || "",
-      highestRendered,
-      visibleCellCount: cells.length,
-      x: first ? first.visibleLeft + Math.min(10, Math.max(2, first.visibleWidth / 2)) : null,
-      y: first ? first.visibleTop + Math.min(10, Math.max(2, first.visibleHeight / 2)) : null,
-    };
-  });
 
-
-  if (rtlVisualTarget?.x != null && rtlVisualTarget?.y != null) {
-    await page.mouse.click(rtlVisualTarget.x, rtlVisualTarget.y);
-  }
-
-
-  const rtlVisualHitTest = await page.evaluate((target) => ({
-    ...target,
-    selectedCol: window.__webSheetDevWorkbookState?.().selectedCell?.col || 0,
-    selectedRow: window.__webSheetDevWorkbookState?.().selectedCell?.row || 0,
-    selectionLabel: document.querySelector("#selectedCellLabel")?.textContent || "",
-  }), rtlVisualTarget);
 
 
 	  let gridlinesUndoRedo = null;
@@ -4385,6 +4334,55 @@ async function runEditingAndFormat(scenarioState) {
       await page.waitForFunction(() => window.__webSheetDevSheetModel?.("CHT")?.showGridLines === false, null, { timeout: 5000 });
     }
   }
+
+
+  // Hit test after restoring headings, while RTL is still enabled. Canvas-only
+  // blank cells have no DOM node, and merged overlays cover several columns.
+  const rtlVisualTarget = await page.evaluate(() => {
+    const host = document.querySelector("#sheetHost");
+    const bounds = host.getBoundingClientRect();
+    const grid = host.querySelector(".sheet-grid");
+    const merges = window.__webSheetDevSheetModel("CHT").merges;
+    const rows = [...grid.querySelectorAll(".row-header[data-row]")];
+    const columns = [...grid.querySelectorAll(".column-header[data-col]")];
+    const left = Math.max(bounds.left, rows[0].getBoundingClientRect().right);
+    const top = Math.max(bounds.top, columns[0].getBoundingClientRect().bottom);
+    const visible = columns.map(header => {
+      const rect = header.getBoundingClientRect();
+      const x1 = Math.max(left, rect.left);
+      const x2 = Math.min(bounds.left + host.clientWidth, rect.right);
+      return { col: Number(header.dataset.col), label: header.querySelector(".header-label").textContent,
+        x: (x1 + x2) / 2, width: x2 - x1 };
+    }).filter(c => c.width >= 8).sort((a, b) => a.x - b.x);
+    const first = visible[0];
+    const target = rows.map(header => {
+      const rect = header.getBoundingClientRect();
+      return { row: Number(header.dataset.row), y: rect.top + rect.height / 2, rect };
+    }).find(({ row, y, rect }) => first && rect.height >= 8 && rect.top >= top &&
+      rect.bottom <= bounds.top + host.clientHeight &&
+      !merges.some(m => row >= m.top && row <= m.bottom && first.col >= m.left && first.col <= m.right) &&
+      document.elementFromPoint(first.x, y)?.closest(".sheet-grid") === grid);
+    if (!target) throw new Error("No unmerged RTL cell visible in the leftmost column");
+    return {
+      firstVisualCol: first.col,
+      firstVisualAddress: first.label + target.row,
+      highestRendered: Math.max(...visible.map(c => c.col)),
+      visibleCellCount: visible.length,
+      x: first.x, y: target.y,
+    };
+  });
+
+  if (rtlVisualTarget?.x != null && rtlVisualTarget?.y != null) {
+    await page.mouse.click(rtlVisualTarget.x, rtlVisualTarget.y);
+  }
+
+
+  const rtlVisualHitTest = await page.evaluate((target) => ({
+    ...target,
+    selectedCol: window.__webSheetDevWorkbookState?.().selectedCell?.col || 0,
+    selectedRow: window.__webSheetDevWorkbookState?.().selectedCell?.row || 0,
+    selectionLabel: document.querySelector("#selectedCellLabel")?.textContent || "",
+  }), rtlVisualTarget);
 
 
   if (toggledRightToLeftForViewTest && viewToggles.rightToLeft === true) {

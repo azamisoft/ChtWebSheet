@@ -1,3 +1,6 @@
+import { splitsSpill } from "../formula/excel-arrays.js";
+import { lockedCell, writableRange } from "../workbook/write-policy.js";
+import { addQuickCondition } from "../workbook/excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $formulaInput,
@@ -377,7 +380,8 @@ function uniqueCopiedSheetNameFromSet(sourceName, existing) {
   const base = String(sourceName || "Sheet").slice(0, 25);
   let index = 2;
   let name = `${base} (${index})`;
-  while (existing.has(name) || name.length > 31) {
+  const used = new Set([...existing].map(n => n.toLowerCase()));
+  while (used.has(name.toLowerCase()) || name.length > 31) {
     index += 1;
     name = `${base.slice(0, Math.max(1, 31 - String(index).length - 3))} (${index})`;
   }
@@ -398,7 +402,7 @@ function validateSheetName(value, currentIndex = -1) {
   if (!name) return { valid: false, message: "ワークシート名を空にすることはできません。" };
   if (name.length > 31) return { valid: false, message: "ワークシート名は 31 文字以内にしてください。" };
   if (/[:\\/?*\[\]]/.test(name)) return { valid: false, message: "ワークシート名には : \\ / ? * [ ] を使用できません。" };
-  const duplicateIndex = state.model.sheets.findIndex((sheet, index) => index !== currentIndex && sheet.name === name);
+  const duplicateIndex = state.model.sheets.findIndex((sheet, index) => index !== currentIndex && sheet.name.toLowerCase() === name.toLowerCase());
   if (duplicateIndex >= 0) return { valid: false, message: `${name} という名前のワークシートは既に存在します。` };
   return { valid: true, name };
 }
@@ -406,10 +410,10 @@ function validateSheetName(value, currentIndex = -1) {
 
 
 function uniqueSheetName(existingNames) {
-  const existing = new Set(existingNames);
+  const existing = new Set(existingNames.map(n => n.toLowerCase()));
   let index = existingNames.length + 1;
   let name = `Sheet${index}`;
-  while (existing.has(name)) {
+  while (existing.has(name.toLowerCase())) {
     index += 1;
     name = `Sheet${index}`;
   }
@@ -1442,6 +1446,7 @@ function defaultSheetProtectionOptions(existing = {}) {
     allowFormatCells: Boolean(existing.allowFormatCells),
     allowFormatColumns: Boolean(existing.allowFormatColumns),
     allowFormatRows: Boolean(existing.allowFormatRows),
+    allowInsertHyperlinks: Boolean(existing.allowInsertHyperlinks),
     allowInsertColumns: Boolean(existing.allowInsertColumns),
     allowInsertRows: Boolean(existing.allowInsertRows),
     allowDeleteColumns: Boolean(existing.allowDeleteColumns),
@@ -1493,6 +1498,7 @@ function sheetProtectionDialogHtml(sheet, options) {
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatCells"${checked("allowFormatCells")} />セルの書式設定</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatColumns"${checked("allowFormatColumns")} />列の書式設定</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowFormatRows"${checked("allowFormatRows")} />行の書式設定</label>
+            <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertHyperlinks"${checked("allowInsertHyperlinks")} />ハイパーリンクの挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertColumns"${checked("allowInsertColumns")} />列の挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowInsertRows"${checked("allowInsertRows")} />行の挿入</label>
             <label class="data-dialog-check"><input type="checkbox" data-data-field="allowDeleteColumns"${checked("allowDeleteColumns")} />列の削除</label>
@@ -1524,6 +1530,7 @@ function collectSheetProtectionOptions(dialog) {
     allowFormatCells: checked("allowFormatCells"),
     allowFormatColumns: checked("allowFormatColumns"),
     allowFormatRows: checked("allowFormatRows"),
+    allowInsertHyperlinks: checked("allowInsertHyperlinks"),
     allowInsertColumns: checked("allowInsertColumns"),
     allowInsertRows: checked("allowInsertRows"),
     allowDeleteColumns: checked("allowDeleteColumns"),
@@ -1601,6 +1608,7 @@ function protectSheetWithOptions(sheetIndex, options) {
   if (!sheet) return;
   const sheetBefore = captureSheetForHistory(sheet);
   sheet.protection = defaultSheetProtectionOptions(options);
+  state.hf = buildFormulaEngine(state.model);
   pushHistory({
     sheetIndex,
     sheetBefore,
@@ -1619,11 +1627,13 @@ function protectSheetWithOptions(sheetIndex, options) {
 
 
 
+import {changeRangeGrant, checkLock} from "../workbook/excel-permissions.js";
 function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const password = String(sheet.protection?.password || "");
-  if (!password) {
+  const locks=(sheet.excelEditRanges||[]).map((r,i)=>({...r,i})).filter(r=>r.lock.password||r.lock.hashValue);
+  if (!password && !Object.keys(sheet.protection?.excelLock||{}).length && !locks.length) {
     unprotectSheet(sheetIndex);
     return;
   }
@@ -1639,6 +1649,7 @@ function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
     <div class="excel-mini-dialog data-dialog sheet-unprotect-dialog" role="dialog" aria-modal="true" aria-labelledby="sheetUnprotectTitle" data-data-dialog="sheet-unprotect">
       <div class="excel-mini-titlebar" id="sheetUnprotectTitle">シート保護の解除</div>
       <div class="excel-mini-body data-dialog-body">
+        ${locks.length?`<select data-data-field="unlockArea"><option value="">シート全体</option>${locks.map(r=>`<option value="${r.i}">${escapeHtml(r.name)} (${escapeHtml(r.ref)})</option>`).join("")}</select>`:""}
         <label class="excel-dialog-field"><span class="excel-dialog-caption">${accessKeyLabelHtml("パスワード(P):")}</span>
           <input type="password" autocomplete="current-password" data-data-field="sheetUnprotectPassword" />
         </label>
@@ -1654,15 +1665,26 @@ function openSheetUnprotectDialog(sheetIndex = state.activeSheetIndex) {
 
 
 
-function applySheetUnprotectDialog(dialog) {
+async function applySheetUnprotectDialog(dialog) {
   const sheetIndex = Number(state.dataDialog?.sheetIndex ?? state.activeSheetIndex);
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const expected = String(sheet.protection?.password || "");
   const actual = String(dialog?.querySelector("[data-data-field='sheetUnprotectPassword']")?.value || "");
-  if (expected && actual !== expected) {
+  const key=dialog.querySelector("[data-data-field='unlockArea']")?.value;
+  const range=key?sheet.excelEditRanges?.[Number(key)]:null;
+  const protection=sheet.protection;
+  const ok=range?await checkLock(range.lock,actual):expected?expected===actual:await checkLock(protection?.excelLock,actual);
+  if(!dialog.isConnected||sheet!==state.model?.sheets[sheetIndex]||sheet.protection!==protection)return;
+  if (!ok) {
     showMessageBox("入力したパスワードが正しくありません。", { title: "Cht WebSheet" });
     dialog?.querySelector("[data-data-field='sheetUnprotectPassword']")?.select?.();
+    return;
+  }
+  if(range){
+    changeRangeGrant(sheet,range);
+    closeDataDialog();renderSheet();updateFormulaBarForSelection();
+    setStatus(range.name+" の編集を許可しました。");
     return;
   }
   unprotectSheet(sheetIndex);
@@ -1674,7 +1696,9 @@ function unprotectSheet(sheetIndex = state.activeSheetIndex) {
   const sheet = state.model?.sheets?.[sheetIndex];
   if (!sheet) return;
   const sheetBefore = captureSheetForHistory(sheet);
+  changeRangeGrant(sheet);
   delete sheet.protection;
+  state.hf = buildFormulaEngine(state.model);
   pushHistory({
     sheetIndex,
     sheetBefore,
@@ -1695,24 +1719,20 @@ function unprotectSheet(sheetIndex = state.activeSheetIndex) {
 
 function sheetProtectionAllows(sheet, permission) {
   if (!isSheetProtected(sheet)) return true;
-  return Boolean(sheet.protection?.[permission]);
+  return writableRange(sheet, null, permission);
 }
 
 
 
 function cellLockedForProtection(sheet, row, col) {
-  return sheet?.cells?.[cellKey(row, col)]?.protection?.locked !== false;
+  return lockedCell(sheet, row, col);
 }
 
 
 
 function rangeHasLockedCellsForProtection(sheet, range) {
   if (!isSheetProtected(sheet) || !range) return false;
-  let found = false;
-  forEachCellInRange(range, (row, col) => {
-    if (!found && cellLockedForProtection(sheet, row, col)) found = true;
-  });
-  return found;
+  return !writableRange(sheet, range);
 }
 
 
@@ -1729,7 +1749,11 @@ function showProtectedSheetMessage(message = "変更しようとしているセ�
 
 
 
-function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更") {
+function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更", writesContent = true) {
+  if (writesContent && splitsSpill(sheet, range)) {
+    setStatus("配列の一部は変更できません。先頭のセルを選択してください。");
+    return false;
+  }
   if (!isSheetProtected(sheet)) return true;
   if (!rangeHasLockedCellsForProtection(sheet, range)) return true;
   showProtectedSheetMessage(`保護されたシート上のロックされたセルは${actionLabel}できません。シート保護を解除するか、セルのロックを解除してください。`);
@@ -1738,7 +1762,11 @@ function ensureEditableRangeForProtection(sheet, range, actionLabel = "変更") 
 
 
 
-function ensureEditableRangesForProtection(sheet, ranges, actionLabel = "変更") {
+function ensureEditableRangesForProtection(sheet, ranges, actionLabel = "変更", writesContent = true) {
+  if (writesContent && ranges.some(range => splitsSpill(sheet, range))) {
+    setStatus("配列の一部は変更できません。先頭のセルを選択してください。");
+    return false;
+  }
   if (!isSheetProtected(sheet)) return true;
   if (!rangesHaveLockedCellsForProtection(sheet, ranges)) return true;
   showProtectedSheetMessage(`保護されたシート上のロックされたセルは${actionLabel}できません。シート保護を解除するか、セルのロックを解除してください。`);
@@ -1774,6 +1802,11 @@ function ensureSelectableRangeForProtection(sheet, range) {
 }
 
 
+
+export function ensureHyperlinkPermission(sheet,range) {
+  return ensureSheetProtectionPermission(sheet,"allowInsertHyperlinks","保護されたシートではリンクを変更できません。") &&
+    ensureEditableRangeForProtection(sheet,range,"リンクを変更");
+}
 
 function ensureSheetProtectionPermission(sheet, permission, message) {
   if (sheetProtectionAllows(sheet, permission)) return true;
@@ -2228,7 +2261,7 @@ function contextMenuHasValidationDropdown(row, col) {
   const sheet = activeSheet();
   if (!sheet) return false;
   const cell = sheet.cells[cellKey(row, col)];
-  return Boolean(cell?.validation?.type === "list" && validationListOptions(sheet, cell.validation).length);
+  return Boolean(cell?.validation?.type === "list" && validationListOptions(sheet, cell.validation,row,col).length);
 }
 
 
@@ -2868,6 +2901,19 @@ function runQuickAnalysisAction(action) {
     case "chart-pie":
       insertChartFromSelection("pie");
       break;
+    case "chart-doughnut":
+    case "chart-radar":
+    case "chart-bubble":
+    case "chart-stock":
+    case "chart-combo":
+    case "chart-waterfall":
+    case "chart-area":
+    case "chart-sunburst":
+    case "chart-funnel":
+    case "chart-boxWhisker":
+    case "chart-treemap":
+      insertChartFromSelection(action.slice(6));
+      break;
     case "chart-scatter":
       insertChartFromSelection("scatter");
       break;
@@ -3054,6 +3100,7 @@ function clearQuickAnalysisFormats() {
 function applyQuickAnalysisCellStyle(range, label, mutator, statusMessage) {
   const sheet = activeSheet();
   if (applyQuickAnalysisCellStyleToSheetGroup(range, label, mutator, statusMessage)) return;
+  const conditionsBefore = structuredClone(sheet.excelConditions || []);
   const before = captureCellsForHistory(sheet, range);
   const changed = mutator(sheet, range, state.activeSheetIndex);
   if (!changed) {
@@ -3066,6 +3113,8 @@ function applyQuickAnalysisCellStyle(range, label, mutator, statusMessage) {
     sheetIndex: state.activeSheetIndex,
     before,
     after,
+    conditionsBefore,
+    conditionsAfter: structuredClone(sheet.excelConditions || []),
     selectionBefore: range,
     selectionAfter: range,
     selectionBeforeRanges: activeSelectionRanges().map((item) => ({ ...item })),
@@ -3142,6 +3191,7 @@ function quickAnalysisApplyDataBars(targetSheet, targetRange) {
     delete cell.quickAnalysisIcon;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), dataBar: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"dataBar");
   return numericCells.length;
 }
 
@@ -3157,11 +3207,13 @@ function quickAnalysisApplyColorScale(targetSheet, targetRange) {
   numericCells.forEach(({ row, col, value }) => {
     const ratio = Math.max(0, Math.min(1, (value - min) / span));
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = quickAnalysisScaleColor(ratio);
     cell.hasFill = true;
     delete cell.quickAnalysisBar;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"colorScale");
   return numericCells.length;
 }
 
@@ -3185,6 +3237,7 @@ function quickAnalysisApplyIconSet(targetSheet, targetRange) {
     delete cell.quickAnalysisBar;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), iconSet: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"iconSet");
   return numericCells.length;
 }
 
@@ -3198,6 +3251,7 @@ function quickAnalysisApplyGreaterThanAverage(targetSheet, targetRange) {
   numericCells.forEach(({ row, col, value }) => {
     if (value <= average) return;
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = "#c6efce";
     cell.css.color = "#006100";
     cell.hasFill = true;
@@ -3205,6 +3259,7 @@ function quickAnalysisApplyGreaterThanAverage(targetSheet, targetRange) {
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true, fontColor: true };
     changed += 1;
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"aboveAverage");
   return changed;
 }
 
@@ -3224,19 +3279,24 @@ function quickAnalysisApplyDuplicateValues(targetSheet, targetRange) {
   const duplicates = Array.from(buckets.values()).filter((list) => list.length > 1).flat();
   duplicates.forEach(({ row, col }) => {
     const cell = ensureCellModel(targetSheet, row, col);
+    cell.css = mutableCssObject(cell.css);
     cell.css.backgroundColor = "#ffc7ce";
     cell.css.color = "#9c0006";
     cell.hasFill = true;
     cell.hasFontColor = true;
     cell.quickAnalysisStyle = { ...(cell.quickAnalysisStyle || {}), background: true, fontColor: true };
   });
+  addQuickCondition(targetSheet,rangeToLabel(targetRange),"duplicateValues");
   return duplicates.length;
 }
 
 
 
 function quickAnalysisClearFormatsForSheet(targetSheet, targetRange) {
-  let changed = 0;
+  const groups = targetSheet.excelConditions || [];
+  const ref = rangeToLabel(targetRange);
+  targetSheet.excelConditions = groups.filter(group=>!group.quick || group.ref!==ref);
+  let changed = groups.length-targetSheet.excelConditions.length;
   forEachCellInRange(targetRange, (row, col) => {
     const cell = targetSheet.cells[cellKey(row, col)];
     if (!cell?.quickAnalysisStyle && !cell?.quickAnalysisBar && !cell?.quickAnalysisIcon) return;

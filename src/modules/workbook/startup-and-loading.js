@@ -366,6 +366,7 @@ import {
   startCellEdit,
   startColumnHeaderSelection,
   startEditAutoScroll,
+  sheetColumnsRightToLeft,
   startRowHeaderSelection,
   stopEditAutoScroll,
   syncEditableCellAlignment,
@@ -503,7 +504,6 @@ import {
   initDialogChromeObserver,
   readableLoadError,
   refreshServerVersionInfo,
-  rowHeightToPixels,
   safeJson,
   sanitizeFileName,
   setStatus,
@@ -1915,7 +1915,9 @@ function init() {
   $(document).on("pointerdown", closeSheetNavigatorMenuOnOutsidePointer);
   $(document).on("pointerdown", commitSheetTabRenameOnOutsidePointer);
   $(document).on("pointerdown", closeCellContextMenuOnOutsidePointer);
-  $(document).on("pointerdown", closeFileSideMenuOnOutsidePointer);
+  // Sheet resize handles consume pointerdown. Observe outside clicks before
+  // those controls stop propagation so the File menu cannot cover the sheet.
+  document.addEventListener("pointerdown", closeFileSideMenuOnOutsidePointer, true);
   $(document).on("pointerdown", closeRibbonDisplayMenuOnOutsidePointer);
   $(document).on("pointerdown", hideRibbonForAutoHideOnOutsidePointer);
   $(document).on("pointerdown", closeAutoFilterMenuOnOutsidePointer);
@@ -2393,6 +2395,8 @@ function init() {
   $toggleFormulasButton.on("click", toggleShowFormulasFromRibbon);
 
   window.addEventListener("resize", () => {
+    // Shrinking an RTL viewport changes its right edge without firing a scroll event.
+    if (sheetColumnsRightToLeft(activeSheet())) scheduleViewportRender();
     updateHorizontalScrollbar();
   });
   document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -2557,7 +2561,7 @@ function init() {
       const result = executeWorkbookMacroStatements(
         macro,
         macroIndex,
-        parseVbaMacroStatements(macro.code || ""),
+        parseVbaMacroStatements(macro.code || "", macro.name),
         {
           historyLabel: `マクロ実行 ${macro.name || `Macro${macroIndex + 1}`}`,
           statusLabel: macro.name || "マクロ",
@@ -2787,15 +2791,10 @@ function init() {
       const sheet = activeSheet();
       const targetIndex = Number(index);
       if (!sheet || !targetIndex) return false;
-      if (kind === "column") {
-        ensureSheetSize(sheet, sheet.rowCount, targetIndex);
-        sheet.columns[targetIndex - 1].hidden = Boolean(hidden);
-      } else {
-        ensureSheetSize(sheet, targetIndex, sheet.colCount);
-        sheet.rows[targetIndex - 1].hidden = Boolean(hidden);
-        if (hidden) sheet.rows[targetIndex - 1].height = 0;
-        else sheet.rows[targetIndex - 1].height = sheet.rows[targetIndex - 1].height || sheet.defaultRowHeight || rowHeightToPixels(15);
-      }
+      if (kind === "column") ensureSheetSize(sheet, sheet.rowCount, targetIndex);
+      else ensureSheetSize(sheet, targetIndex, sheet.colCount);
+      const range = { top: targetIndex, bottom: targetIndex, left: targetIndex, right: targetIndex };
+      applyHeaderHiddenToSheet(sheet, kind, [range], Boolean(hidden));
       renderSheet();
       updateSelectionUi();
       return true;
@@ -2962,7 +2961,7 @@ function cwsAgentCellValidationInfo(sheet, row, col, options = {}) {
   };
   if (type === "list") {
     const maxOptions = Math.max(1, Math.min(50, Math.floor(Number(options.maxOptions) || 20)));
-    const allOptions = validationListOptions(sheet, rule)
+    const allOptions = validationListOptions(sheet, rule,row,col)
       .map((item) => String(item ?? "").trim())
       .filter(Boolean);
     info.showDropDown = rule.showDropDown !== false;
@@ -3072,13 +3071,13 @@ function workbookFileFromDataTransfer(dataTransfer) {
 function isWorkbookFile(file) {
   if (!file) return false;
   const name = String(file.name || "").toLowerCase();
-  return /\.(html?|xlsx|xlsm|xls)$/i.test(name) || isWorkbookMimeType(file.type);
+  return /\.(html?|xlsx|xlsm|xlsb|xltx|xltm|xls)$/i.test(name) || isWorkbookMimeType(file.type);
 }
 
 
 
 function isWorkbookMimeType(type) {
-  return /text\/html|spreadsheetml\.sheet|spreadsheetml\.macroenabled|ms-excel(?:\.sheet\.macroenabled)?/i.test(String(type || ""));
+  return /text\/html|spreadsheetml\.(?:sheet|template)|spreadsheetml\.macroenabled|ms-excel(?:\.sheet\.macroenabled)?/i.test(String(type || ""));
 }
 
 
@@ -3125,6 +3124,9 @@ function workbookOpenFilePickerOptions() {
           "text/html": [".html", ".htm"],
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
           "application/vnd.ms-excel.sheet.macroEnabled.12": [".xlsm"],
+          "application/vnd.ms-excel.sheet.binary.macroEnabled.12": [".xlsb"],
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.template": [".xltx"],
+          "application/vnd.ms-excel.template.macroEnabled.12": [".xltm"],
           "application/vnd.ms-excel": [".xls"],
         },
       },
@@ -3233,8 +3235,7 @@ async function openSelectedWorkbookFile(file, options = {}) {
     // Keep the current trusted runtime; never execute scripts from the file.
     return loadCwsHtmlWorkbookFileInCurrentDocument(file, { fileHandle: options.fileHandle || null });
   }
-  await loadExcelFile(file, { fileHandle: options.fileHandle || null });
-  return true;
+  return Boolean(await loadExcelFile(file, { fileHandle: options.fileHandle || null }));
 }
 
 

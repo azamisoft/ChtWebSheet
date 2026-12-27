@@ -3,13 +3,15 @@ import {
   path,
 } from "../../e2e-real-upload.mjs";
 async function runAssertionsFormulasAndClipboard(scenarioState) {
+  const uncaught = scenarioState.messages.filter(message => /^(?:standalone [^:]*?)?pageerror:/.test(message));
+  if (uncaught.length) throw new Error("Uncaught browser errors in editor E2E: " + uncaught[0].split("\n")[0]);
   let { result, runtimeSource, exportedHtmlChecks, expectedReloadWorkbookName, standaloneBlockedRequests, standaloneOffline, standaloneRemoteFallback, standaloneEmptyModel, standaloneMalformedModel, standaloneWrappedModel, launcherBlockedRequests, standaloneLauncher, ar2Gridline, imageAndFont, imageSelection, footerLayout, realCtrlWheelZoom, zoomPopup, footerBeforeScroll, tabScroll, singleCellStatusBar, statusBarStats, autoFillSeries, insertDeleteDialog, shortcutUndo, wrapToolbar, formatUndoRedo, painterActiveAfterStart, toolbarSync, selectionFrame, copyStateAfterCopy, shortcutClipboard, copyStateWithTarget, richPaste, matchDestinationPaste, pasteSpecialFormats, pasteSpecialAdvanced, formulaPasteReferences, cutAndRepeatPaste, cellMenu, translationPaneInitial, translationPaneHeader, translationReplace, translationUndo, commentContextMenu, commentReplyFromMenu, memoContextMenu, memoEdit, memoToggleShown, memoToggleHidden, memoDelete, memoDeleteUndo, memoDeleteRedo, commentDeleteContextMenu, commentDelete, commentDeleteUndo, commentDeleteRedo, cellAnnotations, furigana, formatCellsDialog, cellMenuClear, cellMenuUndo, deleteKeyClear, deleteKeyUndo, backspaceClearEdit, backspaceUndo, popupDismissal, newSheet, colorPalette, headerSelection, selectionAutoScroll, keyboardNavigation, column, row, resizedHeaders, resizeHandleVisual, headerResizeUndoRedo, multiHeaderResize, lazyLoadAnchor, extension, trimmedExtension, whiteFillGridMask, mergeUndoRedo, mergeAutoFillMismatch, bottomBar, ribbon, mergedSingleSelection, mergedKeyboardNavigation, mergedCopyState, mergedPaste, mergedCrossSelection, importedNativeShapes } = scenarioState;
 
   if (
     autoFillSeries.label !== "A4:A7" ||
     autoFillSeries.a6 !== "3" ||
     autoFillSeries.a7 !== "4" ||
-    !autoFillSeries.handleColor?.includes("34, 197, 94") ||
+    autoFillSeries.handleColor !== "rgb(139, 92, 246)" ||
     !autoFillSeries.status?.includes("オートフィル") ||
     autoFillSeries.undoA6 === "3" ||
     autoFillSeries.undoA7 === "4" ||
@@ -53,6 +55,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     autoFillSeries.months?.a19 !== "4月" ||
     autoFillSeries.dateText?.a2 !== "2026/6/2" ||
     autoFillSeries.dateText?.a3 !== "2026/6/3" ||
+    autoFillSeries.dateText?.serial2 !== 46175 ||
+    autoFillSeries.dateText?.serial3 !== 46176 ||
     autoFillSeries.dateStep?.d6 !== "2026/6/5" ||
     autoFillSeries.dateStep?.e6 !== "2026/6/7" ||
     autoFillSeries.timeText?.c6 !== "10:00" ||
@@ -320,6 +324,11 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !keyboardNavigation.ribbonKeyboard?.focusedCommandAfterControlRight ||
     keyboardNavigation.ribbonKeyboard?.focusedCommandAfterControlRight === keyboardNavigation.ribbonKeyboard?.focusedCommandAfterDown ||
     keyboardNavigation.ribbonKeyboard?.focusedAfterEscape !== "home" ||
+    !Number.isInteger(keyboardNavigation.shortcutDateSerial) ||
+    keyboardNavigation.shortcutDateSerial !== Date.parse(keyboardNavigation.shortcutDate?.replaceAll("/", "-")) / 86400000 + 25569 ||
+    !Number.isFinite(keyboardNavigation.shortcutTimeSerial) ||
+    keyboardNavigation.shortcutTimeSerial < 0 || keyboardNavigation.shortcutTimeSerial >= 1 ||
+    Math.round(keyboardNavigation.shortcutTimeSerial * 1440) !== keyboardNavigation.shortcutTime?.split(":").reduce((h, m) => Number(h) * 60 + Number(m)) ||
     !/^\d{4}\/\d{2}\/\d{2}$/.test(keyboardNavigation.shortcutDate || "") ||
     !/^\d{2}:\d{2}$/.test(keyboardNavigation.shortcutTime || "") ||
     keyboardNavigation.ctrlEnterFormulaFill?.values?.join("|") !== "CtrlEnterFill|CtrlEnterFill|CtrlEnterFill|CtrlEnterFill" ||
@@ -478,7 +487,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !copyStateAfterCopy.selectionFrameClass?.includes("is-copy-source") ||
     copyStateAfterCopy.copyFrameCount !== 0 ||
     copyStateAfterCopy.animationName !== "marching-ants" ||
-    !copyStateAfterCopy.backgroundImage?.includes("34, 197, 94")
+    !copyStateAfterCopy.backgroundImage?.includes("139, 92, 246")
   ) {
     throw new Error("Copied cell selection should switch to a green Excel-like animated dashed copy frame.");
   }
@@ -765,7 +774,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     formatCellsDialog.color !== "rgb(112, 48, 160)" ||
     Number.parseFloat(formatCellsDialog.fontSize) < 23 ||
     formatCellsDialog.textAlign !== "right" ||
-    formatCellsDialog.alignItems !== "flex-end" ||
+    !["flex-end", "flow-end"].includes(formatCellsDialog.alignItems) ||
     formatCellsDialog.whiteSpace !== "pre-wrap" ||
     formatCellsDialog.disjointFillColor !== "#ddebf7" ||
     Number.parseFloat(formatCellsDialog.disjointFontSize) < 23 ||
@@ -846,7 +855,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
   }
 
 
-  if (!imageAndFont.imageCount || imageAndFont.imageCount !== 2 || imageAndFont.images.some((image) => !image.src?.startsWith("data:image/png;base64,") || image.width < 500 || image.height < 270 || image.naturalWidth <= 0)) {
+  if (!imageAndFont.imageCount || imageAndFont.imageCount !== 2 || imageAndFont.images.some((image) => !/^(blob:|data:image\/(png|webp);base64,)/.test(image.src) || image.width < 500 || image.height < 270 || image.naturalWidth <= 0)) {
     throw new Error("Worksheet images did not render from embedded Excel media.");
   }
 
@@ -1021,7 +1030,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 	    standaloneOffline.clipboard?.toolbar?.calls?.writeText !== 0 ||
 	    standaloneOffline.clipboard?.toolbar?.calls?.readText !== 0 ||
 	    standaloneOffline.clipboard?.copyEvent?.defaultPrevented !== true ||
-	    standaloneOffline.clipboard?.copyEvent?.setDataCalls !== 0 ||
+	    !standaloneOffline.clipboard?.copyEvent?.formats?.includes("text/plain") ||
+	    !standaloneOffline.clipboard?.copyEvent?.formats?.includes("text/html") ||
 	    !standaloneOffline.clipboard?.toolbar?.status?.includes("貼り付け") ||
 	    standaloneOffline.zoomDialog?.dialog?.title !== "ズーム" ||
 	    !standaloneOffline.zoomDialog?.dialog?.accessKeys?.includes("7") ||
@@ -1056,14 +1066,14 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneEmptyModel.emptyVisible ||
-    !standaloneEmptyModel.workspaceHidden ||
-    standaloneEmptyModel.tabsBeforeLoad !== 0 ||
+    !standaloneEmptyModel.blankReady ||
+    standaloneEmptyModel.workspaceHidden ||
+    standaloneEmptyModel.tabsBeforeLoad !== 1 ||
     standaloneEmptyModel.runtimeSource !== "local" ||
     !standaloneEmptyModel.standaloneFlag ||
     standaloneEmptyModel.modelLoaded ||
     !standaloneEmptyModel.rawModelPresent ||
-    !standaloneEmptyModel.status?.includes("Excel ファイルを選択") ||
+    !standaloneEmptyModel.status?.includes("新しいブックを作成") ||
     standaloneEmptyModel.alert ||
     standaloneEmptyModel.blockedRequests?.length
   ) {
@@ -1072,8 +1082,8 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneMalformedModel.emptyVisible ||
-    !standaloneMalformedModel.workspaceHidden ||
+    !standaloneMalformedModel.blankReady ||
+    standaloneMalformedModel.workspaceHidden ||
     standaloneMalformedModel.runtimeSource !== "local" ||
     !standaloneMalformedModel.standaloneFlag ||
     standaloneMalformedModel.modelLoaded ||
@@ -1107,9 +1117,9 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
 
 
   if (
-    !standaloneLauncher.beforeLoad.emptyVisible ||
-    !standaloneLauncher.beforeLoad.workspaceHidden ||
-    standaloneLauncher.beforeLoad.tabsBeforeLoad !== 0 ||
+    !standaloneLauncher.beforeLoad.blankReady ||
+    standaloneLauncher.beforeLoad.workspaceHidden ||
+    standaloneLauncher.beforeLoad.tabsBeforeLoad !== 1 ||
     standaloneLauncher.beforeLoad.runtimeSource !== "local" ||
     !standaloneLauncher.beforeLoad.standaloneFlag ||
     standaloneLauncher.beforeLoad.modelLoaded ||
@@ -1493,10 +1503,10 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     whiteFillGridMask.filled.backgroundColor !== "rgba(0, 0, 0, 0)" ||
     whiteFillGridMask.filled.borderRightColor !== "rgba(0, 0, 0, 0)" ||
     whiteFillGridMask.filled.borderBottomColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.leftNeighbor.borderRightColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.topNeighbor.borderBottomColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.untouched.borderRightColor !== "rgba(0, 0, 0, 0)" ||
-    whiteFillGridMask.untouched.borderBottomColor !== "rgba(0, 0, 0, 0)"
+    !whiteFillGridMask.maskedLeft ||
+    !whiteFillGridMask.maskedTop ||
+    !whiteFillGridMask.controlRight ||
+    !whiteFillGridMask.controlBottom
   ) {
     throw new Error("Explicit white fill should hide adjacent default gridlines while leaving untouched blank gridlines visible.");
   }
@@ -1583,7 +1593,7 @@ async function runAssertionsFormulasAndClipboard(scenarioState) {
     !mergedCopyState.frameClass?.includes("is-copy-source") ||
     mergedCopyState.copyFrameCount !== 0 ||
     mergedCopyState.animationName !== "marching-ants" ||
-    !mergedCopyState.backgroundImage?.includes("34, 197, 94") ||
+    !mergedCopyState.backgroundImage?.includes("139, 92, 246") ||
     mergedCopyState.clipboardStats?.clipboardSlots !== 3 ||
     mergedCopyState.clipboardStats?.clipboardStoredCells > mergedCopyState.clipboardStats?.clipboardSlots ||
     mergedCopyState.clipboardStats?.clipboardDenseSlots !== 0

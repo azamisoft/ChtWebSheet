@@ -1,3 +1,9 @@
+import { positionedInk } from "../editing/ink-anchors.js";
+import { printArea } from "../workbook/object-references.js";
+import { splitFormulaReferenceList } from "../workbook/import-model.js";
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
+import { setNumberFormat } from "../workbook/typed-values.js";
+import { storedFormula } from "../workbook/cell-content.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $formulaInput,
@@ -138,6 +144,7 @@ import {
   captureCellsForHistoryRanges,
   captureSheetForHistory,
   captureSheetsForHistory,
+  tableHeaderWritePlan,
   cloneCellModel,
   cloneCellScalarValue,
   cloneJsonLikeValue,
@@ -145,6 +152,7 @@ import {
   internCellsInRange,
   internCellsInRanges,
   normalizeInkStrokes,
+  sheetInkStrokes,
   pushHistory,
   stableObjectKey,
   storeCellModelForSheet,
@@ -212,6 +220,7 @@ import {
   decodeExcelRangeReference,
   firstDefinedNameReference,
   validationDefinedNameFromFormulaText,
+  tableHeaderIntersectsRange,
   validationQualifiedRange,
   validationReferenceFromFormula,
 } from "../workbook/tables-and-validation.js";
@@ -230,7 +239,27 @@ import {
 } from "../workbook/views-and-macros.js";
 
 
-function printSheetObjectsHtml(sheet, range, layout, renderScale = 1) {
+function printSheetObjectsHtml(sheet, range, layout, renderScale = 1, titles = {}) {
+  if (titles.rows || titles.cols) {
+    // Each rectangle has its own sheet origin. Clip crossing objects at
+    // the boundary so they cannot bleed through a repeated header.
+    const head = printHeadingOffsets(sheet, layout);
+    const pieces = [];
+    for (const rows of titles.rows ? [titles.rows, null] : [null]) {
+      for (const cols of titles.cols ? [titles.cols, null] : [null]) {
+        const area = {...range, ...rows, ...cols};
+        const {width,height} = printRangePixelBounds(sheet, area);
+        const x = head.left + (cols ? 0 : titles.width);
+        const y = head.top + (rows ? 0 : titles.height);
+        const contents = printSheetObjectsHtml(sheet, area, {...layout, printHeadings:false, printOffset:{left:x,top:y}}, renderScale);
+        if (!contents) continue;
+        const rect = [[x,y],[x+width,y],[x+width,y+height],[x,y+height]]
+          .map(pair=>pair.map(n=>roundCssNumber(n*renderScale)+"px").join(" ")).join(",");
+        pieces.push('<div style="position:absolute;inset:0;clip-path:polygon('+rect+')">'+contents+'</div>');
+      }
+    }
+    return pieces.join("");
+  }
   if (sheet?.showObjects === false) return "";
   const origin = printRangePixelBounds(sheet, range);
   const scaleValue = printRenderScale(renderScale);
@@ -255,6 +284,7 @@ function printRangePixelBounds(sheet, range) {
 
 
 function printHeadingOffsets(sheet, layout) {
+  if (layout.printOffset) return layout.printOffset;
   return {
     left: layout.printHeadings ? rowHeaderWidthForSheet(sheet) : 0,
     top: layout.printHeadings ? COLUMN_HEADER_HEIGHT : 0,
@@ -276,11 +306,15 @@ function printSheetImagesHtml(sheet, range, layout, origin = printRangePixelBoun
 
 
 function printImageHtml(sheet, image, origin, offsets, renderScale = 1) {
-  if (image?.hidden) return "";
+  if (image?.hidden || image?.printWithSheet === false) return "";
   const box = imageBoxToPixels(sheet, image);
   if (!box) return "";
   const visualBounds = imageVisualBoundsToPixels(image, box);
   if (!pixelBoxesIntersect(visualBounds, origin)) return "";
+  // Touching a page boundary has zero printable area.
+  if (visualBounds.left >= origin.right - .001 || visualBounds.top >= origin.bottom - .001 ||
+      visualBounds.left + visualBounds.width <= origin.left + .001 ||
+      visualBounds.top + visualBounds.height <= origin.top + .001) return "";
   const scaleValue = printRenderScale(renderScale);
   const relativeBox = {
     left: (box.left - origin.left + offsets.left) * scaleValue,
@@ -289,7 +323,7 @@ function printImageHtml(sheet, image, origin, offsets, renderScale = 1) {
     height: box.height * scaleValue,
   };
   const style = `${imageBoxBaseStyle(image, relativeBox)}${objectVisualStyle(image)};position:absolute`;
-  return imageObjectHtml(image, style, "", printObjectPositionAttrs(relativeBox), Number(sheet.displayScale || 1) * scaleValue);
+  return imageObjectHtml(image, style, "", printObjectPositionAttrs(relativeBox), Number(sheet.displayScale || 1) * scaleValue, box);
 }
 
 
@@ -395,7 +429,7 @@ function mapPrintAxisCoordinate(segments, value) {
 
 
 function printSheetInkHtml(sheet, range, layout, origin = printRangePixelBounds(sheet, range), renderScale = 1) {
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   if (!strokes.length) return "";
   const offsets = printHeadingOffsets(sheet, layout);
   const scaleValue = printRenderScale(renderScale);
@@ -433,10 +467,10 @@ function applyPageSetupDialog(dialog) {
   const printAreaText = String(dialog.querySelector("[data-page-setup-field='printArea']")?.value || "").trim();
   const titleRowsText = String(dialog.querySelector("[data-page-setup-field='printTitleRows']")?.value || "").trim();
   const titleColumnsText = String(dialog.querySelector("[data-page-setup-field='printTitleColumns']")?.value || "").trim();
-  const parsedPrintArea = printAreaText ? parsePageSetupRangeLabel(printAreaText, sheet) : null;
+  const areas = printAreaText ? splitFormulaReferenceList(printAreaText).map(text => parsePageSetupRangeLabel(text, sheet)) : [];
   const titleRows = titleRowsText ? parsePageSetupRangeLabel(titleRowsText, sheet) : null;
   const titleColumns = titleColumnsText ? parsePageSetupRangeLabel(titleColumnsText, sheet) : null;
-  if (printAreaText && !parsedPrintArea) {
+  if (printAreaText && (!areas.length || !areas.every(Boolean))) {
     showMessageBox("印刷範囲の参照が正しくありません。", { title: "Cht WebSheet" });
     return;
   }
@@ -459,7 +493,7 @@ function applyPageSetupDialog(dialog) {
     layout.pageOrder = dialog.querySelector("[data-page-setup-field='pageOrder']")?.value || layout.pageOrder;
     layout.comments = dialog.querySelector("[data-page-setup-field='comments']")?.value || layout.comments;
     layout.cellErrors = dialog.querySelector("[data-page-setup-field='cellErrors']")?.value || layout.cellErrors;
-    layout.printArea = parsedPrintArea ? { label: rangeToLabel(parsedPrintArea), range: parsedPrintArea } : null;
+    layout.printArea = printArea(areas, rangeToLabel);
     layout.printTitles = {
       rows: normalizePageSetupPrintTitleRows(titleRows, sheet),
       cols: normalizePageSetupPrintTitleColumns(titleColumns, sheet),
@@ -808,8 +842,7 @@ function insertInkPathFromPoints(points, tool) {
   const stroke = createInkStrokeFromPoints(points, tool);
   if (!stroke) return;
   const before = captureSheetForHistory(sheet);
-  sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes);
-  sheet.inkStrokes.push(stroke);
+  (sheet.inkStrokes ??= []).push(...positionedInk(sheet, [stroke]));
   state.selectedInkStrokeIds = [];
   pushHistory({
     sheetIndex: state.activeSheetIndex,
@@ -970,7 +1003,7 @@ function eraseInkStrokeAtSheetPoint(sheet, point, radius = 8) {
   if (!targetStroke && !targetLegacyImage) return { changed: false, before: null };
   const before = captureSheetForHistory(sheet);
   if (targetStroke) {
-    sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => stroke.id !== targetStroke.id);
+    sheet.inkStrokes = sheetInkStrokes(sheet).filter((stroke) => stroke.id !== targetStroke.id);
     state.selectedInkStrokeIds = (state.selectedInkStrokeIds || []).filter((id) => id !== targetStroke.id);
   } else {
     sheet.images = sheet.images.filter((image) => image.id !== targetLegacyImage.id);
@@ -981,7 +1014,7 @@ function eraseInkStrokeAtSheetPoint(sheet, point, radius = 8) {
 
 
 function eraseInkPointAtSheetPoint(sheet, point, radius = 10) {
-  const strokes = normalizeInkStrokes(sheet.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   const nextStrokes = [];
   let changed = false;
   const changedIds = new Set();
@@ -1005,7 +1038,7 @@ function eraseInkPointAtSheetPoint(sheet, point, radius = 10) {
   if (!changed && !targetLegacyImage) return { changed: false, before: null };
   const before = captureSheetForHistory(sheet);
   if (changed) {
-    sheet.inkStrokes = normalizeInkStrokes(nextStrokes);
+    sheet.inkStrokes = positionedInk(sheet, normalizeInkStrokes(nextStrokes));
     const remainingIds = new Set(sheet.inkStrokes.map((stroke) => stroke.id));
     state.selectedInkStrokeIds = (state.selectedInkStrokeIds || []).filter((id) => remainingIds.has(id) && !changedIds.has(id));
   }
@@ -1078,6 +1111,7 @@ function eraseInkStrokePartAtPoint(stroke, center, radius) {
   if (!touched) return { changed: false, strokes: [stroke] };
   const strokes = runs.map((points, index) => normalizeInkStrokes([{
     ...stroke,
+    cellAnchor: undefined, // Each remaining fragment has its own leading cell.
     id: index === 0 ? stroke.id : uniqueWorksheetObjectId("ink"),
     points,
   }])[0]).filter(Boolean);
@@ -1116,7 +1150,7 @@ function interpolateInkPoint(start, end, t) {
 
 
 function hitTestInkStroke(sheet, point, tolerance = 6) {
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   for (let index = strokes.length - 1; index >= 0; index -= 1) {
     const stroke = strokes[index];
     const box = inkStrokeBoundingBox(stroke, tolerance);
@@ -1165,7 +1199,7 @@ function selectInkObjectsInsideLasso(points) {
   if (!points || points.length < 2) return;
   const sheet = activeSheet();
   const box = pointListBoundingBox(points, 0);
-  const strokeIds = normalizeInkStrokes(sheet.inkStrokes)
+  const strokeIds = sheetInkStrokes(sheet)
     .filter((stroke) => {
       const strokeBox = inkStrokeBoundingBox(stroke);
       const center = { x: strokeBox.left + strokeBox.width / 2, y: strokeBox.top + strokeBox.height / 2 };
@@ -1197,7 +1231,7 @@ function selectInkObjectsInsideLasso(points) {
 function convertSelectedInkToFreeformShape() {
   const sheet = activeSheet();
   const selectedStrokeIds = selectedInkStrokeIdSet();
-  const strokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => selectedStrokeIds.has(stroke.id));
+  const strokes = sheetInkStrokes(sheet).filter((stroke) => selectedStrokeIds.has(stroke.id));
   const legacyImages = selectedImageObjects().filter((image) => image?.shape?.ink);
   if (!strokes.length && !legacyImages.length) {
     setStatus("変換するインクを選択してください。");
@@ -1235,7 +1269,7 @@ function convertSelectedInkToFreeformShape() {
     refreshShapeSource(image);
     insertedIds.push(image.id);
   });
-  sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes).filter((stroke) => !selectedStrokeIds.has(stroke.id));
+  sheet.inkStrokes = sheetInkStrokes(sheet).filter((stroke) => !selectedStrokeIds.has(stroke.id));
   legacyImages.forEach((image) => {
     image.name = image.name?.replace(/^インク/, "自由図形") || "自由図形";
     image.shape = { ...(image.shape || {}), ink: false, label: "自由図形", fillColor: "none" };
@@ -1263,7 +1297,7 @@ function convertSelectedInkToFreeformShape() {
 
 function clearInkObjects() {
   const sheet = activeSheet();
-  const strokes = normalizeInkStrokes(sheet.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   const targets = (sheet.images || []).filter((image) => image?.shape?.ink);
   if (!strokes.length && !targets.length) {
     setStatus("削除するインクがありません。");
@@ -1371,7 +1405,7 @@ function contiguousAutoSumSource(sheet, sheetId, startRow, startCol, rowStep, co
 function autoSumCellLooksSummable(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
   if (!cell) return false;
-  if (cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("="))) return true;
+  if (storedFormula(cell)) return true;
   const value = cell.raw ?? cell.cached ?? getDisplayForCell(sheet, sheetId, row, col);
   if (value == null || String(value).trim() === "") return false;
   if (typeof value === "number") return Number.isFinite(value);
@@ -2126,6 +2160,7 @@ function writeHomeSeriesCell(sheet, row, col, sourceCell, value) {
   nextCell.row = row;
   nextCell.col = col;
   nextCell.raw = value;
+  delete nextCell[editIntent];
   nextCell.formula = null;
   nextCell.cached = value;
   nextCell.display = displayValue(value, nextCell.numFmt);
@@ -2175,6 +2210,7 @@ function applyHomeJustifyFill() {
     nextCell.row = target.row;
     nextCell.col = target.col;
     nextCell.raw = value;
+    delete nextCell[editIntent];
     nextCell.formula = null;
     nextCell.cached = value;
     nextCell.display = value;
@@ -2401,7 +2437,7 @@ function copyWorksheetFillCell(targetSheet, row, col, sourceCell, mode) {
     next.hasFill = Boolean(sourceCell.hasFill);
     next.hasFontColor = Boolean(sourceCell.hasFontColor);
     next.borders = sourceCell.borders || {};
-    next.numFmt = sourceCell.numFmt || "";
+    setNumberFormat(next, sourceCell.numFmt);
     next.protection = cloneJsonLikeValue(sourceCell.protection);
   }
   next.row = row;
@@ -2523,7 +2559,11 @@ function homeFillPlanForRange(sheet, range, fillDirection, sheetIndex = state.ac
 
 function fillSelectionFromHomeSheetGroup(fill) {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1 || !fill?.range) return false;
+  if (!fill?.range) return false;
+  if (!sheetIndexes.length) {
+    if (!tableHeaderIntersectsRange(activeSheet(), fill.fillRange)) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const items = [];
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
@@ -2543,7 +2583,8 @@ function fillSelectionFromHomeSheetGroup(fill) {
     items.push({ sheetIndex, sheet, ...plan, ranges: [plan.range] });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items.map(item => ({ sheet: item.sheet, ranges: [item.fillRange] })));
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
@@ -2553,6 +2594,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
       applyAutoFillMerges(item.sheet, item.sourceRange, item.fillRange, item.fillDirection);
       internCellsInRange(item.sheet, item.range);
     });
+    const names = headers?.apply();
     refreshChartsForGroupedRanges(items);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: fill.range.top, col: fill.range.left };
@@ -2565,6 +2607,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
     state.selectedImages = [];
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore: fill.selectionBefore,
@@ -2579,6 +2622,7 @@ function fillSelectionFromHomeSheetGroup(fill) {
     setStatus(`${sheetIndexes.length} 個のシートの${rangeToLabel(fill.range)} にフィルを適用しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`フィルを適用できませんでした：${error.message || error}`);
   }
@@ -2600,7 +2644,9 @@ function writeHomeFillCells(sheet, sourceRange, fillRange, direction) {
     const rowOffset = row - sourcePoint.row;
     const colOffset = col - sourcePoint.col;
     if (typeof nextCell.formula === "string" && nextCell.formula.startsWith("=")) {
-      nextCell.formula = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset);
+      const planned = shiftFormulaReferences(nextCell.formula, rowOffset, colOffset, true);
+      planFormula(nextCell, planned);
+      nextCell.formula = planned;
       nextCell.raw = nextCell.formula;
       nextCell.cached = null;
       nextCell.display = nextCell.formula;
@@ -2681,7 +2727,12 @@ function clearSelectionFromHome(mode = "contents") {
 
 function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefore, selectionBeforeRanges) {
   const sheetIndexes = activeSheetGroupEditIndexes();
-  if (sheetIndexes.length <= 1 || !ranges?.length) return false;
+  if (!ranges?.length) return false;
+  if (!sheetIndexes.length) {
+    if (!["contents", "all"].includes(normalizedMode) ||
+        !ranges.some(r => tableHeaderIntersectsRange(activeSheet(), r))) return false;
+    sheetIndexes.push(state.activeSheetIndex);
+  }
   const items = [];
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
@@ -2692,7 +2743,8 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     items.push({ sheetIndex, sheet, ranges: targetRanges });
   }
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items, normalizedMode);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
@@ -2707,6 +2759,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
       });
       internCellsInRanges(item.sheet, item.ranges);
     });
+    const names = headers?.apply();
     refreshChartsForGroupedRanges(items);
     state.hf = buildFormulaEngine(state.model);
     const firstRange = ranges[0];
@@ -2720,6 +2773,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     state.selectedImages = [];
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore,
@@ -2734,6 +2788,7 @@ function clearSelectionFromHomeSheetGroup(normalizedMode, ranges, selectionBefor
     setStatus(`${sheetIndexes.length} 個のシートの${rangesToLabel(ranges)} の${homeClearLabel(normalizedMode)}を実行しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     setStatus(`クリアを実行できませんでした：${error.message || error}`);
   }
@@ -2752,6 +2807,7 @@ function clearCellModelForHome(sheet, key, mode) {
   const cell = cloneCellModel(existing);
   if (mode === "contents") {
     cell.raw = null;
+    delete cell[editIntent];
     cell.formula = null;
     cell.cached = null;
     cell.display = "";
@@ -2761,16 +2817,24 @@ function clearCellModelForHome(sheet, key, mode) {
     delete cell.phoneticProperties;
     delete cell.showPhonetic;
     delete cell.sparkline;
+    delete cell.excelValue;
   } else if (mode === "formats") {
+    delete cell.excelFeature;
+    delete cell.excelCheckbox;
+    delete cell.excelDecoration;
+    delete cell.excelNative;
+    delete cell.excelTextAlignment;
+    delete cell.excelFontName;
     cell.css = {};
     cell.hasFill = false;
     cell.hasFontColor = false;
     cell.borders = {};
-    cell.numFmt = "";
+    setNumberFormat(cell, "");
     delete cell.richText;
   } else if (mode === "comments") {
     cell.comment = null;
     cell.note = null;
+    delete cell.excelNote;
     cell.noteVisible = false;
   } else if (mode === "hyperlinks") {
     cell.hyperlink = null;
@@ -2804,7 +2868,7 @@ function handleFindSelectMenuAction(event) {
   } else if (action === "go-to-special") {
     openSpecialDialog();
   } else if (action === "select-formulas") {
-    selectCellsByPredicate("数式", (cell) => Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.startsWith("="))));
+    selectCellsByPredicate("数式", (cell) => Boolean(cell?.dataTableFormula || storedFormula(cell)));
   } else if (action === "select-comments") {
     selectCellsByPredicate("コメント", cellHasComment);
   } else if (action === "select-notes") {
@@ -3020,7 +3084,7 @@ function applySpecialSelection(dialog) {
   closeSpecialDialog();
   if (option === "comments") selectCellsByPredicate("コメント", cellHasComment);
   else if (option === "constants") selectCellsByPredicate("定数", cellHasConstant);
-  else if (option === "formulas") selectCellsByPredicate("数式", (cell) => Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.startsWith("="))));
+  else if (option === "formulas") selectCellsByPredicate("数式", (cell) => Boolean(cell?.dataTableFormula || storedFormula(cell)));
   else if (option === "blanks") selectBlankCellsFromSelection();
   else if (option === "row-differences") selectDifferencesFromSelection("row");
   else if (option === "column-differences") selectDifferencesFromSelection("column");

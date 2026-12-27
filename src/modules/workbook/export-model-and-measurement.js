@@ -1,3 +1,22 @@
+import { verifyHostParts } from "./excel-host-parts.js";
+import {writeChartSheets} from "./excel-chart-sheets.js";
+import { encodeCellText } from "./excel-cell-text.js";
+import { scalarArrayFormula } from "../formula/array-context.js";
+import { activeTable, totalColumn } from "./table-state.js";
+import { retainedFill, retainedTooltip, axisStyle } from "./excel-style-state.js";
+import { errorCode } from "../formula/excel-values.js";
+import { storedFormula, storedScalar } from "./cell-content.js";
+import { columnNumber } from "../ui/help-and-utilities.js";
+import { shiftFormulaReferences } from "../editing/autofill.js";
+import { rebuildNative } from "./excel-pivot-layout.js";
+import { nativePivotPlan } from "./excel-pivot-writer.js";
+import { fontFamilyForExcel } from "./formulas-and-sheet-tabs.js";
+import { unchangedSerial } from "./excel-value-audit.js";
+import { arrayCell, singleCellMaster, spillFor } from "../formula/excel-arrays.js";
+import { tableIdentifier, uniqueTableIdentifier, explicitTableData } from "./table-identity.js";
+import { excelFunctionNames } from "../formula/excel-functions.js";
+import { exportableCache, liveFormulaResult, writeExcelParts } from "./excel-compatibility.js";
+import { nativeObject } from "./excel-drawings.js";
 import { patchExcelPhonetics } from "./excel-phonetics.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -25,6 +44,7 @@ import {
 } from "../data/filter-and-text-tools.js";
 import {
   sortCustomListById,
+  tableForAutoFilterRange,
   tableSortStateForFilterRange,
   visibleTableSortStates,
 } from "../data/sort-and-autofilter.js";
@@ -71,7 +91,6 @@ import {
 import {
   createPixelPositionCache,
   forEachCellInRange,
-  normalizeRichTextLineEndings,
   paintCanvasCells,
   rangePixelRect,
 } from "../rendering/grid-and-canvas.js";
@@ -90,7 +109,7 @@ import {
   escapeHtml,
   excelSerial1900To1904,
   excelSerialToDate,
-  isDateFormat,
+  isCalendarFormat,
   normalizeVersionInfo,
   refreshServerVersionInfo,
   renderVersionDialogContent,
@@ -158,6 +177,7 @@ import {
   normalizeNote,
   normalizeOutlineSettings,
   topLeftCellFromScrollRecord,
+  tableAutoFilterRange,
 } from "./tables-and-validation.js";
 import {
   normalizedPageLayoutSettings,
@@ -166,7 +186,7 @@ import {
 } from "./vba-and-printing.js";
 
 
-async function postProcessExcelWorkbookBuffer(buffer, model, type) {
+async function postProcessExcelWorkbookBuffer(buffer, model, type, report, pivots) {
   await loadJsZipModule();
   const zip = await JSZip.loadAsync(buffer);
   await patchExcelWorkbookDefinedNames(zip, model);
@@ -186,6 +206,9 @@ async function postProcessExcelWorkbookBuffer(buffer, model, type) {
   await patchExcelTableDefinitions(zip, model, autoFilterExportContext);
   await finalizeExcelAutoFilterExportContext(zip, autoFilterExportContext);
   await patchExcelPhonetics(zip, model);
+  await writeExcelParts(zip,model,report,pivots);
+  await writeChartSheets(zip,model,report);
+  await verifyHostParts(zip,model,report);
   return zip.generateAsync({ type: "arraybuffer" });
 }
 
@@ -254,7 +277,7 @@ function excelWorkbookDefinedNameXmlEntries(model) {
         definition.hidden ? 'hidden="1"' : "",
         definition.comment ? `comment="${escapeAttr(definition.comment)}"` : "",
       ].filter(Boolean).join(" ");
-      return `<definedName ${attributes}>${escapeHtml(refersTo)}</definedName>`;
+      return `<definedName ${attributes}>${escapeHtml(excelFunctionNames(explicitTableData(refersTo, model), true))}</definedName>`;
     })
     .filter(Boolean);
 }
@@ -262,13 +285,18 @@ function excelWorkbookDefinedNameXmlEntries(model) {
 
 
 async function patchExcelWorkbookMacroContentType(zip, type) {
-  if (type?.value !== "xlsm") return;
+  const main = {
+    xlsm: "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    xltm: "application/vnd.ms-excel.template.macroEnabled.main+xml",
+    xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+  }[type?.value];
+  if (!main) return;
   const file = zip.file("[Content_Types].xml");
   if (!file) return;
   const xml = await file.async("text");
   const nextXml = xml.replace(
     /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet\.main\+xml/g,
-    "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    main,
   );
   zip.file("[Content_Types].xml", nextXml);
 }
@@ -313,7 +341,7 @@ function excelWorkbookCalcPrXml(model) {
     properties.fullPrecision === false ? 'fullPrecision="0"' : "",
     properties.iterate ? 'iterate="1"' : "",
     properties.iterate ? `iterateCount="${Math.max(1, Math.round(Number(properties.iterateCount) || 100))}"` : "",
-    properties.iterate ? `iterateDelta="${Number(properties.iterateDelta) || 0.001}"` : "",
+    properties.iterate ? `iterateDelta="${Number(properties.iterateDelta ?? 0.001)}"` : "",
   ].filter(Boolean);
   return `<calcPr ${attributes.join(" ")}/>`;
 }
@@ -853,7 +881,7 @@ function patchXmlTagAttribute(tag, name, value) {
 
 
 async function patchExcelPreservedOoxmlPackage(zip, model, type) {
-  if (type?.value !== "xlsm") return;
+  if (!["xlsm","xltm"].includes(type?.value)) return;
   const preserved = normalizePreservedOoxmlPackage(model?.ooxmlPackage);
   if (!preserved?.hasVbaProject) return;
   preserved.entries.forEach((entry) => {
@@ -979,6 +1007,9 @@ function patchWorksheetOutlineCollapsedXml(xml, sheet) {
 
 
 function patchWorksheetOutlinePropertiesXml(xml, sheet) {
+  // ExcelJS may put the print options ahead of the outline. CT_SheetPr
+  // requires tabColor, outlinePr, pageSetUpPr in that order.
+  xml = xml.replace(/(<pageSetUpPr\b[^>]*\/>)(\s*)(<outlinePr\b[^>]*\/>)/, "$3$2$1");
   const settings = normalizeOutlineSettings(sheet?.outlineSettings);
   const hasNonDefault = settings.summaryBelow === false || settings.summaryRight === false || settings.applyStyles === true;
   const hasOutlinePr = /<outlinePr\b/.test(String(xml || ""));
@@ -1000,7 +1031,7 @@ function patchWorksheetOutlinePropertiesXml(xml, sheet) {
     return String(xml || "").replace(/<sheetPr\b([^>]*)\/>/, `<sheetPr$1>${outlinePr}</sheetPr>`);
   }
   if (/<sheetPr\b[^>]*>/.test(String(xml || ""))) {
-    return String(xml || "").replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}${outlinePr}`);
+    return xml.replace(/<sheetPr\b[^>]*>(?:\s*<tabColor\b[^>]*\/>)?/, (tag) => tag + outlinePr);
   }
   return String(xml || "").replace(/<worksheet\b[^>]*>/, (tag) => `${tag}<sheetPr>${outlinePr}</sheetPr>`);
 }
@@ -1089,19 +1120,36 @@ async function patchExcelWorksheetDataValidations(zip, model) {
     if (!file) return;
     const xml = await file.async("text");
     const block = excelWorksheetDataValidationsXml(sheet);
-    const nextXml = replaceWorksheetDataValidationsXml(xml, block);
+    let nextXml = replaceWorksheetDataValidationsXml(xml, block);
+    const extended = excelWorksheetDataValidationsXml(sheet,true);
+    if (extended) {
+      const ext='<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">'+extended+'</ext>';
+      nextXml=/<\/extLst>\s*<\/worksheet>/.test(nextXml)?nextXml.replace(/<\/extLst>\s*<\/worksheet>/,()=>ext+"</extLst></worksheet>"):nextXml.replace("</worksheet>",()=>"<extLst>"+ext+"</extLst></worksheet>");
+    }
     if (nextXml !== xml) zip.file(path, nextXml);
   }));
 }
 
 
 
-function excelWorksheetDataValidationsXml(sheet) {
-  const groups = excelWorksheetDataValidationGroups(sheet);
-  const items = groups.map(({ descriptor, cells, ranges }) => {
+function excelWorksheetDataValidationsXml(sheet,extended=false) {
+  const groups = excelWorksheetDataValidationGroups(sheet).filter(g=>!!g.descriptor.extended===extended);
+  const items = groups.map(({ descriptor, cells, ranges, anchor }) => {
     const sqref = [excelSqrefFromCells(cells), ...ranges.map(rangeToLabel)].filter(Boolean).join(" ");
+    // Excel evaluates relative references from the first point in sqref.
+    const first = anchor && /^([A-Z]+)(\d+)/.exec(sqref);
+    if (first) {
+      const dr = Number(first[2]) - anchor.row, dc = columnNumber(first[1]) - anchor.col;
+      if (dr || dc) descriptor = { ...descriptor, formulas: descriptor.formulas.map(f => shiftFormulaReferences(f, dr, dc)) };
+    }
+    if(extended){
+      const attrs=Object.entries(descriptor.attrs).filter(([,v])=>v!=null&&v!=="").map(([k,v])=>k+'="'+escapeAttr(v)+'"').join(" ");
+      const formulas=descriptor.formulas.map((f,i)=>`<x14:formula${i+1}><xm:f>${escapeXml(f)}</xm:f></x14:formula${i+1}>`).join("");
+      return `<x14:dataValidation ${attrs}>${formulas}<xm:sqref>${escapeXml(sqref)}</xm:sqref></x14:dataValidation>`;
+    }
     return excelDataValidationXml(descriptor, sqref);
   }).filter(Boolean);
+  if(extended&&items.length)return `<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="${items.length}">${items.join("")}</x14:dataValidations>`;
   return items.length ? `<dataValidations count="${items.length}">${items.join("")}</dataValidations>` : "";
 }
 
@@ -1112,8 +1160,9 @@ function excelWorksheetDataValidationGroups(sheet) {
   function groupFor(validation) {
     const descriptor = excelDataValidationXmlDescriptor(validation);
     if (!descriptor) return null;
-    const key = JSON.stringify(descriptor);
-    if (!groups.has(key)) groups.set(key, { descriptor, cells: [], ranges: [] });
+    const anchor = descriptor.formulas.length ? validation.anchor : null;
+    const key = JSON.stringify([descriptor, anchor]);
+    if (!groups.has(key)) groups.set(key, { descriptor, anchor, cells: [], ranges: [] });
     return groups.get(key);
   }
   for (const cell of Object.values(sheet?.cells || {})) {
@@ -1154,7 +1203,7 @@ function excelDataValidationXmlDescriptor(validation = {}) {
     ...(validation.imeMode && validation.imeMode !== "noControl" ? { imeMode: validation.imeMode } : {}),
   };
   if ((type === "list" || type === "custom") && !formulas[0]) return null;
-  return { attrs, formulas };
+  return { attrs, formulas, extended:!!validation.extended };
 }
 
 
@@ -1443,6 +1492,11 @@ function removeWorksheetAutoFilterAndSortStateXml(xml) {
 
 
 function excelAutoFilterXml(sheet = {}, exportContext = null) {
+  // A table filter is also exposed as the active filter in the UI. A
+  // second worksheet filter over those rows can make readers classify
+  // manually hidden rows as filtered, changing SUBTOTAL(9) after recalc.
+  const owner = tableForAutoFilterRange(sheet, sheet.autoFilter?.range);
+  if (owner && !owner.pivotNative && !owner.pivotSource && owner.showFilterButton !== false) return "";
   const sortState = sheet.sortState || tableSortStateForFilterRange(sheet, sheet.autoFilter?.range);
   return excelAutoFilterXmlForState(sheet.autoFilter, sortState, exportContext);
 }
@@ -1774,10 +1828,11 @@ function excelModelTableLookup(model) {
     (sheet.tables || []).forEach((table, tableIndex) => {
       if (!table?.range) return;
       const ref = rangeToLabel(table.range);
-      const names = [table.name, table.displayName, `Table${tableIndex + 1}`]
-        .map((name) => String(name || "").trim())
-        .filter(Boolean);
-      entries.push({ sheetIndex, sheet, table, tableIndex, ref, names });
+      // An ordinal fallback must not capture a real Table1 on a different
+      // sheet. Use it only when the model has no explicit identifier.
+      const names = [table.name, table.displayName].filter(Boolean).map(tableIdentifier);
+      if (!names.length) names.push("Table" + (tableIndex + 1));
+      entries.push({ sheetIndex, sheet, table: activeTable(sheet, table), tableIndex, ref, names });
     });
   });
   return { entries };
@@ -1797,7 +1852,8 @@ function excelModelTableForXml(xml, lookup) {
     }),
   );
   if (byName) return byName.table;
-  return lookup.entries.find((entry) => entry.ref === ref)?.table || null;
+  const candidates = lookup.entries.filter((entry) => entry.ref === ref);
+  return candidates.length === 1 ? candidates[0].table : null;
 }
 
 
@@ -1815,11 +1871,9 @@ function patchExcelTableAutoFilterXml(xml, table, exportContext = null) {
   if (table.showFilterButton === false) {
     return xml.replace(/<autoFilter\b[\s\S]*?<\/autoFilter>|<autoFilter\b[^>]*\/>/, "");
   }
-  const filter = table.autoFilterState?.range
-    ? table.autoFilterState
-    : { range: table.range, criteria: {}, hiddenButtons: {} };
-  if (!filter?.range) return xml;
-  const tableFilter = { ...filter };
+  const range = tableAutoFilterRange(table);
+  if (!range) return xml;
+  const tableFilter = { ...table.autoFilterState, range };
   delete tableFilter.sortState;
   const autoFilterXml = excelAutoFilterXmlForState(tableFilter, null, exportContext);
   if (!autoFilterXml) return xml;
@@ -1835,7 +1889,7 @@ function patchExcelTableColumnFormulasXml(xml, table) {
   const columns = Array.isArray(table.columns) ? table.columns : [];
   if (!columns.some((column) => column?.calculatedColumnFormula || column?.totalsRowFormula)) return xml;
   let index = 0;
-  return String(xml || "").replace(/<tableColumn\b[^>]*(?:\/>|>[\s\S]*?<\/tableColumn>)/g, (columnXml) => {
+  return String(xml || "").replace(/<tableColumn\b[^>]*?(?:\/>|>[\s\S]*?<\/tableColumn>)/g, (columnXml) => {
     const model = columns[index++] || {};
     let next = columnXml;
     if (model.calculatedColumnFormula) {
@@ -1851,14 +1905,14 @@ function patchExcelTableColumnFormulasXml(xml, table) {
 
 
 function upsertTableColumnChildXml(columnXml, childName, formula) {
-  const text = String(formula || "").replace(/^=/, "");
+  const text = excelFunctionNames(explicitTableData(String(formula || "").replace(/^=/, ""), state.model), true);
   if (!text) return columnXml;
   const namePattern = escapeRegExp(childName);
   const child = `<${childName}>${escapeHtml(text)}</${childName}>`;
   const existing = new RegExp(`<${namePattern}\\b[\\s\\S]*?<\\/${namePattern}>`);
-  if (existing.test(columnXml)) return columnXml.replace(existing, child);
-  if (/\/>$/.test(columnXml)) return columnXml.replace(/\/>$/, `>${child}</tableColumn>`);
-  return columnXml.replace(/<\/tableColumn>$/, `${child}</tableColumn>`);
+  if (existing.test(columnXml)) return columnXml.replace(existing, () => child);
+  if (/\/>$/.test(columnXml)) return columnXml.replace(/\/>$/, () => `>${child}</tableColumn>`);
+  return columnXml.replace(/<\/tableColumn>$/, () => `${child}</tableColumn>`);
 }
 
 
@@ -1902,11 +1956,21 @@ function sanitizeWorksheetName(name) {
 
 
 function exportSheetDimensionsToExcel(sheet, worksheet) {
+  // Keep unrounded Excel dimensions on the row/column itself so insertion,
+  // deletion, zoom and HTML persistence cannot move them to another index.
+  const scale = sheet.displayScale || 1;
+  const original = sheet.excelDefaultSizes;
+  const unchanged = (px,base) => Math.abs(px/scale - base) < 1e-6;
+  if (original?.width > 0 && unchanged(sheet.defaultColumnWidth, original.widthPixels)) worksheet.properties.defaultColWidth = original.width;
+  if (original?.height > 0 && unchanged(sheet.defaultRowHeight, original.heightPixels)) worksheet.properties.defaultRowHeight = original.height;
   const columnCount = Math.max(1, Number(sheet.colCount) || sheet.columns?.length || 1);
   for (let col = 1; col <= columnCount; col += 1) {
     const column = sheet.columns?.[col - 1] || {};
     const target = worksheet.getColumn(col);
-    target.width = pixelsToExcelColumnWidth(column.width || sheet.defaultColumnWidth || columnWidthToPixels(8.43));
+    if (column.excelStyle) target.style=structuredClone(column.excelStyle.native);
+    const px = column.width || sheet.defaultColumnWidth || columnWidthToPixels(8.43);
+    target.width = column.excelWidth > 0 && unchanged(px,column.excelWidthPixels)
+      ? column.excelWidth : pixelsToExcelColumnWidth(px / scale, sheet.widthMetrics?.maxDigitWidth);
     target.hidden = column.hidden === true;
     if (Number.isFinite(Number(column.outlineLevel)) && Number(column.outlineLevel) > 0) {
       target.outlineLevel = Math.max(0, Math.min(7, Math.round(Number(column.outlineLevel))));
@@ -1916,7 +1980,10 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
   for (let row = 1; row <= rowCount; row += 1) {
     const rowModel = sheet.rows?.[row - 1] || {};
     const target = worksheet.getRow(row);
-    target.height = pixelsToExcelRowHeight(rowModel.height || sheet.defaultRowHeight || rowHeightToPixels(15));
+    if(rowModel.excelStyle) target.style=structuredClone(rowModel.excelStyle.native);
+    const px = rowModel.height || sheet.defaultRowHeight || rowHeightToPixels(15);
+    target.height = rowModel.excelHeight > 0 && unchanged(px,rowModel.excelHeightPixels)
+      ? rowModel.excelHeight : pixelsToExcelRowHeight(px / scale);
     target.hidden = rowModel.hidden === true;
     if (Number.isFinite(Number(rowModel.outlineLevel)) && Number(rowModel.outlineLevel) > 0) {
       target.outlineLevel = Math.max(0, Math.min(7, Math.round(Number(rowModel.outlineLevel))));
@@ -1929,6 +1996,12 @@ function exportSheetDimensionsToExcel(sheet, worksheet) {
 function exportSheetTablesToExcel(sheet, worksheet, tableNames = new Set(), options = {}) {
   (sheet.tables || []).forEach((table, index) => {
     if (!table?.range) return;
+    if (table.pivotNative && options.model?.excelPivots && !rebuildNative(options.model, table)) return;
+    if (table.pivotSource && options.pivots) {
+      const plan = nativePivotPlan(options.model, sheet, table, (source,cell) => liveFormulaResult(source, getSheetId(source.name), cell, options));
+      if (plan) { options.pivots.push(plan); return; }
+      options.report?.("pivot",sheet.name);
+    }
     const range = table.range;
     const columnCount = Math.max(1, range.right - range.left + 1);
     const headerRow = table.showHeaderRow !== false;
@@ -1967,11 +2040,11 @@ function exportSheetTablesToExcel(sheet, worksheet, tableNames = new Set(), opti
 function excelTableCellValue(sheet, row, col, options = {}) {
   const cell = sheet.cells?.[cellKey(row, col)];
   if (!cell) return null;
-  const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
-  if (formula) return { formula: formula.replace(/^=/, ""), result: excelExportScalarValue(cell.cached ?? null, cell, options) };
-  if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
+  const formula = storedFormula(cell);
+  if (formula) return { formula: excelFunctionNames(explicitTableData(formula.replace(/^=/, ""), options.model ?? state.model), true), result: excelExportScalarValue(liveFormulaResult(sheet,getSheetId(sheet.name),cell,options), cell, options) };
+  if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
-  return cell.display || "";
+  return excelExportScalarValue(cell.display || "", cell, options);
 }
 
 
@@ -1979,13 +2052,13 @@ function excelTableCellValue(sheet, row, col, options = {}) {
 function excelTableColumnModel(sheet, table, offset) {
   const range = table.range;
   const col = range.left + offset;
-  const source = table.columns?.[offset] || {};
+  const source = totalColumn(sheet, table, offset);
   const headerText = source.name || (table.showHeaderRow !== false ? getDisplayForCell(sheet, getSheetId(sheet.name), range.top, col) : "") || `Column${offset + 1}`;
   const hiddenButtons = table.autoFilterState?.hiddenButtons || {};
   return {
     name: String(headerText || `Column${offset + 1}`),
-    filterButton: table.showFilterButton !== false && hiddenButtons[col] !== true && hiddenButtons[offset] !== true,
-    totalsRowLabel: source.totalsRowLabel || (offset === 0 ? "Total" : ""),
+    filterButton: table.showFilterButton !== false && hiddenButtons[col] !== true,
+    totalsRowLabel: source.totalsRowLabel || "",
     totalsRowFunction: excelTableTotalsFunction(source),
     ...(source.totalsRowFormula ? { totalsRowFormula: String(source.totalsRowFormula).replace(/^=/, "") } : {}),
   };
@@ -2016,27 +2089,17 @@ function excelTableStyleModel(table = {}) {
 
 
 function excelSafeTableName(value) {
-  const text = String(value || "Table1").replace(/[^\p{L}\p{N}_\\.]/gu, "_").replace(/^[^A-Za-z_]/, "_").slice(0, 240);
-  return text && !/^[A-Z]{1,3}\d+$/i.test(text) ? text : `Table_${text || "1"}`;
+  return tableIdentifier(value);
 }
-
 
 
 function uniqueExcelTableName(value, usedNames = new Set()) {
-  const base = excelSafeTableName(value);
-  let name = base;
-  let index = 1;
-  while (usedNames.has(name.toLocaleLowerCase("ja-JP"))) {
-    index += 1;
-    name = `${base}_${index}`;
-  }
-  usedNames.add(name.toLocaleLowerCase("ja-JP"));
-  return name;
+  return uniqueTableIdentifier(value, usedNames);
 }
 
 
 
-function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
+function exportSheetCellsToExcel(sheet, worksheet, options = {}, sheetIndex) {
   const sheetId = getSheetId(sheet.name);
   // HTML stores formatted blanks as ranges. Only visit their covered cells,
   // and leave any values already created by Excel tables alone.
@@ -2058,38 +2121,67 @@ function exportSheetCellsToExcel(sheet, worksheet, options = {}) {
     applyExcelExportCellValidation(cell, target);
     applyExcelExportCellNote(cell, target);
   });
+  for (const cell of Object.values(sheet.cells || {})) {
+    if (!cell?.formula) continue;
+    const data = spillFor(sheet, cell.row, cell.col, cell.formula);
+    const anchor = worksheet.getCell(cell.row,cell.col);
+    const end = data ? columnName(cell.col+data[0].length-1)+(cell.row+data.length-1) : anchor.address;
+    // ExcelJS's formula value getter drops falsy results when copying.
+    // The result getter preserves 0, false, and the empty string.
+    const result = anchor.result;
+    if (!data && !(options.arrayFormula?.(cell.formula, sheetIndex) ?? scalarArrayFormula(cell.formula)) && !singleCellMaster(sheet, cell, result)) continue;
+    anchor.value = {formula: anchor.formula, result, shareType:"array", ref:anchor.address+":"+end};
+    // An unverified master cannot certify any of its derived caches.
+    if (result === undefined || !data) continue;
+    data.forEach((row,dy)=>row.forEach((value,dx)=>{
+      if (!dx && !dy) return;
+      const target = worksheet.getCell(cell.row+dy,cell.col+dx);
+      if (target.value != null) throw new Error("Array overlaps " + target.address);
+      const error = errorCode(value);
+      const result = error ? { error } : excelExportScalarValue(value, cell, options);
+      target.value = exportableCache(result, options.report, sheet.name + "!" + target.address);
+    }));
+  }
 }
 
 
 
 function excelExportCellValue(sheet, sheetId, cell, options = {}) {
-  const formula = cell.formula || (typeof cell.raw === "string" && cell.raw.startsWith("=") ? cell.raw : "");
+  const formula = storedFormula(cell);
   if (formula) {
     return {
-      formula: formula.replace(/^=/, ""),
-      result: excelExportScalarValue(cell.cached ?? null, cell, options),
+      formula: excelFunctionNames(explicitTableData(formula.replace(/^=/, ""), options.model ?? state.model), true),
+      result: excelExportScalarValue(liveFormulaResult(sheet,sheetId,cell,options), cell, options),
     };
   }
   if (cell.hyperlink) {
-    const text = cell.display || cell.raw || cell.hyperlink;
-    return { text: String(text ?? ""), hyperlink: cell.hyperlink };
+    const text = typeof cell.raw === "string" ? cell.raw : cell.display || cell.raw || cell.hyperlink;
+    return { text: encodeCellText(String(text ?? "")), hyperlink: cell.hyperlink, tooltip: retainedTooltip(cell) };
   }
   const richText = excelExportRichTextValue(cell);
   if (richText) return richText;
-  if (cell.raw != null) return excelExportScalarValue(cell.raw, cell, options);
+  if (cell.raw != null) return excelExportScalarValue(storedScalar(cell), cell, options);
   if (cell.cached != null) return excelExportScalarValue(cell.cached, cell, options);
+  // A styled, otherwise empty follower is filled by its array master.
+  // Exporting its rendered label here would create a conflicting value.
+  if (arrayCell(sheet, cell.row, cell.col)) return null;
   const display = getDisplayForCell(sheet, sheetId, cell.row, cell.col);
-  return display === "" ? null : display;
+  return display === "" ? null : excelExportScalarValue(display, cell, options);
 }
 
 
 
 function excelExportScalarValue(value, cell = {}, options = {}) {
+  if (typeof value === "string") return encodeCellText(value);
+  if (!cell.formula && typeof value === "number" && value === cell.raw) {
+    const original = unchangedSerial(cell, options.date1904);
+    if (original !== undefined) return original;
+  }
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     const serial = dateToExcelSerial(value);
-    return options.date1904 && isDateFormat(cell.numFmt) ? excelSerial1900To1904(serial) : serial;
+    return options.date1904 && isCalendarFormat(cell.numFmt) ? excelSerial1900To1904(serial) : serial;
   }
-  if (typeof value === "number" && options.date1904 && isDateFormat(cell.numFmt)) {
+  if (typeof value === "number" && !cell.formula && options.date1904 && isCalendarFormat(cell.numFmt)) {
     return excelSerial1900To1904(value);
   }
   return value;
@@ -2102,10 +2194,21 @@ function excelExportRichTextValue(cell) {
   if (!runs.length) return null;
   const richText = runs
     .map((run) => {
-      const text = normalizeRichTextLineEndings(run?.text || "");
+      const text = encodeCellText(run?.text || "");
       if (!text) return null;
-      const font = excelFontFromCss(run?.css || {});
-      return font ? { text, font } : { text };
+      const css = run?.css || {};
+      const font = excelFontFromCss(css) || {};
+      if (css.verticalAlign === "super") font.vertAlign = "superscript";
+      if (css.verticalAlign === "sub") font.vertAlign = "subscript";
+      const extra = run.excelFont;
+      if (extra) {
+        for (const key of ["charset", "family", "scheme", "outline", "shadow", "condense", "extend"]) {
+          if (extra[key] != null) font[key] = extra[key];
+        }
+        if (extra.color && css.color === extra.renderedColor) font.color = { ...extra.color };
+        if (extra.underline && css.textDecoration === extra.decoration) font.underline = extra.underline;
+      }
+      return Object.keys(font).length ? { text, font } : { text };
     })
     .filter(Boolean);
   return richText.length ? { richText } : null;
@@ -2114,18 +2217,42 @@ function excelExportRichTextValue(cell) {
 
 
 function applyExcelExportCellStyle(sheet, cell, target) {
+  // ExcelJS merges axis defaults into getCell. A complete cell style
+  // (including a compacted formatted blank) may reset them to defaults.
+  const axis = axisStyle(sheet, cell.row, cell.col);
+  if (axis && (cell.protection || cell.numFmt || cell.excelDecoration ||
+      Object.keys(cell.css || {}).length || Object.keys(cell.borders || {}).length)) {
+    target.style = {};
+    if (!Object.hasOwn(cell, "protection") && axis.native.protection) {
+      target.protection = { ...axis.native.protection };
+    }
+  }
   const css = cellEffectiveCss(sheet, cell);
   const font = excelFontFromCss(css);
-  const alignment = excelAlignmentFromCss(css);
-  const fill = excelFillFromCss(css, cell);
-  const border = excelBorderFromModel(cell.borders);
+  if (font && cell.excelFontName && css.fontFamily === fontFamilyForExcel(cell.excelFontName)) font.name = cell.excelFontName;
+  const alignment = excelAlignmentFromCss(css) || {};
+  const original = cell.excelTextAlignment;
+  if (original) {
+    if (original.horizontal === css.textAlign) alignment.horizontal = original.horizontal;
+    if (original.indent && original.horizontal === css.textAlign) alignment.indent = original.indent;
+    if (original.shrinkToFit && !alignment.wrapText) alignment.shrinkToFit = true;
+    if (original.readingOrder) alignment.readingOrder = original.readingOrder;
+  }
+  const fill = retainedFill(cell) || excelFillFromCss(css, cell);
+  let border = excelBorderFromModel(cell.borders);
+  if (cell.excelDecoration?.diagonal) border={...border,diagonal:cell.excelDecoration.diagonal};
   const protection = excelProtectionFromModel(cell.protection);
   if (cell.numFmt) target.numFmt = cell.numFmt;
   if (font) target.font = font;
-  if (alignment) target.alignment = alignment;
+  if (Object.keys(alignment).length) target.alignment = alignment;
   if (fill) target.fill = fill;
   if (border) target.border = border;
   if (protection) target.protection = protection;
+  // ExcelJS omits unstyled nulls. Keep an address for native-only records
+  // such as quotePrefix on blank inputs, without allocating CSS on import.
+  if (cell.excelNative && target.value == null && !Object.keys(target.style).length) {
+    target.alignment = { vertical: "bottom" };
+  }
 }
 
 
@@ -2327,32 +2454,46 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 
 
 
-async function exportSheetImagesToExcel(sheet, workbook, worksheet) {
+// One media part per byte-identical payload. Each placement still gets
+// its own anchor, crop and transforms. Keep the cache local to this save.
+import { imageWork } from "./image-work.js";
+const excelMediaIds = new WeakMap();
+async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
+  if (!excelMediaIds.has(workbook)) excelMediaIds.set(workbook,{media:new Map(), rasters:new Map()});
+  const {media,rasters} = excelMediaIds.get(workbook);
   for (const image of sheet.images || []) {
-    if (!image?.src || image.hidden) continue;
+    if (nativeObject(image)) continue;
+    if (!image?.src) {
+      report?.("image",sheet.name+" / "+image.name);
+      continue;
+    }
     let payload = null;
     try {
-      payload = await excelImagePayload(image);
+      payload = await excelImagePayload(image,rasters);
     } catch {
       payload = null;
     }
-    if (!payload) continue;
+    if (!payload) { report?.("image",sheet.name+" / "+image.name); continue; }
     try {
-      const imageId = workbook.addImage(payload);
+      let imageId = media.get(payload.base64);
+      if (imageId == null) {
+        imageId = workbook.addImage(payload);
+        if (payload.base64) media.set(payload.base64,imageId);
+      }
       worksheet.addImage(imageId, excelImagePlacement(sheet, image));
     } catch {
-      // ExcelJS/browser canvas cannot encode every source. Keep saving the sheet data.
+      report?.("image",sheet.name+" / "+image.name);
     }
   }
 }
 
 
 
-async function excelImagePayload(image) {
+async function excelImagePayload(image,rasters) {
   const src = excelImageExportSource(image);
   const direct = excelDirectImagePayload(src);
   if (direct) return direct;
-  return rasterizedImagePayload(src, image.ext?.width, image.ext?.height);
+  return imageWork(rasters,src,image.ext,()=>rasterizedImagePayload(src, image.ext?.width, image.ext?.height));
 }
 
 
@@ -2667,7 +2808,7 @@ function cwsAgentSetAsideEarlierTextIssues(report, earlier) {
 
 // measureOnly: the measurement alone, without the picture of the text.
 async function renderedShapeTextEvidence(image,width,height,textLayout = null,measureOnly = false) {
-  const html=shapeTextLayerHtml(image,1);
+  const html=shapeTextLayerHtml(image,1,{width,height});
   if(!html) return null;
   // Measure the same HTML layout used on screen and by SVG export, including
   // point-to-pixel conversion, rich text, padding and clipping.
@@ -2889,8 +3030,9 @@ function legacyExcelCellStyle(sheet, cell, rowHeight, renderScale = 1) {
 
 
 
-function pixelsToExcelColumnWidth(pixels) {
-  const value = (Number(pixels) - 5) / 7;
+function pixelsToExcelColumnWidth(pixels, maxDigitWidth = 7) {
+  const digit = Number(maxDigitWidth) || 7;
+  const value = pixels < digit + 5 ? Number(pixels) / (digit + 5) : (Number(pixels) - 5) / digit;
   return Math.max(0.1, Math.round((Number.isFinite(value) ? value : 8.43) * 100) / 100);
 }
 
@@ -2907,8 +3049,7 @@ function parseCssFontSizePt(value) {
   const text = String(value || "").trim();
   const number = Number.parseFloat(text);
   if (!Number.isFinite(number)) return null;
-  if (text.endsWith("px")) return Math.round((number * 72 / 96) * 10) / 10;
-  return Math.round(number * 10) / 10;
+  return /px$/i.test(text) ? number * 72 / 96 : number;
 }
 
 
@@ -3279,6 +3420,8 @@ function standaloneLoaderScript(config) {
     });
   }
   async function fetchRuntimeVersionJson(base){
+    // file:// fetch is blocked by browsers. Probe the bundled version.js instead.
+    if (/^file:/i.test(base)) return null;
     try {
       var response = await fetch(asset(base, "version.json") + "?t=" + Date.now(), { cache: "no-store" });
       if (!response.ok) return null;

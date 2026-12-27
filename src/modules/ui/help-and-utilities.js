@@ -1,3 +1,4 @@
+import { serialForCalendar } from "../formula/calendar.js";
 import { hasJapaneseEraTokens } from "../workbook/japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -146,7 +147,7 @@ function decorateSingleDialogChrome(dialog) {
     closeButton.className = "dialog-chrome-close";
     closeButton.dataset.dialogChromeClose = "true";
     closeButton.setAttribute("aria-label", "閉じる");
-    closeButton.textContent = "×";
+    // Keep the decorative glyph out of the dialog title and its translations.
     titlebar.append(closeButton);
   }
   dialog.dataset.dialogChromeEnhanced = "true";
@@ -1224,15 +1225,19 @@ function rowHeightToPixels(height, scale = 1) {
 
 
 function dateToExcelSerial(date) {
-  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds());
-  return utc / 86400000 + 25569;
+  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
+  const day = serialForCalendar({ year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() }, false);
+  return day + (utc - Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())) / 86400000;
 }
 
 
 
-function excelDateObjectToSerial(date) {
-  const utc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds());
-  return utc / 86400000 + 25569;
+function excelDateObjectToSerial(date, macDuration = false) {
+  // Combine whole days before adding the fraction. A large epoch offset
+  // applied to a floating day can turn a whole minute into 59.999999 seconds.
+  const utc = date.getTime();
+  const days = Math.floor(utc / 86400000);
+  return days + 25569 - (macDuration ? 1462 : 0) + (utc - days * 86400000) / 86400000;
 }
 
 
@@ -1258,6 +1263,8 @@ function excelSerial1900To1904(serial) {
 
 
 function excelSerialToDate(serial) {
+  // March 1 is day 61 in Excel. Day 60 is rendered separately.
+  if (serial >= 0 && serial < 60) serial = Number(serial) + 1;
   const date = new Date(Math.round((serial - 25569) * 86400000));
   return new Date(
     date.getUTCFullYear(),
@@ -1266,10 +1273,21 @@ function excelSerialToDate(serial) {
     date.getUTCHours(),
     date.getUTCMinutes(),
     date.getUTCSeconds(),
+    date.getUTCMilliseconds(),
   );
 }
 
 
+
+// Only calendar serials cross epochs. Durations are counts of days, including
+// their integral part. Worksheet formula results are already in workbook units.
+function isCalendarFormat(numFmt) {
+  if (!isDateFormat(numFmt) || isElapsedTimeFormat(numFmt)) return false;
+  const tokens = dateDetectionFormat(numFmt);
+  // Clocks and elapsed durations do not need an epoch. In "mm:ss" the
+  // m token denotes minutes, in "mm" it denotes a calendar month.
+  return !/[hs]/i.test(tokens) || /[yd年月日]/i.test(tokens);
+}
 
 function isDateFormat(numFmt) {
   if (isElapsedTimeFormat(numFmt)) return true;
@@ -1277,6 +1295,9 @@ function isDateFormat(numFmt) {
   const format = dateDetectionFormat(numFmt);
   if (/[年月日]/.test(format)) return true;
   if (/^\s*(?:y{1,4}|m{1,4}|d{1,4})\s*$/i.test(format)) return true;
+  // Adjacent tokens (yyyymmdd, ddmmyyyy, mmdd) have no word boundary.
+  // Match full runs, never a letter inside a unit, quoted string or escape.
+  if (/(?:^|[^a-z])(?:y{1,4}|m{1,5}|d{1,4}){2,}(?![a-z])/i.test(format)) return true;
   const hasYear = /(^|[^a-z])y{2,4}/i.test(format);
   const hasMonth = /(^|[^a-z])m{1,4}/i.test(format);
   const hasDay = /(^|[^a-z])d{1,4}/i.test(format);
@@ -1453,6 +1474,7 @@ export {
   handleVersionDialogKeydown,
   inferredUserRuntimeBaseUrlsFromCurrentFile,
   initDialogChromeObserver,
+  isCalendarFormat,
   isDateFormat,
   localRuntimeDetectedUpdatedAt,
   localRuntimeDetectedVersion,

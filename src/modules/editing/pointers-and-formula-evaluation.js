@@ -1,3 +1,18 @@
+import { offlineFormula } from "../workbook/excel-host-state.js";
+import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "../formula/array-records.js";
+import { reshapeArray } from "../formula/array-reshape.js";
+import { matrixFormula } from "../formula/array-context.js";
+import { textSplitFormulaMatrix } from "../formula/text-delimiters.js";
+import { editIntent, planFormula, planOperation } from "../workbook/edit-intent.js";
+import { enteredAmount, parseAmount, enteredPercentFormat } from "../formula/numeric-text.js";
+import { modelLiteral } from "../workbook/typed-values.js";
+import { hiddenFormula } from "../workbook/excel-style-state.js";
+import { forgetCalculation, trustedCalculation } from "../formula/calculation-state.js";
+import { graphArrayCall, singleReference, spillOperand } from "../formula/reference-compiler.js";
+import { calendarLiteral, parseClock, parseDuration } from "../formula/calendar.js";
+import { storedScalar } from "../workbook/cell-content.js";
+import { assertWritable } from "../workbook/write-policy.js";
+import { spillFor, arrayCell, blockedMaster, beforeArrayEdit, afterArrayEdit, syncArrayDependents } from "../formula/excel-arrays.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -75,7 +90,8 @@ import {
   canvasFontSize,
   canvasTextLineHeight,
   clearCellEditSelection,
-  clipRangeToVisibleRange,
+  visibleRangeFrame,
+  rangeFrameStyle,
   columnSelectionRange,
   coordinateToPixels,
   copiedRangeForActiveSheet,
@@ -110,11 +126,14 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
+  tableHeaderWritePlan,
   cellEffectiveCss,
   pushHistory,
   restoreSheetFromHistory,
   restoreSheetsFromHistory,
   storeCellModelForSheet,
+  sheetStyleRangeCell,
 } from "./structure-and-history.js";
 import {
   formulaReferenceColorClass,
@@ -122,8 +141,8 @@ import {
   formulaTextWithExcelAutoCompletion,
 } from "../formula/autocomplete.js";
 import {
-  textSplitFormulaMatrix,
   webSheetFormulaError,
+  webSheetFormulaNumber,
 } from "../formula/calculations.js";
 import {
   activeFormulaReferenceEditor,
@@ -162,7 +181,7 @@ import {
   columnWidthToPixels,
   dateDetectionFormat,
   dateToExcelSerial,
-  decodeRange,
+  workbookUses1904DateSystem,
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
@@ -202,6 +221,8 @@ import {
 import {
   buildFormulaEngine,
   formulaEngineContentForCurrentModel,
+  formulaCellRawValue,
+  formulaEngineValueForCell,
   formulaEngineSheetIndex,
   isSheetVisible,
   renderSheetTabs,
@@ -223,10 +244,8 @@ import {
   chooseColsFormulaMatrix,
   chooseRowsFormulaMatrix,
   displayValue,
-  dropFormulaMatrix,
+  displayWorkbookNumber,
   excelCompatibleFormulaValue,
-  expandFormulaMatrix,
-  filterFormulaMatrix,
   forceSyncHorizontalScrollbarFromHost,
   formulaFilterIncludeMatrix,
   formulaLambdaEvaluate,
@@ -241,21 +260,17 @@ import {
   scanLambdaFormulaMatrix,
   sequenceFormulaMatrix,
   shouldHideZeroValueForSheet,
-  sortByFormulaMatrix,
-  sortFormulaMatrix,
-  takeFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   transposeFormulaMatrix,
-  uniqueFormulaMatrix,
   updateHorizontalScrollbar,
   visibleGridRange,
   vstackFormulaMatrices,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
 import {
   applyTableEditBehaviors,
+  decodeExcelRangeReference,
+  tableHeaderForCell,
   parseFormulaFunctionCall,
   splitFormulaArguments,
   splitFormulaTopLevel,
@@ -333,7 +348,7 @@ function autoFitHeaderFromDoubleClick(event, kind, index) {
 
 
 function startHeaderResize(event, kind, index) {
-  if (event.button !== 0 || !index) return;
+  if (state.headerResize || event.button !== 0 || !index) return;
   if (!ensureHeaderFormatAllowed(kind)) return;
   const sheet = activeSheet();
   const target = kind === "col" ? sheet.columns[index - 1] : sheet.rows[index - 1];
@@ -351,6 +366,9 @@ function startHeaderResize(event, kind, index) {
   const targets = headerResizeTargetsForRanges(sheet, kind, ranges);
   const startSize = kind === "col" ? target.width || sheet.defaultColumnWidth || 64 : target.height || sheet.defaultRowHeight || 20;
   state.headerResize = {
+    sheet,
+    pointerId: event.originalEvent?.pointerId ?? event.pointerId,
+    originalSize: kind === "col" ? target.width : target.height,
     kind,
     index,
     ranges,
@@ -361,6 +379,9 @@ function startHeaderResize(event, kind, index) {
     startSize,
   };
   document.body.classList.add("is-resizing-sheet");
+  window.addEventListener("pointercancel", cancelHeaderResize);
+  window.addEventListener("blur", cancelHeaderResize);
+  window.addEventListener("keydown", cancelHeaderResize, true);
 }
 
 
@@ -400,31 +421,58 @@ function headerResizeTargetsForRanges(sheet, kind, ranges) {
 
 
 
+function resizePointerMatches(job, event) {
+  return job.pointerId == null || event?.pointerId == null || event.pointerId === job.pointerId;
+}
+
+function resizeDimension(sheet, job, index) {
+  return (job.kind === "col" ? sheet?.columns : sheet?.rows)?.[index - 1];
+}
+
 function updateHeaderResize(event) {
   const job = state.headerResize;
-  if (!job || !state.model) return;
-
-  const delta = (job.kind === "col" ? event.clientX : event.clientY) - job.startPointer;
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (!state.model || activeSheet() !== job.sheet) return cancelHeaderResize(event);
+  // Only the grabbed edge follows the pointer. Changing earlier tracks here
+  // would also shift that edge by their cumulative width or height changes.
+  const target = resizeDimension(job.sheet, job, job.index);
+  if (!target) return cancelHeaderResize(event);
+  const delta = job.kind === "col"
+    ? (event.clientX - job.startPointer) * (sheetColumnsRightToLeft(activeSheet()) ? -1 : 1)
+    : event.clientY - job.startPointer;
   const minSize = job.kind === "col" ? 16 : 8;
   const maxSize = job.kind === "col" ? 640 : 360;
   const nextSize = Math.max(minSize, Math.min(maxSize, Math.round(job.startSize + delta)));
   const property = job.kind === "col" ? "width" : "height";
-  let changed = false;
-  (job.sheetIndexes || [state.activeSheetIndex]).forEach((sheetIndex) => {
-    const sheet = state.model?.sheets?.[sheetIndex];
-    if (!sheet) return;
-    (job.targets || []).forEach((item) => {
-      const target = job.kind === "col" ? sheet.columns[item.index - 1] : sheet.rows[item.index - 1];
-      if (!target || target[property] === nextSize) return;
-      target[property] = nextSize;
-      changed = true;
-    });
-  });
-  if (!changed) return;
+  if (nextSize === (job.previewSize ?? job.startSize)) return;
+  job.previewSize = nextSize;
+  target[property] = nextSize === job.startSize ? job.originalSize : nextSize;
   scheduleHeaderResizeRender();
 }
 
+function clearHeaderResize() {
+  state.headerResize = null;
+  document.body.classList.remove("is-resizing-sheet");
+  window.removeEventListener("pointercancel", cancelHeaderResize);
+  window.removeEventListener("blur", cancelHeaderResize);
+  window.removeEventListener("keydown", cancelHeaderResize, true);
+}
 
+function cancelHeaderResize(event) {
+  const job = state.headerResize;
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (event?.type === "keydown") {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  clearHeaderResize();
+  const target = resizeDimension(job.sheet, job, job.index);
+  if (target && job.previewSize != null) {
+    target[job.kind === "col" ? "width" : "height"] = job.originalSize;
+    scheduleHeaderResizeRender();
+  }
+}
 
 function scheduleHeaderResizeRender() {
   if (state.headerResizeFrame) return;
@@ -437,84 +485,49 @@ function scheduleHeaderResizeRender() {
 
 
 
-function finishHeaderResize() {
+function finishHeaderResize(event) {
   const job = state.headerResize;
-  if (!job) return;
-  const sheet = activeSheet();
+  if (!job || !resizePointerMatches(job, event)) return;
+  if (!state.model || activeSheet() !== job.sheet) return cancelHeaderResize(event);
+  if (event && job.previewSize != null) updateHeaderResize(event);
+  if (state.headerResize !== job) return;
+  clearHeaderResize();
+  const size = job.previewSize;
+  if (size == null || size === job.startSize) return;
   const property = job.kind === "col" ? "width" : "height";
-  const grouped = (job.sheetIndexes || []).length > 1 && job.sheetsBefore?.length;
-  const changedDimensions = (job.targets || [])
-    .map((item) => {
-      const target = job.kind === "col" ? sheet.columns[item.index - 1] : sheet.rows[item.index - 1];
-      const size = target?.[property];
-      if (!size || size === item.startSize) return null;
-      return {
-        before: { kind: job.kind, index: item.index, size: item.startSize },
-        after: { kind: job.kind, index: item.index, size },
-      };
-    })
-    .filter(Boolean);
-  const size = changedDimensions[0]?.after.size;
-  const groupSize = grouped
-    ? job.targets
-        .map((item) => (job.kind === "col" ? sheet.columns[item.index - 1]?.width : sheet.rows[item.index - 1]?.height))
-        .find((value) => Number.isFinite(Number(value)))
-    : null;
-  const groupChanged = grouped && headerResizeGroupChanged(job, property);
-  state.headerResize = null;
-  document.body.classList.remove("is-resizing-sheet");
-  if (grouped) {
-    if (groupChanged) {
-      const selection = activeSelectionRange();
-      pushHistory({
-        sheetIndex: state.activeSheetIndex,
-        sheetsBefore: job.sheetsBefore,
-        sheetsAfter: captureSheetsForHistory(job.sheetsBefore.map((snapshot) => snapshot.index)),
-        selectionBefore: selection,
-        selectionAfter: selection,
-        selectionBeforeRanges: activeSelectionRanges(),
-        selectionAfterRanges: activeSelectionRanges(),
-        label: `${rangesToLabel(job.ranges)} ${(job.sheetIndexes || []).length} シート${job.kind === "col" ? "列の幅" : "行の高さ"} 調整`,
-      });
+  const grouped = job.sheetIndexes.length > 1;
+  const changed = [];
+  for (const sheetIndex of job.sheetIndexes) {
+    const targetSheet = state.model.sheets[sheetIndex];
+    for (const item of job.targets) {
+      const target = resizeDimension(targetSheet, job, item.index);
+      if (!target) continue;
+      target[property] = size;
+      if (!grouped && item.startSize !== size) changed.push(item);
     }
-    if (groupSize) {
-      setStatus(`${(job.sheetIndexes || []).length} 個のシートの${rangesToLabel(job.ranges)} ${job.kind === "col" ? "列の幅" : "行の高さ"}を ${Math.round(groupSize)}px に調整しました。`);
-    }
-    return;
   }
-  if (size) {
-    const label = `${rangesToLabel(job.ranges)} ${job.kind === "col" ? "列宽" : "行高"}`;
-    if (changedDimensions.length) {
-      const selection = activeSelectionRange();
-      pushHistory({
-        sheetIndex: state.activeSheetIndex,
-        dimensionsBefore: changedDimensions.map((item) => item.before),
-        dimensionsAfter: changedDimensions.map((item) => item.after),
-        selectionBefore: selection,
-        selectionAfter: selection,
-        selectionBeforeRanges: activeSelectionRanges(),
-        selectionAfterRanges: activeSelectionRanges(),
-        label: `${label} 調整`,
-      });
-    }
-    setStatus(`${label} を ${Math.round(size)}px に調整しました。`);
-  }
-}
+  scheduleHeaderResizeRender();
 
-
-
-function headerResizeGroupChanged(job, property) {
-  const beforeByIndex = new Map((job.sheetsBefore || []).map((snapshot) => [snapshot.index, snapshot.sheet]));
-  return (job.sheetIndexes || []).some((sheetIndex) => {
-    const sheet = state.model?.sheets?.[sheetIndex];
-    const before = beforeByIndex.get(sheetIndex);
-    if (!sheet || !before) return false;
-    return (job.targets || []).some((item) => {
-      const current = job.kind === "col" ? sheet.columns[item.index - 1]?.[property] : sheet.rows[item.index - 1]?.[property];
-      const previous = job.kind === "col" ? before.columns?.[item.index - 1]?.[property] : before.rows?.[item.index - 1]?.[property];
-      return Number(current) !== Number(previous);
-    });
+  const selection = activeSelectionRange();
+  const ranges = activeSelectionRanges();
+  const label = rangesToLabel(job.ranges) + " " + (grouped ? job.sheetIndexes.length + " シート" : "")
+    + (job.kind === "col" ? "列の幅" : "行の高さ");
+  pushHistory({
+    sheetIndex: state.activeSheetIndex,
+    ...(grouped ? {
+      sheetsBefore: job.sheetsBefore,
+      sheetsAfter: captureSheetsForHistory(job.sheetsBefore.map((snapshot) => snapshot.index)),
+    } : {
+      dimensionsBefore: changed.map((item) => ({ kind: job.kind, index: item.index, size: item.startSize })),
+      dimensionsAfter: changed.map((item) => ({ kind: job.kind, index: item.index, size })),
+    }),
+    selectionBefore: selection,
+    selectionAfter: selection,
+    selectionBeforeRanges: ranges,
+    selectionAfterRanges: ranges,
+    label: label + " 調整",
   });
+  setStatus(label + " を " + size + "px に調整しました。");
 }
 
 
@@ -692,7 +705,7 @@ function bestRowAutoFitHeight(sheet, row, context) {
 
 function autoFitCellDisplayText(sheet, context, row, col, cell) {
   const formula = cell?.formula || getCellFormula(context.sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, context.sheetId, row, col);
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, context.sheetId, row, col);
   return display == null || display === "" ? "" : String(display);
 }
 
@@ -1080,8 +1093,20 @@ function sheetPixelFromClientPosition(clientX, clientY, options = {}) {
     return null;
   }
 
-  const x = pointX - rect.left + host.scrollLeft;
-  const y = pointY - rect.top + host.scrollTop;
+  const localX = pointX - rect.left;
+  const localY = pointY - rect.top;
+  let x = localX + host.scrollLeft;
+  let y = localY + host.scrollTop;
+  // Sticky cells move independently of the scrolling grid below them.
+  const frozen = sheet.freezePanes;
+  if (frozen?.columns) {
+    const edge = coordinateToPixels(sheet, "col", frozen.columns);
+    if (sheetColumnsRightToLeft(sheet)) {
+      const fixed = coordinateToPixels(sheet, "col", 0) - host.clientWidth + localX;
+      if (fixed >= edge) x = fixed;
+    } else if (localX < edge) x = localX;
+  }
+  if (frozen?.rows && localY < coordinateToPixels(sheet, "row", frozen.rows)) y = localY;
   if (x < rowHeaderWidthForSheet(sheet) || y < COLUMN_HEADER_HEIGHT) return null;
   return { x, y };
 }
@@ -1540,12 +1565,25 @@ function statusBarCellValue(sheet, sheetId, row, col, cell) {
   }
   if (!cell) return null;
   if (cell.formula && cell.cached != null) return cell.cached;
-  if (cell.raw != null && !(typeof cell.raw === "string" && cell.raw.startsWith("="))) return cell.raw;
+  if (cell.raw != null && !cell.formula) return cell.raw;
   if (cell.cached != null) return cell.cached;
   return null;
 }
 
 
+
+// A numeric-looking string may be an identifier or a formula returning
+// text. Select by the actual source type, never by parsing the label.
+function generalNumberForLayout(sheet, sheetId, row, col, cell, css, display) {
+  if (!display || cell.richText?.length || cell.excelTextAlignment?.shrinkToFit ||
+      css.textRotation || css.whiteSpace === "pre-wrap" ||
+      (cell.numFmt && !/^general$/i.test(cell.numFmt)) ||
+      (cell.formula && state.showFormulas) || !/\d/.test(display) || /^#/.test(display)) return null;
+  if (cell.formula && state.model?.calcProperties?.calcMode === "manual" && cell.cached != null)
+    return typeof cell.cached === "number" ? cell.cached : null;
+  const value = !cell.formula && cell.raw != null ? cell.raw : statusBarCellValue(sheet, sheetId, row, col, cell);
+  return Number.isFinite(value) ? value : null;
+}
 
 function statusBarCellDisplay(sheet, sheetId, row, col, cell) {
   if (!cell?.formula && cell?.display == null) return cell?.raw ?? cell?.cached ?? "";
@@ -1911,7 +1949,7 @@ function updateRangeFrameElements(grid, selector, ranges, className, copySourceP
   const visibleRange = visibleGridRange(sheet);
   const visibleRanges = (ranges || [])
     .map((range) => {
-      const frameRange = clipRangeToVisibleRange(range, visibleRange);
+      const frameRange = visibleRangeFrame(sheet, range, visibleRange);
       return frameRange ? { range, frameRange } : null;
     })
     .filter(Boolean);
@@ -1950,15 +1988,7 @@ function syncRangeFrameHandle(frame, className, isCopySource) {
 
 
 function positionRangeFrameElement(frame, sheet, range, frameRange = range) {
-  const rect = rangePixelRect(sheet, frameRange);
-  frame.style.left = `${rect.left}px`;
-  frame.style.top = `${rect.top}px`;
-  frame.style.width = `${Math.max(1, rect.width)}px`;
-  frame.style.height = `${Math.max(1, rect.height)}px`;
-  frame.style.borderTopColor = frameRange.top > range.top ? "transparent" : "";
-  frame.style.borderLeftColor = frameRange.left > range.left ? "transparent" : "";
-  frame.style.borderBottomColor = frameRange.bottom < range.bottom ? "transparent" : "";
-  frame.style.borderRightColor = frameRange.right < range.right ? "transparent" : "";
+  frame.style.cssText = rangeFrameStyle(sheet, range, frameRange);
 }
 
 
@@ -2206,7 +2236,7 @@ function cancelFormulaBarEdit() {
   closeFormulaAutocomplete({ restoreFocus: false });
   clearFormulaReferenceState({ update: false });
   state.formulaEdit = null;
-  $formulaInput.val(edit.before);
+  $formulaInput.val(edit.beforeText ?? edit.before);
   if (edit.sheetIndex !== state.activeSheetIndex) {
     activateSheetForFormulaEditResult(edit);
     renderWorkbook();
@@ -2230,7 +2260,15 @@ function commitFormulaBar(options = {}) {
   const editSheet = state.model?.sheets?.[edit.sheetIndex];
   const before = edit.before ?? getCellRawInput(editSheet, edit.row, edit.col);
   const beforeText = edit.beforeText ?? getCellEditInput(editSheet, edit.row, edit.col);
-  const value = String(editedValue) === String(beforeText) ? before : editedValue;
+  const unchanged = String(editedValue) === String(beforeText);
+  if (unchanged && !options.fillSelection) {
+    // Re-parsing the displayed text loses leading zeros, original precision,
+    // escaped formulas and rich text even if the editor never changed.
+    if (state.formulaEdit) cancelFormulaBarEdit();
+    else $formulaInput.blur();
+    return;
+  }
+  const value = unchanged ? before : editedValue;
   state.formulaEdit = null;
   const changedSheet = edit.sheetIndex !== state.activeSheetIndex;
   if (edit.sheetIndex !== state.activeSheetIndex) {
@@ -2291,10 +2329,9 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     commitCellValue(activeRow, activeCol, value, options);
     return;
   }
-  const content = coerceCellInput(sheet, activeRow, activeCol, value, options);
-  const invalid = options.skipValidation ? null : targets.find((target) => !validateCellInput(sheet, target.row, target.col, content).valid);
+  const invalid = prepareCellTargets(sheet, targets, value, options);
   if (invalid) {
-    showValidationErrorForCell(invalid.row, invalid.col, content, validateCellInput(sheet, invalid.row, invalid.col, content));
+    showValidationErrorForCell(invalid.row, invalid.col, invalid.input.content, validateCellInput(sheet, invalid.row, invalid.col, invalid.input.content));
     return;
   }
   const protectedRange = unionRanges(ranges) || normalizeRange(
@@ -2302,12 +2339,16 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol },
   );
   if (!ensureEditableRangeForProtection(sheet, protectedRange, "変更")) return;
-  const sheetBefore = captureSheetForHistory(sheet);
+  const headers = tableHeaderWritePlan([{ sheet, ranges }]);
+  const sheetsBefore = headers && captureSheetsForHistory(headers.indexes);
+  const sheetBefore = headers ? null : captureSheetForHistory(sheet);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
   const sheetId = getSheetId(sheet.name);
   try {
-    targets.forEach((target) => writeCellContent(sheet, sheetId, target.row, target.col, content, options));
+    targets.forEach((target) => writeCellContent(sheet, sheetId, target.row, target.col, target.input.content, target.input.options));
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshWorkbookChartsAfterSourceEdit(state.activeSheetIndex, protectedRange);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
     state.selectionRange = selectionBefore;
@@ -2317,8 +2358,9 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     state.selectionDrag = null;
     pushHistory({
       sheetIndex: state.activeSheetIndex,
-      sheetBefore,
-      sheetAfter: captureSheetForHistory(sheet),
+      ...(headers
+        ? { ...names, sheetsBefore, sheetsAfter: captureSheetsForHistory(headers.indexes) }
+        : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
       selectionBefore,
       selectionAfter: activeSelectionRange(),
       selectionBeforeRanges,
@@ -2332,7 +2374,10 @@ function commitCellValueToSelection(activeRow, activeCol, value, options = {}) {
     setStatus(`${targets.length} 個のセルに入力しました。`);
   } catch (error) {
     console.error(error);
-    restoreSheetFromHistory(sheet, sheetBefore);
+    if (headers) {
+      headers.restore();
+      restoreGroupedSheetsAfterFailure(sheetsBefore);
+    } else restoreSheetFromHistory(sheet, sheetBefore);
     state.hf = buildFormulaEngine(state.model);
     renderSheet();
     showMessageBox("選択範囲に入力できませんでした。", { title: "Cht WebSheet" });
@@ -2437,7 +2482,6 @@ function restoreGroupedSheetsAfterFailure(sheetsBefore) {
 function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) {
   const sheetIndexes = activeSheetGroupEditIndexes();
   if (sheetIndexes.length <= 1) return false;
-  const content = coerceCellInput(activeSheet(), activeRow, activeCol, value, options);
   const selectionBefore = activeSelectionRange() || fallbackSingleCellRangeForSheet(state.activeSheetIndex, activeRow, activeCol);
   const selectionBeforeRanges = activeSelectionRangesForGroupedOperation(activeRow, activeCol);
   const items = [];
@@ -2447,11 +2491,11 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     const targetRanges = groupedRangesForSheet(sheet, sheetIndex, selectionBeforeRanges, activeRow, activeCol);
     const targets = uniqueEditableTargetsForRanges(sheet, targetRanges, { sheetIndex });
     if (!targets.length) continue;
-    const invalid = options.skipValidation ? null : targets.find((target) => !validateCellInput(sheet, target.row, target.col, content).valid);
+    const invalid = prepareCellTargets(sheet, targets, value, options);
     if (invalid) {
-      const validation = validateCellInput(sheet, invalid.row, invalid.col, content);
+      const validation = validateCellInput(sheet, invalid.row, invalid.col, invalid.input.content);
       if (sheetIndex === state.activeSheetIndex) {
-        showValidationErrorForCell(invalid.row, invalid.col, content, validation);
+        showValidationErrorForCell(invalid.row, invalid.col, invalid.input.content, validation);
       } else {
         showMessageBox(`${sheet.name}!${columnName(invalid.col)}${invalid.row}\n${validation.message || "入力した値は、このセルに設定されている入力規則に違反しています。"}`, {
           title: validation.title || "Cht WebSheet",
@@ -2472,12 +2516,15 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
   }
 
   if (!items.length) return true;
-  const affectedSheetIndexes = affectedSheetIndexesForGroupedRanges(items);
+  const headers = tableHeaderWritePlan(items);
+  const affectedSheetIndexes = headers?.indexes ?? affectedSheetIndexesForGroupedRanges(items);
   const sheetsBefore = captureSheetsForHistory(affectedSheetIndexes);
   try {
     items.forEach((item) => {
-      item.targets.forEach((target) => writeCellContent(item.sheet, item.sheetId, target.row, target.col, content, options));
+      item.targets.forEach((target) => writeCellContent(item.sheet, item.sheetId, target.row, target.col, target.input.content, target.input.options));
     });
+    const names = headers?.apply();
+    if (headers) state.hf = buildFormulaEngine(state.model);
     refreshChartsForGroupedRanges(items);
     state.selected = { sheetIndex: state.activeSheetIndex, row: activeRow, col: activeCol };
     state.selectionRange = selectionBefore;
@@ -2487,6 +2534,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     state.selectionDrag = null;
     pushHistory({
       sheetIndex: state.activeSheetIndex,
+      ...names,
       sheetsBefore,
       sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)),
       selectionBefore,
@@ -2502,6 +2550,7 @@ function commitCellValueToSheetGroup(activeRow, activeCol, value, options = {}) 
     setStatus(`${sheetIndexes.length} 個のシートの${rangesToLabel(selectionBeforeRanges)}に入力しました。`);
   } catch (error) {
     console.error(error);
+    headers?.restore();
     restoreGroupedSheetsAfterFailure(sheetsBefore);
     showMessageBox("選択したシート グループに入力できませんでした。", { title: "Cht WebSheet" });
   }
@@ -2515,7 +2564,9 @@ function commitCellValue(row, col, value, options = {}) {
   if (!options.skipSheetGroup && commitCellValueToSheetGroup(row, col, value, options)) return;
   if (!ensureEditableRangeForProtection(sheet, selectionRangeFromPoints({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col }), "変更")) return;
   const sheetId = getSheetId(sheet.name);
-  const content = options.agentInput ? options.agentInput.content : coerceCellInput(sheet, row, col, value, options);
+  const prepared = prepareCellInput(sheet, row, col, value, options);
+  const content = prepared.content;
+  options = prepared.options;
   const validation = options.skipValidation ? { valid: true } : validateCellInput(sheet, row, col, content);
   if (!validation.valid) {
     showValidationErrorForCell(row, col, content, validation);
@@ -2530,7 +2581,7 @@ function commitCellValue(row, col, value, options = {}) {
   const chartHistoryIndexes = [...new Set([state.activeSheetIndex, ...chartSourceOwnerIndexes])];
   const sheetBefore = tableEditCandidate || (chartSourceOwnerIndexes.length && chartHistoryIndexes.length === 1) ? captureSheetForHistory(sheet) : null;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : chartHistoryIndexes.length > 1
       ? captureSheetsForHistory(chartHistoryIndexes)
       : null;
@@ -2545,7 +2596,7 @@ function commitCellValue(row, col, value, options = {}) {
     }
     writeCellContent(sheet, sheetId, row, col, content, options);
     const chartsChanged = refreshWorkbookChartsAfterSourceEdit(state.activeSheetIndex, range);
-    const tableEdit = applyTableEditBehaviors(sheet, row, col, content);
+    const tableEdit = applyTableEditBehaviors(sheet, row, col, content, sheetBefore);
     if (tableEdit.changed) {
       state.hf = buildFormulaEngine(state.model);
       const selectionAfter = normalizeRange(
@@ -2673,15 +2724,30 @@ function rejectInvalidCellInput(row, col) {
 
 
 function writeCellContent(sheet, sheetId, row, col, content, options = {}) {
+  assertWritable(sheet, { top: row, left: col, bottom: row, right: col });
   ensureSheetSize(sheet, row, col);
   let formulaEngineError = null;
+  const target = sheet.cells[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
+  if (options.operation) options = { ...options, operationValue: content };
+  if (options.workbookValue) content = modelLiteral(content, target?.numFmt);
+  forgetCalculation(state.hf,{sheet:sheetId,row:row-1,col:col-1});
+  // ISFORMULA / FORMULATEXT observe model metadata synchronously while
+  // HyperFormula propagates this edit, even if the result did not change.
+  updateCellModel(sheet, row, col, content, options);
+  // Incremental edits must use exactly the same scalar/formula encoding
+  // as a full rebuild, including literal strings that look like numbers.
+  const input = formulaCellRawValue(sheet.cells[cellKey(row, col)]);
+  beforeArrayEdit(sheet,row,col,input);
   try {
-    state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(content, formulaEngineSheetIndex(sheet), { row, col })]]);
+    state.hf.setCellContents({ sheet: sheetId, row: row - 1, col: col - 1 }, [[formulaEngineContentForCurrentModel(input, formulaEngineSheetIndex(sheet), { row, col })]]);
   } catch (error) {
     formulaEngineError = error;
     console.warn("Formula engine rejected cell content; keeping workbook text model in sync.", error);
+  } finally {
+    afterArrayEdit(sheet);
   }
-  updateCellModel(sheet, row, col, content, options);
+  if (state.model?.calcProperties?.iterate) state.hf = buildFormulaEngine(state.model);
+  else if (!formulaEngineError) syncArrayDependents(state.hf, state.model, { sheet, row, col });
   if (formulaEngineError) {
     const cell = sheet.cells[cellKey(row, col)];
     if (cell) cell.formulaEngineError = formulaEngineError.message || String(formulaEngineError);
@@ -2694,11 +2760,34 @@ function updateCellModel(sheet, row, col, content, options = {}) {
   const key = cellKey(row, col);
   const cell = sheet.cells[key] || ensureCellModel(sheet, row, col);
   const previousText = cell.raw == null ? cellDisplayText(cell) : cell.raw;
-  const isFormula = typeof content === "string" && content.startsWith("=");
-  cell.raw = content;
-  cell.formula = isFormula ? content : null;
+  const isFormula = !options.literal && typeof content === "string" && content.startsWith("=");
+  // The store sees this same object after mutation. Invalidate while the old
+  // formula is still available, including edits that create or remove an anchor.
+  const nextFormula = isFormula ? content : null;
+  delete cell[editIntent];
+  if (isFormula && options.workbookValue) planFormula(cell, nextFormula);
+  if (options.operation) planOperation(cell, options.operationValue);
+  if ((cell.formula || null) !== nextFormula) invalidateFormulaSpillAnchorCache(sheet);
+  delete cell.excelValue;
+  if (content !== cell.raw || options.operation) delete cell.excelSerial;
+  // A calendar destination may offset a fractional paste operand by 1462 days.
+  // Preserve the exact workbook serial across that conversion.
+  if (options.operation && typeof options.operationValue === "number" && options.operationValue !== content) {
+    cell.excelSerial = { raw: content, value: options.operationValue, mac: workbookUses1904DateSystem(), format: cell.numFmt };
+  }
+  if (nextFormula !== cell.formula) {
+    delete cell.hostFormula;
+    delete cell.excelArray;
+    delete cell.excelImplicitAxis;
+  }
+  if (options.inferredFormat) {
+    cell.numFmt = options.inferredFormat;
+    cell.inferredFormat = options.inferredFormat;
+  }
+  cell.raw = content?.error ?? content;
+  cell.formula = nextFormula;
   cell.cached = isFormula ? null : content;
-  cell.display = initialCellDisplayText(cell, content, isFormula);
+  cell.display = initialCellDisplayText(cell, cell.raw, isFormula);
   delete cell.dataTableFormula;
   const hasRichTextOption = Object.prototype.hasOwnProperty.call(options, "richText");
   const nextRichText = hasRichTextOption && !isFormula ? normalizeCellEditRichTextForModel(options.richText, content) : null;
@@ -2723,7 +2812,7 @@ function updateCellModel(sheet, row, col, content, options = {}) {
 
 
 function initialCellDisplayText(cell, content, isFormula) {
-  if (isFormula || content == null) return "";
+  if (isFormula || content == null || typeof content === "boolean") return "";
   if (cell?.numFmt && cellCanRecomputeDisplayText({ raw: content, cached: content, formula: null })) return "";
   return String(content);
 }
@@ -2805,32 +2894,112 @@ function coerceUserInput(input, options = {}) {
   if (text.startsWith("=")) return formulaTextWithExcelAutoCompletion(text);
   if (preserveWhitespace && text !== text.trim()) return text;
   if (/^(true|false)$/i.test(text)) return /^true$/i.test(text);
-  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
-  const formattedNumber = parseFormattedNumericInput(text);
-  if (formattedNumber) return formattedNumber.number;
-  return text;
+  return parseAmount(text)?.number ?? text;
 }
 
 
+
+// Retain the user's field widths and separators when General acquires
+// a date/time format. An explicitly chosen number format takes precedence.
+function inferredCalendarFormat(text, parsed) {
+  const clock = /(?:^|[T\s])\d:/.test(text) ? "h:mm" : "hh:mm";
+  const time = clock + (/:\d{1,2}:\d/.test(text) ? ":ss" : "") + (/[AP]M$/i.test(text) ? " AM/PM" : "");
+  if (!parsed.date) return time;
+  const match = /^\d{4}([./年-])\s*(\d{1,2})[./月-]\s*(\d{1,2})/.exec(text);
+  const m = match?.[2].length === 1 ? "m" : "mm";
+  const d = match?.[3].length === 1 ? "d" : "dd";
+  const separator = match?.[1] || "/";
+  const date = separator === "年" ? 'yyyy"年"' + m + '"月"' + d + '"日"' :
+    ["yyyy", m, d].join(separator);
+  return parsed.clock ? date + " " + time : date;
+}
+
+// All text entry points resolve the destination format before parsing.
+// An explicitly typed operation (including Agent writes) already has a type.
+function prepareCellInput(sheet, row, col, input, options = {}) {
+  // A field label is text even when it looks like a date, number or formula.
+  // Preserve the user's spelling before scalar conversion or format inference.
+  if (tableHeaderForCell(sheet, row, col)) {
+    const value = options.agentInput?.content ?? input;
+    const text = String(value?.error ?? value ?? "");
+    const label = options.agentInput ? text : text.replace(/^'/, "");
+    return { content: label || null, options: { ...options, literal: true } };
+  }
+  if (options.agentInput) return { content: options.agentInput.content, options };
+  const cell = sheet?.cells?.[cellKey(row, col)] ?? sheetStyleRangeCell(sheet, row, col);
+  const text = String(input ?? "");
+  const asText = cell?.numFmt?.trim() === "@";
+  const quoted = (asText || options.preserveWhitespace ? text : text.trimStart()).startsWith("'");
+  if (asText || quoted) {
+    const content = quoted ? (asText ? text.slice(1) : coerceUserInput(input, options)) : text || null;
+    return { content, options: { ...options, literal: true } };
+  }
+  const trimmed = options.preserveWhitespace ? text : text.trim();
+  if (/^#(?:N\/A|DIV\/0!|REF!|VALUE!|NUM!|NULL!|NAME\?|CALC!)$/i.test(trimmed)) {
+    return { content: { error: trimmed.toUpperCase() }, options };
+  }
+  const general = !cell?.numFmt || /^general$/i.test(cell.numFmt) || cell.inferredFormat === cell.numFmt;
+  if (general && trimmed === trimmed.trim() && /^(?:\d{4}[-/.年]|\d{1,2}:|午[前後])/u.test(trimmed)) {
+    const inputDate = calendarLiteral(trimmed, workbookUses1904DateSystem(), globalThis.navigator?.language);
+    if (inputDate) {
+      const inferredFormat = inferredCalendarFormat(trimmed, inputDate);
+      return { content: modelLiteral(inputDate.serial, inferredFormat), options: { ...options, inferredFormat } };
+    }
+  }
+  // Treat formatted numeric text as a complete number before trying
+  // locale-dependent partial dates (for example, 1.25 is a decimal).
+  const amount = typeof input === "string" && trimmed === trimmed.trim() && parseAmount(trimmed);
+  if (amount && !(isDateFormat(cell?.numFmt) && /^\d+$/.test(trimmed))) {
+    if (general && amount.percent && !options.workbookValue) {
+      const inferredFormat = enteredPercentFormat(trimmed);
+      return { content: amount.number, options: { ...options, inferredFormat } };
+    }
+    const value = options.workbookValue ? amount.number : enteredAmount(amount, cell?.numFmt);
+    return { content: modelLiteral(value, cell?.numFmt), options };
+  }
+  if (isElapsedTimeFormat(cell?.numFmt) && typeof input === "string") {
+    const elapsed = parseDuration(trimmed) ?? parseClock(trimmed);
+    if (elapsed != null) return { content: elapsed, options };
+  }
+  const serial = editedDateSerialForCell(cell, input);
+  const content = serial ?? modelLiteral(coerceUserInput(input, options), cell?.numFmt);
+  return { content, options };
+}
 
 function coerceCellInput(sheet, row, col, input, options = {}) {
-  const cell = sheet?.cells?.[cellKey(row, col)];
-  const dateSerial = editedDateSerialForCell(cell, input);
-  return dateSerial == null ? coerceUserInput(input, options) : dateSerial;
+  return prepareCellInput(sheet, row, col, input, options).content;
 }
 
-
+function prepareCellTargets(sheet, targets, value, options) {
+  for (const target of targets) {
+    target.input = prepareCellInput(sheet, target.row, target.col, value, options);
+  }
+  return options.skipValidation ? null : targets.find(({row, col, input}) =>
+    !validateCellInput(sheet, row, col, input.content).valid);
+}
 
 function editedDateSerialForCell(cell, input) {
-  if (!cell || cell.formula || cell.dataTableFormula || !isDateFormat(cell.numFmt) || isElapsedTimeFormat(cell.numFmt) || input == null || typeof input === "object") {
+  if (!cell || cell.dataTableFormula || !isDateFormat(cell.numFmt) || isElapsedTimeFormat(cell.numFmt) || input == null || typeof input === "object") {
     return null;
   }
   const text = String(input).trim();
   if (!text || text.startsWith("'") || text.startsWith("=") || /[\r\n]/.test(text)) return null;
 
-  const timeSerial = editedTimeSerialForFormat(text, cell.numFmt);
-  if (timeSerial != null) return timeSerial;
-
+  const clock = parseClock(text);
+  if (clock != null) {
+    // A time-only entry cannot invent a month and day. Preserve a real
+    // existing date only for a combined date/time editor.
+    const hasTime = /[hs]/i.test(dateDetectionFormat(cell.numFmt));
+    const original = hasTime && !isTimeOnlyDateFormat(cell.numFmt) && !cell.formula && typeof cell.raw === "number"
+      ? Math.floor(cell.raw) : null;
+    return original == null ? modelLiteral(clock, cell.numFmt) : original + clock;
+  }
+  // Resolve complete dates before partial edits or JS Date normalization.
+  // Out-of-epoch dates and invalid dates remain text.
+  if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/u.test(text)) {
+    const parsed = calendarLiteral(text, workbookUses1904DateSystem(), globalThis.navigator?.language);
+    return parsed ? modelLiteral(parsed.serial, cell.numFmt) : text;
+  }
   const completeDate = parsePersistedDateString(text);
   if (completeDate) return dateToExcelSerial(completeDate);
 
@@ -2868,11 +3037,6 @@ function editedDateSerialForCell(cell, input) {
     match = text.match(/^(\d{1,2})[-/.](\d{1,2})$/);
     date = match ? build({ month: Number(match[1]), day: Number(match[2]) }, true) : null;
   }
-  if (!date) {
-    match = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-    date = match ? build({ hour: Number(match[1]), minute: Number(match[2]), second: Number(match[3] || 0) }, true) : null;
-  }
-
   const format = dateDetectionFormat(cell.numFmt).trim().toLowerCase();
   if (!date && /^y{1,4}$/.test(format) && /^\d{4}$/.test(text)) {
     date = build({ year: Number(text) });
@@ -2884,24 +3048,6 @@ function editedDateSerialForCell(cell, input) {
     date = build({ day: Number(text) }, true);
   }
   return date ? dateToExcelSerial(date) : null;
-}
-
-
-
-function editedTimeSerialForFormat(text, numFmt = "") {
-  if (!isTimeOnlyDateFormat(numFmt)) return null;
-  const match = String(text || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i);
-  if (!match) return null;
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const second = Number(match[3] || 0);
-  const meridiem = String(match[4] || "").toUpperCase();
-  if (meridiem) {
-    if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (meridiem === "PM" ? 12 : 0);
-  }
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
-  return (hour * 3600 + minute * 60 + second) / 86400;
 }
 
 
@@ -2918,43 +3064,8 @@ function isTimeOnlyDateFormat(numFmt = "") {
 
 
 function parseFormattedNumericInput(input) {
-  if (input === null || input === undefined || typeof input === "object") return null;
-  let text = String(input).trim();
-  if (!text || text.startsWith("'") || text.startsWith("=") || /[\r\n]/.test(text)) return null;
-  text = text.replace(/\u00a0/g, " ");
-  const currencyMatch = text.match(/[¥￥$€£]/);
-  const currency = currencyMatch ? (currencyMatch[0] === "￥" ? "¥" : currencyMatch[0]) : "";
-  const percent = /%$/.test(text);
-  let negative = false;
-  if (/^\s*[-−]/.test(text)) {
-    negative = true;
-    text = text.replace(/^\s*[-−]\s*/, "");
-  }
-  if (/^\(\s*.+\s*\)$/.test(text)) {
-    negative = true;
-    text = text.replace(/^\(\s*|\s*\)$/g, "");
-  }
-  if (currency) {
-    text = text.replace(/[¥￥$€£]/g, "");
-  }
-  text = text.replace(/円|税込|税抜/g, "");
-  if (currency && /-$/.test(text.trim())) {
-    text = text.trim().slice(0, -1);
-  }
-  if (percent) {
-    text = text.replace(/%$/, "");
-  }
-  text = text.replace(/\s+/g, "");
-  const usedGrouping = text.includes(",");
-  if (usedGrouping && !/^[+-]?(?:\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return null;
-  const normalized = text.replace(/,/g, "");
-  if (!/^[+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return null;
-  let number = Number(normalized);
-  if (!Number.isFinite(number)) return null;
-  if (negative) number *= -1;
-  if (percent) number /= 100;
-  if (!currency && !percent && !usedGrouping) return null;
-  return { number, currency, percent, usedGrouping };
+  const parsed = parseAmount(input);
+  return parsed && (parsed.currency || parsed.percent || parsed.usedGrouping) ? parsed : null;
 }
 
 
@@ -2965,15 +3076,17 @@ function getCellRawInput(sheet, row, col) {
   if (!cell) return "";
   if (cell.dataTableFormula) return cell.dataTableFormula;
   if (cell.formula) return cell.formula;
-  return cell.raw == null ? "" : String(cell.raw);
+  if (typeof cell.raw === "boolean") return displayValue(cell.raw);
+  return cell.raw == null ? "" : String(formulaEngineValueForCell(cell, cell.raw));
 }
 
 
 
 function getCellEditInput(sheet, row, col) {
+  if (hiddenFormula(sheet,row,col)) return "";
   const rawInput = getCellRawInput(sheet, row, col);
   const cell = sheet?.cells?.[cellKey(row, col)];
-  if (!cell || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
+  if (!cell || typeof cell.raw === "string" || typeof cell.raw === "boolean" || cell.dataTableFormula || cell.formula || !isDateFormat(cell.numFmt)) return rawInput;
   const serial = dateSerialFromPersistedValue(cell.raw, cell.numFmt)
     ?? dateSerialFromPersistedValue(cell.cached, cell.numFmt);
   return serial == null ? rawInput : displayValue(serial, cell.numFmt);
@@ -3014,11 +3127,16 @@ function renderDisplayCacheKey(sheet, sheetId, row, col) {
 function computeDisplayForCell(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
   if (!cell?.formula) {
-    if (cell && (cell.raw != null || cell.cached != null || cell.display != null)) {
+    if (cell && (cell.raw != null || cell.cached != null || cell.display)) {
       return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     }
     const spill = excelCompatibleFormulaSpillValueAt(sheet, row, col);
-    if (spill.supported) return shouldHideZeroValueForSheet(sheet, cell, spill.value) ? "" : displayValue(spill.value, spill.numFmt);
+    if (spill.supported) {
+      if (state.hf && sheetId != null &&
+          !trustedCalculation(state.hf, {sheet:sheetId, row:row-1, col:col-1}, state.model)) return "#NAME?";
+      if (shouldHideZeroValueForSheet(sheet, cell, spill.value)) return "";
+      return displayCalculatedValue(spill.value, cell?.numFmt || spill.numFmt);
+    }
     if (state.hf && sheetId != null) {
       try {
         const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
@@ -3027,27 +3145,48 @@ function computeDisplayForCell(sheet, sheetId, row, col) {
     }
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
-  const formulaSpill = evaluateExcelArraySpillFormula(sheet, state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex, cell.formula);
-  if (formulaSpill.supported) {
-    const value = formulaSpill.data[0]?.[0] ?? "";
-    return shouldHideZeroValueForSheet(sheet, cell, value) ? "" : displayValue(value, cell?.numFmt);
+  const host=offlineFormula(cell,state.model);
+  if(host && host.value!=null) return host.value.error ?? displayCalculatedValue(host.value,cell.numFmt);
+  if (state.model?.calcProperties?.calcMode === "manual" && cell.cached != null) {
+    return shouldHideZeroValueForSheet(sheet, cell, cell.cached) ? "" : displayCalculatedValue(cell.cached, cell.numFmt);
   }
-  const compatibleValue = excelCompatibleFormulaValue(sheet, cell);
-  if (compatibleValue.supported) return shouldHideZeroValueForSheet(sheet, cell, compatibleValue.value) ? "" : displayValue(compatibleValue.value, cell?.numFmt);
-  if (!state.hf || sheetId == null) {
-    return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
-  }
-
   try {
-    const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
+    if (state.hf && sheetId != null && !trustedCalculation(state.hf, {sheet:sheetId,row:row-1,col:col-1}, state.model))
+      return "#NAME?";
+    const value = calculatedCellValue(sheet, sheetId, cell);
+    if (value === undefined) return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
     if (shouldHideZeroValueForSheet(sheet, cell, value)) return "";
-    return displayValue(value, cell?.numFmt);
+    return displayCalculatedValue(value, cell.numFmt);
   } catch {
     return shouldHideZeroValueForSheet(sheet, cell) ? "" : cellDisplayText(cell);
   }
 }
 
 
+
+function displayCalculatedValue(value, numFmt) {
+  return displayWorkbookNumber(value, numFmt);
+}
+
+// The grid and Excel cache must resolve the same typed value. Manual
+// calculation, unavailable-engine warnings and formatting are caller policy.
+function calculatedCellValue(sheet, sheetId, cell) {
+  const index = state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex;
+  // Read scalar references in the graph's workbook date system. Reading
+  // the source model here would apply the 1904 conversion a second time.
+  const address = { sheet: sheetId, row: cell.row - 1, col: cell.col - 1 };
+  if (state.hf && sheetId != null && (singleReference(cell.formula.slice(1)) || graphArrayCall(cell.formula))) {
+    return state.hf.getCellValue(address);
+  }
+  const spill = evaluateExcelArraySpillFormula(sheet, index, cell.formula, cell);
+  if (spill.supported) return spill.data[0]?.[0] ?? "";
+  // Never reinterpret computed arguments as literal strings. The legacy
+  // reader is for workbooks without a working dependency graph only.
+  if (state.hf && !state.formulaEngineFallback && sheetId != null) return state.hf.getCellValue(address);
+  const special = excelCompatibleFormulaValue(sheet, cell);
+  if (special.supported) return special.value;
+  return state.hf && sheetId != null ? state.hf.getCellValue(address) : undefined;
+}
 
 function createFormulaSpillRenderCache(sheet) {
   return {
@@ -3149,9 +3288,9 @@ function formulaSpillAnchorEntries(sheet) {
 
 function evaluateExcelArraySpillFormulaCached(sheet, sheetIndex, anchor) {
   const cache = formulaSpillRenderCacheForSheet(sheet);
-  if (!cache) return evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula);
+  if (!cache) return evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula, anchor);
   if (cache.anchorSpills.has(anchor.key)) return cache.anchorSpills.get(anchor.key);
-  const spill = evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula);
+  const spill = evaluateExcelArraySpillFormula(sheet, sheetIndex, anchor.cell.formula, anchor);
   cache.anchorSpills.set(anchor.key, spill);
   return spill;
 }
@@ -3163,6 +3302,9 @@ function excelCompatibleFormulaSpillValueAt(sheet, row, col) {
   const targetKey = cache ? cellKey(row, col) : "";
   if (cache?.targetSpills.has(targetKey)) return cache.targetSpills.get(targetKey);
   const sheetIndex = state.model?.sheets?.indexOf(sheet) ?? state.activeSheetIndex;
+  const extended = arrayCell(sheet,row,col);
+  if (extended) return { supported: true, value: extended.data[row-extended.top][col-extended.left],
+    numFmt: sheet.cells[cellKey(extended.top,extended.left)]?.numFmt };
   const maxLookbackRows = 200;
   const maxLookbackCols = 100;
   const minAnchorRow = Math.max(1, row - maxLookbackRows);
@@ -3185,7 +3327,15 @@ function excelCompatibleFormulaSpillValueAt(sheet, row, col) {
 
 
 
-function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
+function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula, anchor) {
+  if (anchor) {
+    const data = spillFor(sheet, anchor.row, anchor.col, formula);
+    if (data) return { supported: true, data };
+    // A scalar or blocked result has no spill followers. Do not parse the
+    // arguments a second time and draw a phantom array over neighbouring cells.
+    if (state.hf && !state.formulaEngineFallback && (graphArrayCall(formula) || blockedMaster(sheet, anchor.cell || anchor)))
+      return { supported: false, data: [] };
+  }
   const expression = String(formula || "").trim().replace(/^=/, "").trim();
   const directRange = decodeFormulaRangeForSheet(expression, sheet, sheetIndex);
   if (directRange) {
@@ -3208,15 +3358,19 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
     };
   }
   if (name === "TEXTSPLIT") {
+    const source = args[0]?.trim();
+    const input = source ? formulaArgumentMatrix(source, sheet, sheetIndex) : [[undefined]];
+    const scalar = input.length === 1 && input[0].length === 1 &&
+      !source?.startsWith("{") && !matrixFormula("=" + source) && !spillOperand("=" + source);
     return {
       supported: true,
       data: textSplitFormulaMatrix(
-        formulaArgumentScalarValue(args[0], sheet, sheetIndex),
-        formulaArgumentMatrix(args[1], sheet, sheetIndex),
-        args[2] == null || String(args[2]).trim() === "" ? undefined : formulaArgumentMatrix(args[2], sheet, sheetIndex),
-        formulaArgumentBoolean(args[3], false),
-        formulaArgumentNumberValue(args[4], sheet, sheetIndex, 0),
-        args[5] == null ? webSheetFormulaError(ErrorType.NA) : formulaArgumentScalarValue(args[5], sheet, sheetIndex),
+        scalar ? input[0][0] : input,
+        args[1]?.trim() ? formulaArgumentMatrix(args[1], sheet, sheetIndex) : undefined,
+        args[2]?.trim() ? formulaArgumentMatrix(args[2], sheet, sheetIndex) : undefined,
+        formulaArgumentScalarValue(args[3], sheet, sheetIndex),
+        formulaArgumentScalarValue(args[4], sheet, sheetIndex),
+        formulaArgumentScalarValue(args[5], sheet, sheetIndex),
       ),
     };
   }
@@ -3271,7 +3425,7 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
       data: filterFormulaMatrix(
         sourceData,
         formulaFilterIncludeMatrix(args[1], sheet, sheetIndex),
-        formulaArgumentScalarValue(args[2], sheet, sheetIndex),
+        args.length < 3 ? undefined : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
       ),
     };
   }
@@ -3280,30 +3434,15 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
     for (let index = 1; index < args.length; index += 2) {
       descriptors.push({
         data: formulaArgumentMatrix(args[index], sheet, sheetIndex),
-        order: formulaArgumentNumberValue(args[index + 1], sheet, sheetIndex, 1),
+        order: formulaArgumentScalarValue(args[index + 1], sheet, sheetIndex),
       });
     }
     return { supported: true, data: sortByFormulaMatrix(sourceData, descriptors) };
   }
-  if (name === "TAKE") {
-    return {
-      supported: true,
-      data: takeFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-      ),
-    };
-  }
-  if (name === "DROP") {
-    return {
-      supported: true,
-      data: dropFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-      ),
-    };
+  if (["TAKE", "DROP", "WRAPROWS", "WRAPCOLS", "EXPAND"].includes(name)) {
+    const params = args.slice(1).map((arg) => formulaArgumentScalarValue(arg, sheet, sheetIndex));
+    const result = reshapeArray(name, sourceData, params, webSheetFormulaNumber);
+    return { supported: true, data: Array.isArray(result) ? result : [[result]] };
   }
   if (name === "CHOOSEROWS") {
     return { supported: true, data: chooseRowsFormulaMatrix(sourceData, args.slice(1).map((arg) => formulaArgumentNumberValue(arg, sheet, sheetIndex, 0))) };
@@ -3331,43 +3470,12 @@ function evaluateExcelArraySpillFormula(sheet, sheetIndex, formula) {
       ),
     };
   }
-  if (name === "WRAPROWS") {
-    return {
-      supported: true,
-      data: wrapRowsFormulaMatrix(
-        flattenFormulaMatrix(sourceData),
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 1),
-        args[2] == null ? "#N/A" : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
-      ),
-    };
-  }
-  if (name === "WRAPCOLS") {
-    return {
-      supported: true,
-      data: wrapColsFormulaMatrix(
-        flattenFormulaMatrix(sourceData),
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 1),
-        args[2] == null ? "#N/A" : formulaArgumentScalarValue(args[2], sheet, sheetIndex),
-      ),
-    };
-  }
-  if (name === "EXPAND") {
-    return {
-      supported: true,
-      data: expandFormulaMatrix(
-        sourceData,
-        formulaArgumentNumberValue(args[1], sheet, sheetIndex, 0),
-        args[2] == null ? undefined : formulaArgumentNumberValue(args[2], sheet, sheetIndex, 0),
-        args[3] == null ? "#N/A" : formulaArgumentScalarValue(args[3], sheet, sheetIndex),
-      ),
-    };
-  }
   return {
     supported: true,
     data: sortFormulaMatrix(
       sourceData,
-      formulaArgumentNumber(args[1], 1),
-      formulaArgumentNumber(args[2], 1),
+      args[1]?.trim() ? formulaArgumentMatrix(args[1], sheet, sheetIndex) : undefined,
+      args[2]?.trim() ? formulaArgumentMatrix(args[2], sheet, sheetIndex) : undefined,
       formulaArgumentBoolean(args[3], false),
     ),
   };
@@ -3383,7 +3491,7 @@ function decodeFormulaRangeForSheet(value, baseSheet, baseSheetIndex = state.act
   const text = source.replace(/\$/g, "");
   const match = text.match(/^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(.+)$/);
   if (!match) return null;
-  const range = decodeRange(match[3] || "");
+  const range = decodeExcelRangeReference(match[3] || "", base);
   if (!range) return null;
   const sheetName = match[1]?.replace(/''/g, "'") || match[2] || "";
   const sheetIndex = sheetName ? state.model?.sheets?.findIndex((candidate) => candidate.name === sheetName) : baseSheetIndex;
@@ -3412,6 +3520,10 @@ function formulaRangeValueMatrix(range) {
 
 function formulaScalarValueForCell(sheet, sheetId, row, col) {
   const cell = sheet.cells[cellKey(row, col)];
+  if (!cell?.formula && cell?.raw == null) {
+    const spill = arrayCell(sheet,row,col);
+    if (spill) return spill.data[row-spill.top][col-spill.left];
+  }
   if (cell?.formula && state.hf && sheetId != null) {
     try {
       const value = state.hf.getCellValue({ sheet: sheetId, row: row - 1, col: col - 1 });
@@ -3420,7 +3532,7 @@ function formulaScalarValueForCell(sheet, sheetId, row, col) {
       return cell.cached ?? cellDisplayText(cell);
     }
   }
-  return cell?.raw ?? cell?.cached ?? cellDisplayText(cell);
+  return storedScalar(cell) ?? cell?.cached ?? cellDisplayText(cell);
 }
 
 
@@ -3666,6 +3778,7 @@ export {
   closeStatusBarContextMenuOnOutsidePointer,
   closeValidationInputMessagePopup,
   coerceCellInput,
+  prepareCellInput,
   coerceUserInput,
   commitActiveCellValueToSelection,
   commitCellValue,
@@ -3679,7 +3792,7 @@ export {
   cssEscape,
   decodeFormulaRangeForSheet,
   editedDateSerialForCell,
-  editedTimeSerialForFormat,
+  calculatedCellValue,
   evaluateExcelArraySpillFormula,
   evaluateExcelArraySpillFormulaCached,
   excelCompatibleFormulaSpillValueAt,
@@ -3714,12 +3827,12 @@ export {
   formulaSpillRenderCacheForSheet,
   getCellEditInput,
   getCellRawInput,
+  generalNumberForLayout,
   getDisplayForCell,
   groupedRangesForSheet,
   handleStatusBarMenuItem,
   hasCellLineBreak,
   headerAutoFitMeasureContext,
-  headerResizeGroupChanged,
   headerResizeTargetsForRanges,
   initialCellDisplayText,
   invalidateFormulaSpillAnchorCache,

@@ -1,3 +1,16 @@
+import { positionedInk } from "../editing/ink-anchors.js";
+import { includeFlag } from "../formula/array-records.js";
+import { textPartFormulaValue } from "../formula/text-delimiters.js";
+import { roundedClock } from "../formula/calendar.js";
+import { calculationError, errorCode } from "../formula/excel-values.js";
+import { ErrorType } from "hyperformula";
+import { fixedDisplayMask, roundDisplayed } from "../formula/display-precision.js";
+import {binaryWorkbook,originalBinary,editedBinary,binaryFormulaWarning,binaryDifferences} from "./excel-binary.js";
+import { materializeModels } from "./pivot-model.js";
+import { iterationStatus } from "../formula/iterations.js";
+import { syncVisibility } from "../formula/visibility-aggregates.js";
+import { buildFormulaEngine, excelArrayFormulaCheck } from "./formulas-and-sheet-tabs.js";
+import { excelReport, refreshManualResults, liveFormulaResult } from "./excel-compatibility.js";
 import { hasJapaneseEraTokens, expandJapaneseEraTokens } from "./japanese-era-format.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -14,7 +27,7 @@ import {
   ExcelJS,
   FALLBACK_VISIBLE_COLS,
   FALLBACK_VISIBLE_ROWS,
-  SAVE_AS_FILE_TYPES,
+  XLSX, loadXlsxModule, SAVE_AS_FILE_TYPES,
   SAVE_AS_LOCATIONS,
   STANDALONE_IMAGE_ASSET_ENCODING_GZIP_BASE64,
   STANDALONE_IMAGE_ASSET_GZIP_MIN_BASE64_LENGTH,
@@ -24,7 +37,6 @@ import {
   STANDALONE_IMAGE_WEBP_QUALITY,
   VIRTUAL_COL_OVERSCAN,
   VIRTUAL_ROW_OVERSCAN,
-  WEBSHEET_FORMULA_NA_SENTINEL,
   loadExcelJsModule,
   sheetBorderCellCacheBySheet,
   sheetMergeMapsCacheByMerges,
@@ -34,8 +46,6 @@ import {
   autoFilterDateSerial,
 } from "../data/filter-and-text-tools.js";
 import {
-  applySummaryFunction,
-  decodeWorkbookRangeOrName,
 } from "../data/validation-and-consolidation.js";
 import {
   closeDataDialog,
@@ -55,7 +65,6 @@ import {
 import {
   decodeFormulaRangeForSheet,
   flattenFormulaMatrix,
-  formulaArgumentBoolean,
   formulaArgumentMatrix,
   formulaArgumentNumberValue,
   formulaArgumentScalarValue,
@@ -66,8 +75,6 @@ import {
   formulaMatrixDimensions,
   formulaMatrixValue,
   formulaRangeValueMatrix,
-  formulaScalarValueForCell,
-  getDisplayForCell,
   invalidateSheetUsedRangeCache,
   normalizeFormulaMatrix,
   rangeToLabel,
@@ -84,18 +91,14 @@ import {
   stableObjectKey,
 } from "../editing/structure-and-history.js";
 import {
-  textPartFormulaValue,
-  webSheetFormulaCompareForSort,
   webSheetFormulaCompareValues,
   webSheetFormulaIsEmptyValue,
   webSheetFormulaRawValue,
-  webSheetFormulaRowKey,
 } from "../formula/calculations.js";
 import {
   cachedCoordinateToPixels,
   cellShowsValidationDropdown,
   crispCanvasLine,
-  forEachCellInRange,
   rangeIntersects,
   roundCssPx,
 } from "../rendering/grid-and-canvas.js";
@@ -113,6 +116,8 @@ import {
   escapeAttr,
   escapeHtml,
   excelSerialToDate,
+  isCalendarFormat,
+  excelSerial1904To1900,
   isDateFormat,
   rowHeightToPixels,
   sanitizeFileName,
@@ -128,7 +133,6 @@ import {
   sheetHeadingsVisible,
 } from "../ui/views-and-formula-tools.js";
 import {
-  buildLegacyExcelHtml,
   buildStandaloneHtml,
   excelCellAddress,
   excelColorObjectFromCss,
@@ -436,8 +440,9 @@ function formulaFilterIncludeMatrix(expression, sheet, sheetIndex) {
     );
   }
   const range = decodeFormulaRangeForSheet(text, sheet, sheetIndex);
-  if (range) return formulaRangeValueMatrix(range).map((row) => row.map(formulaTruthyValue));
-  return [[formulaTruthyValue(formulaArgumentScalarValue(text, sheet, sheetIndex))]];
+  if (range) return formulaRangeValueMatrix(range);
+  if (text.startsWith("{")) return formulaArgumentMatrix(text, sheet, sheetIndex);
+  return [[formulaArgumentScalarValue(text, sheet, sheetIndex)]];
 }
 
 
@@ -493,7 +498,9 @@ function combineFormulaFilterIncludeMatrices(matrices, mode = "and") {
   const width = Math.max(1, ...normalized.flatMap((matrix) => matrix.map((row) => row.length)));
   return Array.from({ length: height }, (_row, rowIndex) =>
     Array.from({ length: width }, (_col, colIndex) => {
-      const values = normalized.map((matrix) => formulaTruthyValue(formulaMatrixValueAt(matrix, rowIndex, colIndex)));
+      const values = normalized.map((matrix) => includeFlag(formulaMatrixValueAt(matrix, rowIndex, colIndex)));
+      const error = values.find((value) => value instanceof CellError);
+      if (error) return error;
       return mode === "or" ? values.some(Boolean) : values.every(Boolean);
     }),
   );
@@ -574,66 +581,11 @@ function formulaTruthyValue(value) {
 
 
 
-function filterFormulaMatrix(data, include, ifEmptyValue = undefined) {
-  const height = data.length;
-  const width = Math.max(0, ...data.map((row) => row.length));
-  const includeHeight = include.length;
-  const includeWidth = Math.max(0, ...include.map((row) => row.length));
-  let result = [];
-  if (includeHeight === height && includeWidth === 1) {
-    result = data.filter((_row, rowIndex) => formulaTruthyValue(include[rowIndex]?.[0]));
-  } else if (includeHeight === 1 && includeWidth === width) {
-    const keptColumns = [];
-    for (let colIndex = 0; colIndex < width; colIndex += 1) {
-      if (formulaTruthyValue(include[0]?.[colIndex])) keptColumns.push(colIndex);
-    }
-    result = data.map((row) => keptColumns.map((colIndex) => row[colIndex]));
-  } else if (includeHeight === height && includeWidth === width && width === 1) {
-    result = data.filter((_row, rowIndex) => formulaTruthyValue(include[rowIndex]?.[0]));
-  } else if (includeHeight === height && includeWidth === width && height === 1) {
-    result = [data[0].filter((_value, colIndex) => formulaTruthyValue(include[0]?.[colIndex]))];
-  } else {
-    result = [["#VALUE!"]];
-  }
-  if (result.length && Math.max(0, ...result.map((row) => row.length)) > 0) return result;
-  return [[ifEmptyValue === undefined ? "#CALC!" : ifEmptyValue]];
-}
-
-
-
-function takeFormulaMatrix(data, rows, columns = undefined) {
-  const normalized = normalizeFormulaMatrix(data);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const rowCount = Math.trunc(Number(rows));
-  const colCount = columns == null ? width : Math.trunc(Number(columns));
-  if (!rowCount || !colCount) return [["#CALC!"]];
-  const selectedRows = rowCount > 0 ? normalized.slice(0, rowCount) : normalized.slice(Math.max(0, height + rowCount));
-  return selectedRows.map((row) => (colCount > 0 ? row.slice(0, colCount) : row.slice(Math.max(0, width + colCount))));
-}
-
-
-
-function dropFormulaMatrix(data, rows, columns = undefined) {
-  const normalized = normalizeFormulaMatrix(data);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const rowDrop = Math.trunc(Number(rows) || 0);
-  const colDrop = columns == null ? 0 : Math.trunc(Number(columns) || 0);
-  let rowsData = normalized;
-  if (rowDrop > 0) rowsData = rowsData.slice(Math.min(height, rowDrop));
-  if (rowDrop < 0) rowsData = rowsData.slice(0, Math.max(0, height + rowDrop));
-  let result = rowsData;
-  if (colDrop > 0) result = rowsData.map((row) => row.slice(Math.min(width, colDrop)));
-  if (colDrop < 0) result = rowsData.map((row) => row.slice(0, Math.max(0, width + colDrop)));
-  return result.length && Math.max(0, ...result.map((row) => row.length)) > 0 ? result : [["#CALC!"]];
-}
-
-
-
 function chooseRowsFormulaMatrix(data, selectors) {
   const normalized = normalizeFormulaMatrix(data);
   const { height } = formulaMatrixDimensions(normalized);
   const rows = selectors.map((selector) => formulaSelectorIndex(selector, height));
-  if (rows.some((index) => index == null)) return [["#VALUE!"]];
+  if (rows.some((index) => index == null)) return [[new CellError(ErrorType.VALUE)]];
   return rows.map((index) => normalized[index]);
 }
 
@@ -643,7 +595,7 @@ function chooseColsFormulaMatrix(data, selectors) {
   const normalized = normalizeFormulaMatrix(data);
   const { width } = formulaMatrixDimensions(normalized);
   const cols = selectors.map((selector) => formulaSelectorIndex(selector, width));
-  if (cols.some((index) => index == null)) return [["#VALUE!"]];
+  if (cols.some((index) => index == null)) return [[new CellError(ErrorType.VALUE)]];
   return normalized.map((row) => cols.map((index) => row[index]));
 }
 
@@ -659,24 +611,24 @@ function formulaSelectorIndex(selector, size) {
 
 
 function vstackFormulaMatrices(matrices) {
-  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, "#N/A"));
+  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, new CellError(ErrorType.NA)));
   const width = Math.max(0, ...normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).width));
   const rows = [];
   normalizedMatrices.forEach((matrix) => {
-    matrix.forEach((row) => rows.push(Array.from({ length: width }, (_item, colIndex) => row[colIndex] ?? "#N/A")));
+    matrix.forEach((row) => rows.push(Array.from({ length: width }, (_item, colIndex) => row[colIndex] ?? new CellError(ErrorType.NA))));
   });
-  return rows.length ? rows : [["#N/A"]];
+  return rows.length ? rows : [[new CellError(ErrorType.NA)]];
 }
 
 
 
 function hstackFormulaMatrices(matrices) {
-  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, "#N/A"));
+  const normalizedMatrices = matrices.map((matrix) => normalizeFormulaMatrix(matrix, new CellError(ErrorType.NA)));
   const height = Math.max(0, ...normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).height));
   const widths = normalizedMatrices.map((matrix) => formulaMatrixDimensions(matrix).width);
   return Array.from({ length: height }, (_row, rowIndex) =>
     normalizedMatrices.flatMap((matrix, matrixIndex) =>
-      Array.from({ length: widths[matrixIndex] }, (_item, colIndex) => matrix[rowIndex]?.[colIndex] ?? "#N/A"),
+      Array.from({ length: widths[matrixIndex] }, (_item, colIndex) => matrix[rowIndex]?.[colIndex] ?? new CellError(ErrorType.NA)),
     ),
   );
 }
@@ -696,136 +648,21 @@ function transposeFormulaMatrix(data) {
 function formulaShouldIgnoreArrayValue(value, ignore = 0) {
   const mode = Math.trunc(Number(ignore) || 0);
   const empty = webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(value));
-  const error = formulaIsErrorLikeValue(value);
+  const error = value instanceof CellError;
   return (mode === 1 && empty) || (mode === 2 && error) || (mode === 3 && (empty || error));
 }
 
 
-
-function formulaIsErrorLikeValue(value) {
-  return value instanceof CellError || /^#(?:N\/A|VALUE!|REF!|DIV\/0!|NUM!|NAME\?|CALC!|SPILL!)$/iu.test(String(value ?? ""));
-}
-
-
-
 function tocolFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
-  return values.length ? values.map((value) => [value]) : [["#CALC!"]];
+  return values.length ? values.map((value) => [value]) : [[calculationError()]];
 }
 
 
 
 function torowFormulaMatrix(data, ignore = 0, scanByColumn = false) {
   const values = flattenFormulaMatrix(data, scanByColumn).filter((value) => !formulaShouldIgnoreArrayValue(value, ignore));
-  return values.length ? [values] : [["#CALC!"]];
-}
-
-
-
-function wrapRowsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
-  const width = Math.max(1, Math.trunc(Number(wrapCount) || 1));
-  const result = [];
-  for (let index = 0; index < values.length; index += width) {
-    const row = values.slice(index, index + width);
-    while (row.length < width) row.push(padWith);
-    result.push(row);
-  }
-  return result.length ? result : [[padWith]];
-}
-
-
-
-function wrapColsFormulaMatrix(values, wrapCount, padWith = "#N/A") {
-  const height = Math.max(1, Math.trunc(Number(wrapCount) || 1));
-  const colCount = Math.max(1, Math.ceil(values.length / height));
-  return Array.from({ length: height }, (_row, rowIndex) =>
-    Array.from({ length: colCount }, (_col, colIndex) => values[colIndex * height + rowIndex] ?? padWith),
-  );
-}
-
-
-
-function expandFormulaMatrix(data, rows, columns = undefined, padWith = "#N/A") {
-  const normalized = normalizeFormulaMatrix(data, padWith);
-  const { height, width } = formulaMatrixDimensions(normalized);
-  const targetHeight = Math.trunc(Number(rows));
-  const targetWidth = columns == null ? width : Math.trunc(Number(columns));
-  if (targetHeight < height || targetWidth < width || targetHeight < 1 || targetWidth < 1) return [["#VALUE!"]];
-  return Array.from({ length: targetHeight }, (_row, rowIndex) =>
-    Array.from({ length: targetWidth }, (_col, colIndex) => normalized[rowIndex]?.[colIndex] ?? padWith),
-  );
-}
-
-
-
-function uniqueFormulaMatrix(data, byCol = false, exactlyOnce = false) {
-  if (!byCol) {
-    const counts = new Map();
-    data.forEach((rowData) => counts.set(webSheetFormulaRowKey(rowData), (counts.get(webSheetFormulaRowKey(rowData)) || 0) + 1));
-    const seen = new Set();
-    const rows = [];
-    for (const rowData of data) {
-      const key = webSheetFormulaRowKey(rowData);
-      if (exactlyOnce && counts.get(key) !== 1) continue;
-      if (!exactlyOnce && seen.has(key)) continue;
-      seen.add(key);
-      rows.push(rowData);
-    }
-    return rows.length ? rows : [["#N/A"]];
-  }
-  const width = Math.max(0, ...data.map((rowData) => rowData.length));
-  const columns = Array.from({ length: width }, (_item, colIndex) => data.map((rowData) => rowData[colIndex]));
-  const counts = new Map();
-  columns.forEach((column) => counts.set(webSheetFormulaRowKey(column), (counts.get(webSheetFormulaRowKey(column)) || 0) + 1));
-  const seen = new Set();
-  const uniqueColumns = [];
-  for (const column of columns) {
-    const key = webSheetFormulaRowKey(column);
-    if (exactlyOnce && counts.get(key) !== 1) continue;
-    if (!exactlyOnce && seen.has(key)) continue;
-    seen.add(key);
-    uniqueColumns.push(column);
-  }
-  return uniqueColumns.length ? data.map((_row, rowIndex) => uniqueColumns.map((column) => column[rowIndex])) : [["#N/A"]];
-}
-
-
-
-function sortFormulaMatrix(data, sortIndex = 1, sortOrder = 1, byCol = false) {
-  const order = Number(sortOrder) < 0 ? -1 : 1;
-  const index = Math.max(0, Math.trunc(Number(sortIndex) || 1) - 1);
-  if (!byCol) {
-    return [...data].sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-  }
-  const width = Math.max(0, ...data.map((rowData) => rowData.length));
-  const columns = Array.from({ length: width }, (_item, colIndex) => data.map((rowData) => rowData[colIndex]));
-  columns.sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-  return data.map((_row, rowIndex) => columns.map((column) => column[rowIndex]));
-}
-
-
-
-function sortByFormulaMatrix(data, descriptors = []) {
-  const normalized = normalizeFormulaMatrix(data);
-  const activeDescriptors = descriptors.length
-    ? descriptors.map((descriptor) => ({
-        data: normalizeFormulaMatrix(descriptor.data),
-        order: Number(descriptor.order) < 0 ? -1 : 1,
-      }))
-    : [{ data: normalized.map((row) => [row[0]]), order: 1 }];
-  return normalized
-    .map((row, index) => ({ row, index }))
-    .sort((left, right) => {
-      for (const descriptor of activeDescriptors) {
-        const comparison = webSheetFormulaCompareForSort(
-          formulaMatrixValueAt(descriptor.data, left.index, 0),
-          formulaMatrixValueAt(descriptor.data, right.index, 0),
-        );
-        if (comparison !== 0) return comparison * descriptor.order;
-      }
-      return left.index - right.index;
-    })
-    .map((entry) => entry.row);
+  return values.length ? [values] : [[calculationError()]];
 }
 
 
@@ -841,8 +678,8 @@ function shouldHideZeroValueForSheet(sheet, cell, value = undefined) {
 
 
 function excelCompatibleFormulaValue(sheet, cell) {
-  const summary = evaluateExcelSummaryReferenceFormula(sheet, cell?.formula);
-  if (summary.supported) return summary;
+  // Aggregates belong to the typed dependency graph. Re-reading cell
+  // display strings here changes both type coercion and error propagation.
   const textPart = evaluateExcelTextPartFormula(sheet, cell?.formula);
   if (textPart.supported) return textPart;
   const datedif = evaluateExcelDatedifFormula(sheet, cell?.formula);
@@ -859,137 +696,14 @@ function evaluateExcelTextPartFormula(sheet, formula) {
   const args = splitFormulaArguments(match[2]);
   const value = textPartFormulaValue(
     formulaArgumentScalarValue(args[0], sheet, sheetIndex),
-    formulaArgumentScalarValue(args[1], sheet, sheetIndex),
-    formulaArgumentNumberValue(args[2], sheet, sheetIndex, 1),
-    formulaArgumentNumberValue(args[3], sheet, sheetIndex, 0),
-    formulaArgumentBoolean(args[4], false),
-    args[5] == null || String(args[5]).trim() === "" ? WEBSHEET_FORMULA_NA_SENTINEL : formulaArgumentScalarValue(args[5], sheet, sheetIndex),
+    formulaArgumentMatrix(args[1], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[2], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[3], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[4], sheet, sheetIndex),
+    formulaArgumentScalarValue(args[5], sheet, sheetIndex),
     match[1].toUpperCase() === "TEXTAFTER",
   );
   return { supported: true, value };
-}
-
-
-
-function evaluateExcelSummaryReferenceFormula(sheet, formula) {
-  const match = String(formula || "").trim().match(/^=\s*(SUM|AVERAGE|MAX|MIN|PRODUCT|COUNT|COUNTA|STDEV(?:\.S|\.P)?|VAR(?:\.S|\.P)?)\s*\((.*)\)\s*$/i);
-  if (!match) return { supported: false, value: null };
-  const method = dataSummaryMethodForFormulaName(match[1]);
-  if (!method) return { supported: false, value: null };
-  const values = [];
-  const invalid = [];
-  splitFormulaArgumentList(match[2]).forEach((token) => {
-    const range = decodeWorkbookRangeOrName(token, sheet);
-    if (!range) {
-      invalid.push(token);
-      return;
-    }
-    const sourceSheet = state.model?.sheets?.[range.sheetIndex ?? state.activeSheetIndex];
-    if (!sourceSheet) {
-      invalid.push(token);
-      return;
-    }
-    const sourceSheetId = getSheetId(sourceSheet.name);
-    forEachCellInRange(range, (row, col) => {
-      const cell = sourceSheet.cells[cellKey(row, col)];
-      values.push(
-        cell?.formula
-          ? formulaScalarValueForCell(sourceSheet, sourceSheetId, row, col)
-          : cell?.raw ?? cell?.cached ?? getDisplayForCell(sourceSheet, sourceSheetId, row, col),
-      );
-    });
-  });
-  if (invalid.length) return { supported: false, value: null };
-  return { supported: true, value: applySummaryFunction(values, method) };
-}
-
-
-
-function dataSummaryMethodForFormulaName(name) {
-  switch (String(name || "").toUpperCase()) {
-    case "AVERAGE":
-      return "average";
-    case "MAX":
-      return "max";
-    case "MIN":
-      return "min";
-    case "PRODUCT":
-      return "product";
-    case "COUNT":
-      return "countNums";
-    case "COUNTA":
-      return "count";
-    case "STDEV":
-    case "STDEV.S":
-      return "stdDev";
-    case "STDEV.P":
-      return "stdDevP";
-    case "VAR":
-    case "VAR.S":
-      return "var";
-    case "VAR.P":
-      return "varP";
-    case "SUM":
-      return "sum";
-    default:
-      return "";
-  }
-}
-
-
-
-function splitFormulaArgumentList(text) {
-  const tokens = [];
-  let current = "";
-  let depth = 0;
-  let inString = false;
-  let inQuotedSheet = false;
-  const source = String(text || "");
-  const push = () => {
-    const token = current.trim();
-    if (token) tokens.push(token);
-    current = "";
-  };
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index];
-    if (char === "\"" && !inQuotedSheet) {
-      if (inString && source[index + 1] === "\"") {
-        current += "\"\"";
-        index += 1;
-        continue;
-      }
-      inString = !inString;
-      current += char;
-      continue;
-    }
-    if (char === "'" && !inString) {
-      if (inQuotedSheet && source[index + 1] === "'") {
-        current += "''";
-        index += 1;
-        continue;
-      }
-      inQuotedSheet = !inQuotedSheet;
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && "([{".includes(char)) {
-      depth += 1;
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && ")]}".includes(char)) {
-      depth = Math.max(0, depth - 1);
-      current += char;
-      continue;
-    }
-    if (!inString && !inQuotedSheet && depth === 0 && (char === "," || char === ";")) {
-      push();
-      continue;
-    }
-    current += char;
-  }
-  push();
-  return tokens;
 }
 
 
@@ -1138,6 +852,16 @@ function daysIgnoringYears(start, end) {
 
 function cellDisplayText(cell) {
   if (!cell) return "";
+  // A persisted display string may be the JS spelling of a logical value.
+  const scalar = cell.formula ? cell.cached : cell.raw;
+  if (typeof scalar === "boolean") return displayValue(scalar, cell.numFmt);
+  // An explicit text cell is never a serial or a number, even with a date mask.
+  if (!cell.formula && typeof cell.raw === "string" && cell.numFmt && cell.numFmt !== ";;;") return cell.raw;
+  // ExcelJS cell.text is a stringification, not the formatted Excel value.
+  // A cached string from an older CWS file must not win over a numeric format.
+  if (!cell.formula && typeof cell.raw === "number" && cell.numFmt) {
+    return displayValue(cell.raw, cell.numFmt);
+  }
   if (cell.display != null && cell.display !== "") {
     const normalizedDisplay = normalizedCellDisplayText(cell);
     if (normalizedDisplay != null) return normalizedDisplay;
@@ -1151,7 +875,10 @@ function normalizedCellDisplayText(cell) {
   const display = cell?.display;
   if (display == null || display === "") return null;
   if (isDateFormat(cell?.numFmt) && numericStringValueForNumberFormat(display, cell.numFmt) != null) {
-    return displayValue(display, cell.numFmt);
+    // A rendered "2024" or "129600" is not a fresh worksheet serial.
+    if (typeof cell.raw === "number") return displayValue(cell.raw, cell.numFmt);
+    if (cell.formula && typeof cell.cached === "number") return displayWorkbookNumber(cell.cached, cell.numFmt);
+    return String(display);
   }
   if (display instanceof Date && !Number.isNaN(display.getTime())) {
     const serial = dateToExcelSerial(display);
@@ -1172,7 +899,7 @@ function normalizedCellDisplayText(cell) {
 function implicitCellDisplayText(cell) {
   if (!cell) return "";
   if (cell.formula) {
-    return cell.cached != null ? displayValue(cell.cached, cell.numFmt) : "";
+    return cell.cached != null ? displayWorkbookNumber(cell.cached, cell.numFmt) : "";
   }
   if (cell.raw != null) return displayValue(cell.raw, cell.numFmt);
   if (cell.cached != null) return displayValue(cell.cached, cell.numFmt);
@@ -1184,7 +911,9 @@ function implicitCellDisplayText(cell) {
 function getCellFormula(sheetId, row, col) {
   if (!state.hf || sheetId == null) return null;
   try {
-    return state.hf.getCellFormula({ sheet: sheetId, row: row - 1, col: col - 1 });
+    const at = { sheet: sheetId, row: row - 1, col: col - 1 };
+    if (iterationStatus(state.hf,at)) return state.model.sheets.find(s=>s.name===state.hf.getSheetName(sheetId))?.cells[cellKey(row,col)]?.formula;
+    return state.hf.getCellFormula(at);
   } catch {
     return null;
   }
@@ -1317,11 +1046,13 @@ function visibleColumnRangeRightToLeft(sheet, viewportStart, viewportEnd, oversc
   let left = Number(sheet?.colCount || 1);
   let right = 1;
   let found = false;
+  let end = coordinateToPixels(sheet, "col", 0);
   for (let col = 1; col <= sheet.colCount; col += 1) {
-    const start = coordinateToPixels(sheet, "col", col - 1);
-    const end = coordinateToPixels(sheet, "col", col);
-    const visualLeft = Math.min(start, end);
-    const visualRight = Math.max(start, end);
+    const visualRight = end;
+    const item = sheet.columns[col - 1];
+    end -= item?.hidden ? 0 : item?.width || 0;
+    const visualLeft = end;
+    if (visualRight < viewportStart) break;
     if (visualRight >= viewportStart && visualLeft <= viewportEnd) {
       found = true;
       left = Math.min(left, col);
@@ -1608,6 +1339,12 @@ function textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display) {
   if (css.whiteSpace && css.whiteSpace !== "nowrap") return null;
   if (css.textAlign === "center" || css.textAlign === "right") return null;
 
+  // Left-aligned text overflows to the physical right, towards lower indices in RTL.
+  if (sheetColumnsRightToLeft(sheet)) {
+    let start = col;
+    while (start > 1 && !isBlockingCell(sheet, mergeMaps, row, start - 1)) start--;
+    return start < col ? widthBetweenColumns(sheet, start, col + colSpan - 1) : null;
+  }
   const startRight = col + colSpan - 1;
   let endCol = startRight;
   for (let nextCol = startRight + 1; nextCol <= sheet.colCount; nextCol += 1) {
@@ -1714,23 +1451,58 @@ function borderLineHtml(line, className = "sheet-border-line", offsetLeft = 0, o
 
 
 
+function formatFormulaNumber(value, numFmt) {
+  if (!numFmt) return "";
+  if (/^(general|@)$/i.test(numFmt)) return XLSX.SSF.format(numFmt, value);
+  return displayWorkbookNumber(value, numFmt);
+}
+
+function displayWorkbookNumber(value, numFmt) {
+  if (typeof value === "string") return numFmt === ";;;" ? "" : value;
+  const macDate = typeof value === "number" && workbookUses1904DateSystem() && isCalendarFormat(numFmt);
+  return displayValue(macDate ? excelSerial1904To1900(value) : value, numFmt);
+}
+
 function displayValue(value, numFmt = "") {
-  if (value == null) return "";
+  if (value == null || numFmt === ";;;") return "";
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     if (isElapsedTimeFormat(numFmt)) return formatElapsedTimeForFormat(dateToExcelSerial(value), numFmt);
     return formatDateForFormat(value, numFmt);
   }
   if (typeof value === "object") {
-    if (value.value) return String(value.value);
-    if (value.error) return String(value.error);
+    const error = errorCode(value);
+    if (error) return String(error);
     return String(value);
   }
 
   if (typeof value === "number") {
     const primaryFormat = primaryExcelFormatSection(numFmt);
     if (isElapsedTimeFormat(primaryFormat)) return formatElapsedTimeForFormat(value, primaryFormat);
-    if (isDateFormat(primaryFormat)) return formatDateForFormat(excelSerialToDate(value), primaryFormat);
+    if (isDateFormat(primaryFormat)) {
+      // Neither January day zero nor Excel's leap day exists in JS Date.
+      const time = roundedClock(value, primaryFormat);
+      const day = Math.floor(time.seconds / 86400);
+      const adjusted = day === 0 ? 1 : day;
+      const date = excelSerialToDate(adjusted);
+      const seconds = time.seconds - day * 86400;
+      date.setHours(Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, time.ms);
+      return formatDateForFormat(date, primaryFormat, day === 60, day === 0);
+    }
+    // Use the full sectioned format (including literals, zero padding and
+    // negative/zero sections). Keep the local calendar and elapsed-time code.
+    if (numFmt && !/^(?:general|@)$/i.test(numFmt)) {
+      try {
+        // SSF rounds binary fractions inconsistently at decimal ties.
+        // Keep the original sign and conditional section selection intact.
+        const fixed = fixedDisplayMask(value, numFmt);
+        if (fixed) return XLSX.SSF.format(fixed, value);
+        const rounded = /\[[<>=]/.test(numFmt) ? value : roundDisplayed(value, numFmt);
+        return XLSX.SSF.format(numFmt, rounded === 0 ? value : rounded);
+      } catch {
+        // Some locale-specific formats aren't understood by SSF.
+      }
+    }
     if (/%/.test(primaryFormat)) return `${formatNumberForFormat(value * 100, primaryFormat)}%`;
     const currency = currencySymbol(primaryFormat);
     if (currency) return `${currency}${formatNumberForFormat(value, primaryFormat)}`;
@@ -1772,6 +1544,10 @@ function isElapsedTimeFormat(numFmt) {
 
 
 
+function secondFraction(ms, token) {
+  return "." + String(ms).padStart(3, "0").slice(0, token.length - 1);
+}
+
 function formatElapsedTimeForFormat(value, numFmt = "") {
   const number = Number(value);
   if (!Number.isFinite(number)) return String(value);
@@ -1782,8 +1558,9 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
   const plainFormat = format.replace(/"[^"]*"/g, "").replace(/\\./g, " ");
   const hasSeconds = /\[(?:s+)\]|s{1,2}/i.test(plainFormat);
   const hasMinutes = /\[(?:m+)\]|m{1,2}/i.test(plainFormat);
+  const time = roundedClock(Math.abs(number), format);
   const totalSeconds = hasSeconds
-    ? Math.round(absoluteSeconds)
+    ? time.seconds
     : hasMinutes
       ? Math.round(absoluteSeconds / 60) * 60
       : Math.round(absoluteSeconds / 3600) * 3600;
@@ -1794,9 +1571,10 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
   const clockMinute = minutes % 60;
   const clockSecond = seconds % 60;
   const pad2 = (item) => String(item).padStart(2, "0");
-  const rendered = format.replace(/"([^"]*)"|\\(.)|\[(h+|m+|s+)\]|hh|ss|mm|h|s|m/gi, (match, quoted, escaped, elapsed) => {
+  const rendered = format.replace(/"([^"]*)"|\\(.)|\[(h+|m+|s+)\]|hh|ss|mm|h|s|m|(?<=s|\[s+\])\.0{1,3}/gi, (match, quoted, escaped, elapsed) => {
     if (quoted != null) return quoted;
     if (escaped != null) return escaped;
+    if (match.startsWith(".")) return secondFraction(time.ms, match);
     if (elapsed) {
       const unit = elapsed[0].toLowerCase();
       return String(unit === "h" ? hours : unit === "m" ? minutes : seconds);
@@ -1814,7 +1592,7 @@ function formatElapsedTimeForFormat(value, numFmt = "") {
 
 
 
-function formatDateForFormat(date, numFmt = "") {
+function formatDateForFormat(date, numFmt = "", phantomLeapDay = false, zeroDay = false) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
   const section = primaryExcelFormatSection(numFmt);
   if (!isDateFormat(section)) return date.toLocaleDateString();
@@ -1850,8 +1628,8 @@ function formatDateForFormat(date, numFmt = "") {
     m: String(date.getMonth() + 1),
     dddd: weekdayNamesLong[date.getDay()],
     ddd: weekdayNamesShort[date.getDay()],
-    dd: pad2(date.getDate()),
-    d: String(date.getDate()),
+    dd: pad2(zeroDay ? 0 : phantomLeapDay ? 29 : date.getDate()),
+    d: String(zeroDay ? 0 : phantomLeapDay ? 29 : date.getDate()),
     hh: pad2(uses12HourClock ? hour12 : hour24),
     h: String(uses12HourClock ? hour12 : hour24),
     ss: pad2(date.getSeconds()),
@@ -1861,9 +1639,10 @@ function formatDateForFormat(date, numFmt = "") {
     "A/P": hour24 < 12 ? "A" : "P",
     "a/p": hour24 < 12 ? "a" : "p",
   };
-  return format.replace(/"([^"]*)"|\\(.)|AM\/PM|A\/P|yyyy|mmmm|dddd|mmm|ddd|yy|hh|ss|mm|dd|h|s|m|d/gi, (match, quoted, escaped, offset) => {
+  return format.replace(/"([^"]*)"|\\(.)|AM\/PM|A\/P|yyyy|mmmm|dddd|mmm|ddd|yy|hh|ss|mm|dd|h|s|m|d|(?<=s)\.0{1,3}/gi, (match, quoted, escaped, offset) => {
     if (quoted != null) return quoted;
     if (escaped != null) return escaped;
+    if (match.startsWith(".")) return secondFraction(date.getMilliseconds(), match);
     const key = match.toLowerCase();
     if (key === "m" || key === "mm") {
       return key === "mm" && dateFormatTokenIsMinute(tokenContext, offset, match.length)
@@ -1932,9 +1711,7 @@ function formatNumberForFormat(value, numFmt = "") {
 
 function trimNumber(value) {
   if (!Number.isFinite(value)) return String(value);
-  return Number(value.toFixed(10)).toLocaleString(undefined, {
-    maximumFractionDigits: 10,
-  });
+  return value.toLocaleString(undefined, { maximumSignificantDigits: 15 });
 }
 
 
@@ -2026,6 +1803,9 @@ function saveAsFileListRowsHtml(baseName = saveAsBaseFileName(), activeTypeValue
     { type: "html", name: fileNameWithExtension(baseName, "html"), kind: "WebSheet HTML", size: "小" },
     { type: "xlsx", name: fileNameWithExtension(baseName, "xlsx"), kind: "Excel ブック", size: "自動" },
     { type: "xlsm", name: fileNameWithExtension(baseName, "xlsm"), kind: "Excel マクロ有効ブック", size: hasPreservedVbaProject(state.model) ? "VBA 保持" : "自動" },
+    ...SAVE_AS_FILE_TYPES.filter(t=>["xlsb","xltx","xltm"].includes(t.value)).map(t=>({
+      type:t.value,name:fileNameWithExtension(baseName,t.extension),kind:t.description,size:"自動"
+    })),
     { type: "xls", name: fileNameWithExtension(baseName, "xls"), kind: "Excel 97-2003 ブック", size: "互換" },
   ];
   return rows
@@ -2113,7 +1893,7 @@ function normalizeWorkbookSaveType(value, sourceName = "") {
 
 
 function isWorkbookSaveType(value) {
-  return value === "html" || value === "xlsx" || value === "xlsm" || value === "xls";
+  return SAVE_AS_FILE_TYPES.some(type=>type.value===value);
 }
 
 
@@ -2240,9 +2020,9 @@ function syncSaveAsDialogType(dialog, options = {}) {
     note.textContent =
       (type.value === "html"
         ? "WebSheet の共通ランタイムを利用する小さい HTML として保存します。"
-          : type.value === "xls"
-            ? "ブラウザー上では旧形式のバイナリ .xls は生成できないため、Excel で開ける HTML 互換 .xls として保存します。"
-          : type.value === "xlsm"
+          : ["xls","xlsb"].includes(type.value)
+            ? "バイナリ形式で保存します。編集中の数式や高度な機能の保持には XLSX / XLSM を選択してください。"
+          : ["xlsm","xltm"].includes(type.value)
             ? hasPreservedVbaProject(state.model)
               ? "現在のブック内容と元ファイルの VBA プロジェクトを保持して保存します。"
               : "現在のブック内容をマクロ有効 Open XML 形式で保存します。VBA プロジェクトが元ファイルに無い場合は新規作成されません。"
@@ -2341,6 +2121,7 @@ async function applySaveAsDialog(dialog) {
   closeDataDialog();
   try {
     const blob = await workbookBlobForSaveType(type, { fileName });
+    if (!blob) { setStatus("保存をキャンセルしました。"); return false; }
     await saveBlobToUser(blob, fileName, handle, directoryHandle);
     setWorkbookSavedAs(fileName, type.value, { fileHandle: handle, directoryHandle });
     setStatus(`${fileName} を保存しました。`);
@@ -2363,6 +2144,7 @@ async function quickSaveWorkbook() {
     let target = await currentSaveTargetForFile(type, fileName);
     if (target.aborted) return false;
     const blob = await workbookBlobForSaveType(type, { fileName });
+    if (!blob) { setStatus("保存をキャンセルしました。"); return false; }
     try {
       await saveBlobToUser(blob, fileName, target.fileHandle, target.directoryHandle, target.localSave);
     } catch (error) {
@@ -2681,6 +2463,8 @@ function fileNameWithExtension(name, extension) {
 
 
 async function workbookBlobForSaveType(type, options = {}) {
+  syncVisibility(state, buildFormulaEngine);
+  if (state.model?.calcProperties?.calcOnSave !== false) refreshManualResults();
   if (state.model) saveActiveWindowViewState();
   if (type.value === "html") {
     const standaloneModel = await modelForStandaloneSave(state.model, {
@@ -2689,12 +2473,35 @@ async function workbookBlobForSaveType(type, options = {}) {
     });
     return new Blob([await buildStandaloneHtml(standaloneModel)], { type: type.mime });
   }
-  if (type.value === "xls") {
-    return new Blob([buildLegacyExcelHtml(state.model)], { type: `${type.mime};charset=utf-8` });
+  const report = excelReport();
+  const binary = ["xls","xlsb"].includes(type.value);
+  if (binary) {
+    const original = originalBinary(state.model,type,state.workbookRevision);
+    if(original) return original;
+    const current=state.model,revision=state.workbookRevision;
+    await loadXlsxModule();
+    const patched=await editedBinary(XLSX,current,type,
+      (sheet,cell)=>liveFormulaResult(sheet, getSheetId(sheet.name), cell, {}));
+    if(current!==state.model || revision!==state.workbookRevision)return null;
+    if(patched !== undefined)return patched;
+    const differences=binaryDifferences(current,type);
+    for(const detail of differences)report.record("binary",detail);
+    // The generic writer emits only cached values. Never let that fallback
+    // silently replace formulas after a structural edit or an unsafe patch.
+    if (type.value === "xlsb" && current.sheets.some(sheet =>
+      Object.values(sheet.cells).some(cell => cell.formula || cell.dataTableFormula))) {
+      window.alert([binaryFormulaWarning(),...differences].join("\n"));
+      return null;
+    }
   }
-  const workbook = await buildExcelWorkbookFromModel(state.model);
-  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), state.model, type);
-  return new Blob([buffer], { type: type.mime });
+  const model = state.model;
+  refreshWorkbookChartsFromSources();
+  const pivots = [];
+  const workbook = await buildExcelWorkbookFromModel(model, report.record, pivots);
+  for (const plan of pivots) plan.workbookName = options.fileName;
+  const buffer = await postProcessExcelWorkbookBuffer(await workbook.xlsx.writeBuffer(), model, type, report.record, pivots);
+  if (model !== state.model || !report.check(model,type)) return null;
+  return new Blob([binary ? binaryWorkbook(XLSX,buffer,type.value) : buffer], { type: type.mime });
 }
 
 
@@ -2767,6 +2574,14 @@ async function exportStandaloneHtml() {
 async function modelForStandaloneSave(model, options = {}) {
   if (model === state.model) refreshWorkbookChartsFromSources();
   const snapshot = cloneJsonLikeValue(model);
+  // Keep absolute paths current for readers that predate cell anchors.
+  for (const sheet of snapshot.sheets) {
+    if (sheet.inkStrokes?.length) sheet.inkStrokes = positionedInk(sheet);
+  }
+  if (model === state.model) {
+    snapshot.activeSheetIndex = state.activeSheetIndex;
+    snapshot.workbookView = { ...snapshot.workbookView, activeSheetIndex: state.activeSheetIndex };
+  }
   if (options.sourceName) snapshot.sourceName = options.sourceName;
   if (options.saveType) snapshot.saveType = options.saveType;
   removeExternalDataBeforeStandaloneSave(snapshot);
@@ -2808,9 +2623,9 @@ function compactStandaloneWorkbookStyleRanges(model) {
 
 
 
-function compactWorkbookStyleOnlyCellsToStyleRanges(model) {
+function compactWorkbookStyleOnlyCellsToStyleRanges(model, options) {
   (model?.sheets || []).forEach((sheet) => {
-    compactSheetStyleOnlyCellsToStyleRanges(sheet);
+    compactSheetStyleOnlyCellsToStyleRanges(sheet, options);
     normalizeSheetStyleRanges(sheet);
   });
   return model;
@@ -2827,7 +2642,7 @@ function compactStandaloneSheetStyleRanges(sheet) {
 
 
 
-function compactSheetStyleOnlyCellsToStyleRanges(sheet) {
+function compactSheetStyleOnlyCellsToStyleRanges(sheet, { keepBorders = false } = {}) {
   if (!sheet?.cells || typeof sheet.cells !== "object") {
     normalizeSheetStyleRanges(sheet);
     return sheet;
@@ -2835,6 +2650,7 @@ function compactSheetStyleOnlyCellsToStyleRanges(sheet) {
   const groups = new Map();
   let removedCells = false;
   Object.entries(sheet.cells).forEach(([key, cell]) => {
+    if (keepBorders && cell?.borders && Object.keys(cell.borders).length) return;
     const style = standaloneStyleRangePayloadForCell(cell);
     if (!style) return;
     const row = Number(cell.row);
@@ -2980,17 +2796,20 @@ function standaloneStylePayloadForRecord(record) {
 
 
 
+import { imageWork } from "./image-work.js";
 async function optimizeStandaloneWorkbookImages(model) {
   if (!model?.sheets?.length) return model;
-  const imagesByKey = new Map();
+  const imagesByKey = new Map(), optimizedSources = new Map(), sizes = new Map();
   const assets = {};
   let nextIndex = 1;
   for (const sheet of model.sheets || []) {
     if (!Array.isArray(sheet.images) || !sheet.images.length) continue;
     for (const image of sheet.images) {
       if (!standaloneImageCanUseAsset(image)) continue;
-      const optimized = await optimizedStandaloneImageSource(image);
-      const parsed = parseBase64ImageDataUrl(optimized?.src || image.src);
+      const {optimized,parsed} = await imageWork(optimizedSources,image.src,image.ext,async()=>{
+        const optimized = await optimizedStandaloneImageSource(image,sizes);
+        return {optimized,parsed:parseBase64ImageDataUrl(optimized?.src || image.src)};
+      });
       if (!parsed) continue;
       const key = `${parsed.mimeType};${parsed.data}`;
       let assetId = imagesByKey.get(key);
@@ -3034,11 +2853,11 @@ function standaloneImageCanUseAsset(image) {
 
 
 
-async function optimizedStandaloneImageSource(image) {
+async function optimizedStandaloneImageSource(image, sizes) {
   const originalSrc = String(image?.src || "");
   const parsed = parseBase64ImageDataUrl(originalSrc);
   if (!parsed) return { src: originalSrc };
-  const dimensions = await imageDimensionsFromSource(originalSrc);
+  const dimensions = await imageWork(sizes,originalSrc,null,()=>imageDimensionsFromSource(originalSrc));
   const target = standaloneImageTargetSize(image, dimensions);
   const shouldRasterize = target.width < dimensions.width || target.height < dimensions.height || parsed.mimeType !== "image/webp";
   if (!shouldRasterize) return { src: originalSrc, width: dimensions.width, height: dimensions.height };
@@ -3184,11 +3003,12 @@ function removeQueryCachedDataBeforeSave(sheet, query) {
 
 
 
-async function buildExcelWorkbookFromModel(model) {
+async function buildExcelWorkbookFromModel(model, report, pivots = []) {
   await loadExcelJsModule();
   const workbook = new ExcelJS.Workbook();
   exportWorkbookMetadataToExcel(model, workbook);
-  const exportOptions = { date1904: workbookUses1904DateSystem(model) };
+  const exportOptions = { date1904: workbookUses1904DateSystem(model), report, pivots, model,
+    arrayFormula: excelArrayFormulaCheck(model) };
   const tableNames = new Set();
   for (const [index, sheet] of (model?.sheets || []).entries()) {
     const view = excelWorksheetView(sheet, index);
@@ -3204,11 +3024,15 @@ async function buildExcelWorkbookFromModel(model) {
     exportSheetOutlineToExcel(sheet, worksheet);
     exportSheetDimensionsToExcel(sheet, worksheet);
     exportSheetTablesToExcel(sheet, worksheet, tableNames, exportOptions);
-    exportSheetCellsToExcel(sheet, worksheet, exportOptions);
+    exportSheetCellsToExcel(sheet, worksheet, exportOptions, index);
     exportSheetMergesToExcel(sheet, worksheet);
-    await exportSheetImagesToExcel(sheet, workbook, worksheet);
+    await exportSheetImagesToExcel(sheet, workbook, worksheet,report);
     exportSheetProtectionToExcel(sheet, worksheet);
+    if (sheet.protection?.enabled && sheet.protection.password) {
+      await worksheet.protect(sheet.protection.password, worksheet.sheetProtection);
+    }
   }
+  materializeModels(workbook, pivots, report);
   return workbook;
 }
 
@@ -3461,7 +3285,8 @@ function excelHeaderFooterText(section = {}) {
 
 
 function escapeExcelHeaderFooterText(text) {
-  return String(text || "").replace(/&/g, "&&");
+  return String(text || "").replace(/&(?:&|[PNDTFAZGBIUSXYEOH]|\d+|"[^"]*"|K(?:[0-9a-fA-F]{6}|\d\d[+-]\d\d\d))|&/g,
+    token => token === "&" ? "&&" : token);
 }
 
 
@@ -3546,7 +3371,6 @@ export {
   currentSaveFallbackTargetForFile,
   currentSaveTargetForFile,
   currentWorkbookSaveType,
-  dataSummaryMethodForFormulaName,
   dateFormatTokenIsMinute,
   datePartsForDatedif,
   datePartsToUtcDay,
@@ -3555,11 +3379,11 @@ export {
   defaultSaveAsFileType,
   defaultSaveTypeForLoadedFile,
   displayValue,
+  displayWorkbookNumber,
+  formatFormulaNumber,
   downloadBlob,
-  dropFormulaMatrix,
   escapeExcelHeaderFooterText,
   evaluateExcelDatedifFormula,
-  evaluateExcelSummaryReferenceFormula,
   evaluateExcelTextPartFormula,
   excelCompatibleFormulaValue,
   excelDatedif,
@@ -3574,13 +3398,11 @@ export {
   excelWorksheetState,
   excelWorksheetTabSelected,
   excelWorksheetView,
-  expandFormulaMatrix,
   exportSheetOutlineToExcel,
   exportSheetProtectionToExcel,
   exportStandaloneHtml,
   exportWorkbookMetadataToExcel,
   fileNameWithExtension,
-  filterFormulaMatrix,
   forceSyncHorizontalScrollbarFromHost,
   formatDateForFormat,
   formatElapsedTimeForFormat,
@@ -3588,7 +3410,6 @@ export {
   formulaComparisonResult,
   formulaDateValue,
   formulaFilterIncludeMatrix,
-  formulaIsErrorLikeValue,
   formulaLambdaEvaluate,
   formulaLambdaEvaluateBinary,
   formulaLambdaEvaluateFunction,
@@ -3672,9 +3493,6 @@ export {
   shouldPickStandaloneQuickSaveTarget,
   shouldRequireStandaloneDirectSave,
   shouldUseSourceSaveTypeForCurrentDocument,
-  sortByFormulaMatrix,
-  sortFormulaMatrix,
-  splitFormulaArgumentList,
   splitFormulaComparisonExpression,
   standaloneCellIsStyleOnly,
   standaloneImageAssetCanUseGzip,
@@ -3698,13 +3516,11 @@ export {
   syncHorizontalScrollbarFromHost,
   syncHostFromHorizontalScrollbar,
   syncSaveAsDialogType,
-  takeFormulaMatrix,
   textOverflowWidth,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   transposeFormulaMatrix,
   trimNumber,
-  uniqueFormulaMatrix,
   updateHorizontalScrollbar,
   updateSaveAsLocationUi,
   visibleColumnRange,
@@ -3714,6 +3530,4 @@ export {
   vstackFormulaMatrices,
   widthBetweenColumns,
   workbookBlobForSaveType,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 };

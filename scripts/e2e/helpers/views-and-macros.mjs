@@ -1,3 +1,4 @@
+import { clickSheetCell } from "./grid-cell.mjs";
 // Sequential E2E feature module.
 import {
   appUrl,
@@ -20,7 +21,7 @@ import {
 async function importedFilterStructureShiftState(context, workbookPath) {
   const page = await context.newPage();
   const applyStructure = async (address, command, option) => {
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
+    await clickSheetCell(page, address);
     await page.locator('[data-ribbon-tab="home"]').click();
     await page.locator(`[data-ribbon-command="${command}"]`).click();
     await page.waitForSelector("#cellStructureDialog", { timeout: 5000 });
@@ -102,7 +103,7 @@ async function importedFilterStructureShiftState(context, workbookPath) {
 async function importedTableRowInsertState(context, workbookPath) {
   const page = await context.newPage();
   const applyStructure = async (address, command, option) => {
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
+    await clickSheetCell(page, address);
     await page.locator('[data-ribbon-tab="home"]').click();
     await page.locator(`[data-ribbon-command="${command}"]`).click();
     await page.waitForSelector("#cellStructureDialog", { timeout: 5000 });
@@ -235,7 +236,7 @@ async function importedTableRowInsertState(context, workbookPath) {
 async function importedTableTotalsStructureState(context, workbookPath) {
   const page = await context.newPage();
   const applyStructure = async (address, command, option) => {
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
+    await clickSheetCell(page, address);
     await page.locator('[data-ribbon-tab="home"]').click();
     await page.locator(`[data-ribbon-command="${command}"]`).click();
     await page.waitForSelector("#cellStructureDialog", { timeout: 5000 });
@@ -374,7 +375,7 @@ async function importedTableTotalsStructureState(context, workbookPath) {
 async function importedStructureReferenceShiftState(context, workbookPath) {
   const page = await context.newPage();
   const applyStructure = async (address, command, option) => {
-    await page.locator(`.sheet-cell[data-address="${address}"]`).click();
+    await clickSheetCell(page, address);
     await page.locator('[data-ribbon-tab="home"]').click();
     await page.locator(`[data-ribbon-command="${command}"]`).click();
     await page.waitForSelector("#cellStructureDialog", { timeout: 5000 });
@@ -564,7 +565,6 @@ async function importedTableExpansionState(page, sheetName) {
     sheetName,
     { timeout: 5000 },
   );
-  await page.waitForSelector('.sheet-cell[data-address="A4"]', { timeout: 5000 });
   await editCellWithFormulaBar(page, "A4", "C");
   await page.waitForFunction(
     (name) => window.__webSheetDevSheetModel?.(name)?.tables?.[0]?.range?.bottom === 4,
@@ -584,8 +584,8 @@ async function importedTableExpansionState(page, sheetName) {
     { timeout: 5000 },
   );
   await page.evaluate(async () => navigator.clipboard.writeText("D\t4\nE\t5"));
-  await page.locator('.sheet-cell[data-address="A5"]').click();
-  await page.keyboard.press("Control+V");
+  await clickSheetCell(page, "A5");
+  await page.keyboard.press("ControlOrMeta+V");
   await page.waitForFunction(
     (name) =>
       window.__webSheetDevSheetModel?.(name)?.tables?.[0]?.range?.bottom === 6 &&
@@ -623,7 +623,7 @@ async function importedTableExpansionState(page, sheetName) {
 
 
 async function editCellWithFormulaBar(page, address, value) {
-  await page.locator(`.sheet-cell[data-address="${address}"]`).click();
+  await clickSheetCell(page, address);
   await page.locator("#formulaInput").fill(String(value));
   await page.keyboard.press("Enter");
 }
@@ -639,7 +639,7 @@ async function exerciseAutoFilterBlankAndKeyboardMenu(context) {
     await waitForUploadedWorkbook(page, workbookPath);
     await page.waitForSelector('.sheet-cell[data-address="A5"]', { timeout: 10000 });
     await page.locator('.sheet-cell[data-address="A1"]').click();
-    await page.locator('.sheet-cell[data-address="A5"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "A5", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-filter"]').click();
     await page.waitForSelector('.cell-filter-button[data-filter-col="1"]', { timeout: 5000 });
@@ -783,9 +783,8 @@ async function exerciseAutoFilterReapplyAndClear(context) {
     await page.goto(`${appUrl}?autoFilterReapply=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="B6"]', { timeout: 10000 });
     await page.locator('.sheet-cell[data-address="A1"]').click();
-    await page.locator('.sheet-cell[data-address="B6"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "B6", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-filter"]').click();
     await page.waitForSelector('.cell-filter-button[data-filter-col="2"]', { timeout: 5000 });
@@ -1113,9 +1112,8 @@ async function exerciseAutoFilterDateMenu(context) {
     await page.goto(`${appUrl}?dateFilter=${Date.now()}`, { waitUntil: "load" });
     await page.setInputFiles("#fileInput", workbookPath);
     await waitForUploadedWorkbook(page, workbookPath);
-    await page.waitForSelector('.sheet-cell[data-address="B6"]', { timeout: 10000 });
     await page.locator('.sheet-cell[data-address="A1"]').click();
-    await page.locator('.sheet-cell[data-address="B6"]').click({ modifiers: ["Shift"] });
+    await clickSheetCell(page, "B6", { modifiers: ["Shift"] });
     await page.locator('[data-ribbon-tab="data"]').click();
     await page.locator('[data-ribbon-command="data-filter"]').click();
     await page.waitForSelector('.cell-filter-button[data-filter-col="1"]', { timeout: 5000 });
@@ -1335,7 +1333,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
       ["A1", "B1", "A2", "B2", "A3", "B3"].map((address) => document.querySelector(`.sheet-cell[data-address="${address}"] .cell-content`)?.textContent || ""),
     );
     const status = await page.locator("#statusText").innerText();
-    await page.locator('.sheet-cell[data-address="D1"]').click();
+    await clickSheetCell(page, "D1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-text"]').click();
     chooser = await chooserPromise;
@@ -1356,7 +1354,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
       },
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await page.locator('.sheet-cell[data-address="G1"]').click();
+    await clickSheetCell(page, "G1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-text"]').click();
     chooser = await chooserPromise;
@@ -1392,7 +1390,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
       values: ["G1", "H1", "G2", "H2", "G3", "H3"].map((address) => document.querySelector(`.sheet-cell[data-address="${address}"] .cell-content`)?.textContent || ""),
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await page.locator('.sheet-cell[data-address="J1"]').click();
+    await clickSheetCell(page, "J1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-text"]').click();
     chooser = await chooserPromise;
@@ -1424,7 +1422,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
       values: ["J1", "K1", "J2", "K2", "J3", "K3"].map((address) => document.querySelector(`.sheet-cell[data-address="${address}"] .cell-content`)?.textContent || ""),
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await page.locator('.sheet-cell[data-address="M1"]').click();
+    await clickSheetCell(page, "M1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-text"]').click();
     chooser = await chooserPromise;
@@ -1467,7 +1465,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         status: document.querySelector("#statusText")?.textContent || "",
       };
     });
-    await page.locator('.sheet-cell[data-address="M2"]').click();
+    await clickSheetCell(page, "M2");
     await page.locator('[data-ribbon-command="data-refresh-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
     await page.locator('#dataCommandMenu [data-data-menu-action="refresh-active"]').click();
@@ -1482,7 +1480,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
       query: (window.__webSheetDevQueries?.() || []).find((entry) => entry.query?.sourceName === "import-transform-source.csv")?.query || null,
       status: document.querySelector("#statusText")?.textContent || "",
     }));
-    await page.locator('.sheet-cell[data-address="P1"]').click();
+    await clickSheetCell(page, "P1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
@@ -1507,7 +1505,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         status: document.querySelector("#statusText")?.textContent || "",
       };
     });
-    await page.locator('.sheet-cell[data-address="T1"]').click();
+    await clickSheetCell(page, "T1");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
@@ -1545,8 +1543,8 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         horizontal.dispatchEvent(new Event("scroll"));
       }
     });
-    await page.waitForSelector('.sheet-cell[data-address="A5"]', { timeout: 10000 });
-    await page.locator('.sheet-cell[data-address="A5"]').click();
+    await page.waitForSelector('.row-header[data-row="5"]', { timeout: 10000 });
+    await clickSheetCell(page, "A5");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
@@ -1598,7 +1596,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         status: document.querySelector("#statusText")?.textContent || "",
       };
     });
-    await page.locator('.sheet-cell[data-address="D8"]').click();
+    await clickSheetCell(page, "D8");
     chooserPromise = page.waitForEvent("filechooser");
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
@@ -1653,7 +1651,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         status: document.querySelector("#statusText")?.textContent || "",
       };
     });
-    await page.locator('.sheet-cell[data-address="D9"]').click();
+    await clickSheetCell(page, "D9");
     await page.locator('[data-ribbon-command="data-refresh-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
     await page.locator('#dataCommandMenu [data-data-menu-action="refresh-active"]').click();
@@ -1693,7 +1691,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         { Category: "AI", Count: 2 },
       ],
     }))}`;
-    await page.locator('.sheet-cell[data-address="H8"]').click();
+    await clickSheetCell(page, "H8");
     await page.locator('[data-ribbon-command="data-get-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
     const odataMenuLabels = await page.evaluate(() =>
@@ -1753,7 +1751,7 @@ async function exerciseDelimitedTextImportOverwrite(context) {
         status: document.querySelector("#statusText")?.textContent || "",
       };
     });
-    await page.locator('.sheet-cell[data-address="H9"]').click();
+    await clickSheetCell(page, "H9");
     await page.locator('[data-ribbon-command="data-refresh-menu"]').click();
     await page.waitForSelector("#dataCommandMenu", { timeout: 5000 });
     await page.locator('#dataCommandMenu [data-data-menu-action="refresh-active"]').click();

@@ -1,4 +1,17 @@
 import { textDecorationWithToken } from "../rendering/grid-and-canvas.js";
+import { axisFormula, spillOperand } from "../formula/reference-compiler.js";
+import { decodeCellText } from "./excel-cell-text.js";
+import { shiftConditionReferences } from "./excel-conditions.js";
+import { activeTable } from "./table-state.js";
+import { axisStyle } from "./excel-style-state.js";
+import { canExtendTable, columnEditPlan, uniformColumn } from "./table-write-plan.js";
+import { recordScope } from "../data/record-operations.js";
+import { functionSpelling } from "../formula/function-spelling.js";
+import { transformTableReferences, tableKey } from "./table-identity.js";
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
+import { setNumberFormat } from "./typed-values.js";
+import { nativeDecoration } from "./excel-style-state.js";
+import { storedFormula } from "./cell-content.js";
 import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -11,6 +24,7 @@ import {
   PAGE_LAYOUT_MARGIN_PRESETS,
   WORKSHEET_IMAGE_OBJECT_URL_MIN_DATA_URL_LENGTH,
   state,
+  $sheetHost,
   worksheetImageRenderObjectUrls,
 } from "../../app-core.js";
 import {
@@ -60,7 +74,8 @@ import {
   decodeRange,
   excelDateObjectToSerial,
   excelSerial1904To1900,
-  isDateFormat,
+  excelSerial1900To1904,
+  isCalendarFormat,
   rowHeightToPixels,
   workbookUses1904DateSystem,
 } from "../ui/help-and-utilities.js";
@@ -83,9 +98,10 @@ import {
   mergedEdgeBorders,
   splitStructuredReferenceParts,
   structuredReferenceColumnRangePart,
-  structuredReferenceNameMatches,
+  structuredReferencePartHasEscapedSpecial,
+  structuredReferenceCurrentRowColumnRangePart,
+  structuredReferenceWrappedCurrentRowColumnPart,
   structuredReferenceRows,
-  structuredReferenceTokenAt,
   styleToCss,
   tableColumnNamesForStructuredRef,
   unescapeStructuredReferencePart,
@@ -306,7 +322,7 @@ function scrollRecordFromTopLeftCell(sheet, topLeftCell) {
   const cell = normalizeCustomTopLeftCell(topLeftCell);
   if (!sheet || !cell) return null;
   const top = Math.max(0, coordinateToPixels(sheet, "row", cell.row - 1) - COLUMN_HEADER_HEIGHT);
-  const left = Math.max(0, coordinateToPixels(sheet, "col", cell.col - 1) - rowHeaderWidthForSheet(sheet));
+  const left = Math.max(0, coordinateToPixels(sheet, "col", cell.col - 1) - (sheet.rightToLeft ? $sheetHost[0].clientWidth : rowHeaderWidthForSheet(sheet)));
   return {
     scrollTop: Math.round(top),
     scrollLeft: Math.round(left),
@@ -319,7 +335,7 @@ function topLeftCellFromScrollRecord(sheet, scroll) {
   if (!sheet) return null;
   const normalized = normalizeCustomViewScroll(scroll);
   const rowPixel = normalized.top + COLUMN_HEADER_HEIGHT;
-  const colPixel = normalized.left + rowHeaderWidthForSheet(sheet);
+  const colPixel = normalized.left + (sheet.rightToLeft ? $sheetHost[0].clientWidth - 1 : rowHeaderWidthForSheet(sheet));
   const row = sheetIndexFromPixel(sheet, "row", rowPixel) || 1;
   const col = sheetIndexFromPixel(sheet, "col", colPixel) || 1;
   return { row: Math.max(1, row), col: Math.max(1, col) };
@@ -406,11 +422,11 @@ function normalizeWorkbookRelationshipPath(target) {
 
 
 
-async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts) {
+async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts, readSizes) {
   const xml = await zip.file(path)?.async("text");
   const cells = {};
   const hasInlineGuides = /<(?:[\w.-]+:)?is[\s>]/.test(xml) && /<(?:[\w.-]+:)?(?:rPh|phoneticPr)\b/.test(xml);
-  if (!xml || (!sharedStrings.length && !hasInlineGuides)) return { cells };
+  if (!xml || (!sharedStrings.length && !hasInlineGuides)) return { cells, sizes: xml && readSizes?.(xml) };
   const doc = parseXmlDocument(xml);
   const mergeRanges = xmlElements(doc.documentElement, "mergeCell")
     .map((node) => decodeRange(node.getAttribute("ref") || ""))
@@ -448,7 +464,7 @@ async function parseWorksheetPhonetics(zip, path, sharedStrings, loadFonts) {
       visible: /^(?:1|true)$/i.test(cellNode.getAttribute("ph") || ""),
     };
   });
-  return { cells, readerXml: changed ? new XMLSerializer().serializeToString(doc) : null };
+  return { cells, sizes: readSizes?.(xml,doc.documentElement), readerXml: changed ? new XMLSerializer().serializeToString(doc) : null };
 }
 
 
@@ -479,7 +495,7 @@ function readPhoneticString(inline) {
     .map((node) => ({
       start: Number.parseInt(node.getAttribute("sb") || "0", 10),
       end: Number.parseInt(node.getAttribute("eb") || "0", 10),
-      text: xmlTextContent(node),
+      text: decodeCellText(xmlTextContent(node)),
     }))
     .filter((run) => Number.isFinite(run.start) && Number.isFinite(run.end) && run.end > run.start && run.text.trim());
   return { text, phonetics: normalizePhoneticRuns(phonetics, text), properties: xmlChildren(inline, "phoneticPr")[0] };
@@ -578,6 +594,19 @@ function normalizePackageRelationshipPath(basePath, target) {
 
 
 
+function excelAxisStyle(axis, themeColors) {
+  const native = axis.style;
+  if (!native || !Object.keys(native).length) return {};
+  return {
+    excelStyle: {
+      native,
+      css: styleToCss(native, themeColors),
+      borders: bordersToModel(native.border, themeColors),
+      hasFontColor: explicitCellFontColor(native.font, themeColors),
+    },
+  };
+}
+
 function worksheetToModel(
   worksheet,
   themeColors,
@@ -590,6 +619,7 @@ function worksheetToModel(
   sheetViewDetails = null,
   outlineDetails = null,
   workbookProperties = {},
+  arrayMasters = [],
 ) {
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:start`);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:merges:start`);
@@ -648,9 +678,11 @@ function worksheetToModel(
   const defaultColWidth = worksheet.properties?.defaultColWidth || 8.43;
   const defaultColumnWidthPixels = columnWidthToPixels(defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
   const columns = [];
+
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:columns:start:${colCount}`);
   for (let col = 1; col <= colCount; col += 1) {
     const column = worksheet.getColumn(col);
+
     const outlineDetail = worksheetOutlineDetailForIndex(outlineDetails, "columns", col);
     const outlineLevel = clampOutlineLevel(outlineDetail?.outlineLevel ?? column.outlineLevel ?? column.model?.outlineLevel);
     const hidden = Object.prototype.hasOwnProperty.call(outlineDetail || {}, "hidden")
@@ -658,7 +690,9 @@ function worksheetToModel(
       : Boolean(column.hidden);
     const width = columnWidthToPixels(column.width ?? defaultColWidth, displayScale, widthMetrics.maxDigitWidth);
     columns.push({
+      ...excelAxisStyle(column,themeColors),
       width,
+      ...(column.width > 0 ? { excelWidth: column.width, excelWidthPixels: width } : {}),
       hidden,
       outlineLevel,
       outlineHidden: Boolean((outlineDetail?.outlineHidden || hidden) && outlineLevel),
@@ -686,17 +720,39 @@ function worksheetToModel(
       : Boolean(row.hidden);
     const height = rowHeightToPixels(row.height ?? defaultRowHeight, displayScale);
     rows.push({
+      ...excelAxisStyle(row,themeColors),
       height,
+      ...(row.height > 0 ? { excelHeight: row.height, excelHeightPixels: height } : {}),
       hidden,
       outlineLevel,
       outlineHidden: Boolean((outlineDetail?.outlineHidden || hidden) && outlineLevel),
       outlineCollapsed: outlineDetail?.outlineCollapsed === true,
     });
 
-    const hfRow = [];
-    for (let colNumber = 1; colNumber <= colCount; colNumber += 1) {
-      const cell = worksheet.getCell(rowNumber, colNumber);
+    // Inherited styles are resolved lazily, including outside the current grid.
+    const width = Math.min(row.cellCount, colCount);
+    for (let colNumber = 1; colNumber <= width; colNumber += 1) {
+      const cell = row.findCell(colNumber);
+      if (!cell) continue;
       const cellModel = cellToModel(cell, rowNumber, colNumber, themeColors, workbookProperties, worksheet.name);
+      // A concrete style can intentionally lock a cell in an unlocked row
+      // or column. Retain that override through compaction and undo.
+      const inherited = rows[rowNumber-1]?.excelStyle || columns[colNumber-1]?.excelStyle;
+      if (!cellModel.protection && inherited?.native?.protection &&
+          Object.keys(cell.style||{}).length) cellModel.protection={locked:true,hidden:false};
+      // ExcelJS exposes the master's value through every merged follower.
+      // Only the cell that owns a formula can declare its array footprint.
+      if (cellModel.formula && cell.value?.shareType === "array") {
+        const bounds = decodeRange((cell.value.ref || "").replaceAll("$", ""));
+        if (bounds?.top === rowNumber && bounds.left === colNumber &&
+            bounds.bottom <= EXCEL_MAX_ROWS && bounds.right <= EXCEL_MAX_COLS) {
+          arrayMasters.push({ cell: cellModel, bounds, ref: cell.value.ref });
+        }
+      } else if (cellModel.formula && axisFormula(cellModel.formula) && !spillOperand(cellModel.formula)) {
+        // Pre-dynamic Excel intersected a top-level ROW/COLUMN implicitly.
+        // Keep the original formula text and its scalar evaluation mode.
+        cellModel.excelImplicitAxis = true;
+      }
       const reading = phoneticsByCell[cellKey(rowNumber, colNumber)];
       if (reading) {
         cellModel.phonetics = reading.phonetics;
@@ -731,10 +787,21 @@ function worksheetToModel(
       ? { range: excelAutoFilterRangeToModel(worksheet.autoFilter), criteria: {} }
       : null;
   const sortState = importedAutoFilter?.sortState ? cloneJsonLikeValue(importedAutoFilter.sortState) : null;
+  // A standalone OOXML sortState describes only the data body. Bind it
+  // to its owning table so later expansion and compaction resize it too.
+  if (sortState?.range && sortState.orientation !== "columns") {
+    const scope = recordScope({ tables: importedTables }, sortState.range);
+    if (scope.table && rangeRectEquals(scope.body, sortState.range)) {
+      sortState.range = scope.range;
+      sortState.hasHeader = scope.hasHeader;
+    }
+  }
   const protection = worksheetProtectionToModel(worksheet);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:sheet-model:start`);
   const sheetModel = {
     name: worksheet.name,
+    excelDefaultSizes: { width: worksheet.properties?.defaultColWidth, height: worksheet.properties?.defaultRowHeight,
+      widthPixels: defaultColumnWidthPixels, heightPixels: defaultRowHeightPixels },
     state: worksheet.state || "visible",
     tabColor: colorToCss(worksheet.properties?.tabColor, themeColors) || "",
     rowCount,
@@ -789,8 +856,10 @@ function worksheetToModel(
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:postprocess:start`);
   applyImportedDataValidationDetails(sheetModel, importedDataValidationDetails);
   applyImportedTableVisualStyles(sheetModel, importedTables);
-  applyImportedTableCalculatedColumns(sheetModel, importedTables);
-  applyImportedTableTotals(sheetModel, importedTables);
+  // A calculatedColumnFormula is a default for future rows. Worksheet
+  // cells are authoritative, including missing cells (blank exceptions).
+  // A stale table definition must never revive a deleted or overwritten total.
+  sheetModel.tables = importedTables.map(table => activeTable(sheetModel, table));
   materializeImportedAutoFilterCriteria(sheetModel);
   compactSheetDefaultCellCss(sheetModel);
   debugWorkbookLoadTrace(`worksheet:${worksheet.name}:postprocess:done`);
@@ -867,7 +936,7 @@ function worksheetPageLayoutToModel(worksheet, sheet = null, sheetViewDetails = 
     marginPreset: pageLayoutMarginPresetForMargins(margins),
     orientation: setup.orientation === "landscape" ? "landscape" : "portrait",
     paperSize: excelPaperSizeValue(setup.paperSize),
-    fitToPage: (setup.fitToPage === true || sheetViewDetails?.pageSetupFitToPage === true) && (fitToWidth !== "auto" || fitToHeight !== "auto"),
+    fitToPage: sheetViewDetails?.pageSetupFitToPage ?? (setup.fitToPage === true),
     fitToWidth,
     fitToHeight,
     scale: setup.scale,
@@ -1174,114 +1243,6 @@ function importedTableStylePalette(styleName = "") {
 
 
 
-function applyImportedTableTotals(sheet, tables) {
-  (tables || []).forEach((table) => {
-    if (!table?.range || table.showTotalsRow !== true) return;
-    const totalRow = table.range.bottom;
-    const columns = tableColumnNamesForStructuredRef(sheet, table);
-    (table.columns || []).forEach((column, index) => {
-      const col = table.range.left + index;
-      if (col > table.range.right) return;
-      const label = String(column?.totalsRowLabel || "");
-      const fn = String(column?.totalsRowFunction || "").trim();
-      const existing = sheet.cells[cellKey(totalRow, col)];
-      if (label && !isOccupiedCell(existing)) {
-        setImportedTableTotalCell(sheet, totalRow, col, label);
-        return;
-      }
-      const customFormula = normalizeTableFormula(column?.totalsRowFormula || "");
-      if (customFormula && !existing?.formula) {
-        setImportedTableTotalCell(sheet, totalRow, col, customFormula);
-        return;
-      }
-      const formulaCode = totalsRowSubtotalCode(fn);
-      if (!formulaCode || existing?.formula) return;
-      const columnNameText = columns[index] || `Column${index + 1}`;
-      if (!columnNameText) return;
-      setImportedTableTotalCell(sheet, totalRow, col, `=SUBTOTAL(${formulaCode},[${columnNameText}])`);
-    });
-  });
-}
-
-
-
-function applyImportedTableCalculatedColumns(sheet, tables) {
-  (tables || []).forEach((table) => {
-    if (!table?.range) return;
-    const dataRows = structuredReferenceRows(table, "data");
-    if (!dataRows) return;
-    const columns = ensureTableColumnMetadata(sheet, table);
-    columns.forEach((column, index) => {
-      const formula = normalizeTableFormula(column?.calculatedColumnFormula || "");
-      if (!formula) return;
-      const col = table.range.left + index;
-      if (col > table.range.right) return;
-      for (let row = dataRows.top; row <= dataRows.bottom; row += 1) {
-        materializeImportedTableCalculatedCell(sheet, table, row, col, formula);
-      }
-    });
-  });
-}
-
-
-
-function materializeImportedTableCalculatedCell(sheet, table, row, col, formula) {
-  const key = cellKey(row, col);
-  const existing = sheet.cells?.[key];
-  if (existing?.formula || (typeof existing?.raw === "string" && existing.raw.trim().startsWith("="))) return false;
-  if (isOccupiedCell(existing)) return false;
-  const cell = ensureCellModel(sheet, row, col);
-  cell.raw = formula;
-  cell.formula = formula;
-  cell.cached = null;
-  cell.display = "";
-  delete cell.richText;
-  delete cell.phonetics;
-  delete cell.phoneticProperties;
-  delete cell.showPhonetic;
-  delete cell.sparkline;
-  storeCellModelForSheet(sheet, key, cell);
-  return true;
-}
-
-
-
-function totalsRowSubtotalCode(functionName = "") {
-  switch (String(functionName || "").toLocaleLowerCase("en-US")) {
-    case "average":
-      return 101;
-    case "countnums":
-      return 102;
-    case "count":
-      return 103;
-    case "max":
-      return 104;
-    case "min":
-      return 105;
-    case "stddev":
-      return 107;
-    case "var":
-      return 110;
-    case "sum":
-      return 109;
-    default:
-      return null;
-  }
-}
-
-
-
-function setImportedTableTotalCell(sheet, row, col, content) {
-  const cell = ensureCellModel(sheet, row, col);
-  cell.raw = content;
-  cell.formula = typeof content === "string" && content.startsWith("=") ? content : null;
-  cell.cached = cell.formula ? null : content;
-  cell.display = cell.formula ? "" : String(content ?? "");
-  storeCellModelForSheet(sheet, cellKey(row, col), cell);
-}
-
-
-
 function tableEditMayChangeMetadata(sheet, row, col, content) {
   if (!sheet?.tables?.length) return false;
   return Boolean(
@@ -1293,10 +1254,10 @@ function tableEditMayChangeMetadata(sheet, row, col, content) {
 
 
 
-function applyTableEditBehaviors(sheet, row, col, content) {
+function applyTableEditBehaviors(sheet, row, col, content, before) {
   const expansion = applyTableAutoExpansionForEdit(sheet, row, col, content);
   const header = syncTableHeaderNameForEdit(sheet, row, col);
-  const calculatedColumn = applyTableCalculatedColumnForEdit(sheet, row, col, content);
+  const calculatedColumn = applyTableCalculatedColumnForEdit(sheet, row, col, content, before);
   if (!expansion.changed && !header.changed && !calculatedColumn.changed) return { changed: false };
   if (expansion.changed) {
     reapplyAutoFilter({ sheet, sheetIndex: state.activeSheetIndex, silent: true });
@@ -1332,8 +1293,8 @@ function applyTableRangeEditBehaviors(sheet, range) {
     expansions.push(target.table.displayName || target.table.name || "Table");
   }
   (sheet?.tables || []).forEach((table) => {
-    if (!table?.range || table.showHeaderRow === false || !rangesIntersect(table.range, range)) return;
-    if (syncTableColumnNamesFromHeaders(sheet, table)) headerChanged = true;
+    if (!intersectsTableHeader(table, range)) return;
+    if (syncTableColumnNamesFromHeaders(sheet, table, [range])) headerChanged = true;
   });
   applyTableCalculatedColumnsForRangeEdit(sheet, range).forEach((name) => calculatedColumns.push(name));
   if (!expansions.length && !headerChanged && !calculatedColumns.length) return { changed: false };
@@ -1454,11 +1415,14 @@ function rangeHasEditableTableContent(sheet, range) {
 
 
 
+function intersectsTableHeader(table, range) {
+  const header = table?.range;
+  return header && table.showHeaderRow !== false && range.top <= header.top && range.bottom >= header.top &&
+    range.left <= header.right && range.right >= header.left;
+}
+
 function tableHeaderIntersectsRange(sheet, range) {
-  return (sheet?.tables || []).some((table) => {
-    const tableRange = table?.range;
-    return tableRange && table.showHeaderRow !== false && range.top <= tableRange.top && range.bottom >= tableRange.top && range.left <= tableRange.right && range.right >= tableRange.left;
-  });
+  return (sheet?.tables || []).some(table => intersectsTableHeader(table, range));
 }
 
 
@@ -1488,6 +1452,7 @@ function tableCanExpandRightForEdit(sheet, table, row, col) {
 
 
 function tableExpansionRangeIsAvailable(sheet, table, nextRange) {
+  if (!canExtendTable(sheet, table.range, nextRange)) return false;
   const normalizedNext = { sheetIndex: table.range?.sheetIndex ?? state.activeSheetIndex, ...nextRange };
   return !(sheet?.tables || []).some((other) => other !== table && other?.range && rangesIntersect(normalizedNext, other.range));
 }
@@ -1530,7 +1495,11 @@ function expandTableRightForEdit(sheet, table, row, col) {
 
 
 
-function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRange = table.range) {
+// `declared` is a table that is enlarged by naming it (the Agent's createTable
+// over a wider range): its new cells are written first and join the table then,
+// so they take the look of their neighbours although they are not empty. A number
+// format already set on a new cell was chosen for that cell and stays.
+function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRange = table.range, { declared = false } = {}) {
   if (!table?.range || !nextRange) return false;
   const previousRange = { ...oldRange };
   ensureSheetSize(sheet, nextRange.bottom, nextRange.right);
@@ -1538,7 +1507,7 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
   if (nextRange.right > previousRange.right) {
     for (let col = previousRange.right + 1; col <= nextRange.right; col += 1) {
       for (let row = previousRange.top; row <= previousRange.bottom; row += 1) {
-        copyTableCellFormatting(sheet, row, previousRange.right, row, col);
+        copyTableCellFormatting(sheet, row, previousRange.right, row, col, declared);
       }
     }
   }
@@ -1546,7 +1515,7 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
     const sourceRow = tableLastDataRow({ ...table, range: previousRange }) || previousRange.bottom;
     for (let row = previousRange.bottom + 1; row <= nextRange.bottom; row += 1) {
       for (let col = nextRange.left; col <= nextRange.right; col += 1) {
-        copyTableCellFormatting(sheet, sourceRow, Math.min(col, previousRange.right), row, col);
+        copyTableCellFormatting(sheet, sourceRow, Math.min(col, previousRange.right), row, col, declared);
       }
     }
   }
@@ -1556,7 +1525,7 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
     const sourceRow = tableLastDataRow({ ...table, range: previousRange }) || previousRange.bottom;
     for (let row = previousRange.bottom + 1; row <= nextRange.bottom; row += 1) {
       for (let col = nextRange.left; col <= nextRange.right; col += 1) {
-        if (isCellInRange(editedRange, row, col) && isOccupiedCell(sheet.cells[cellKey(row, col)])) continue;
+        if (editedRange && isCellInRange(editedRange, row, col)) continue;
         copyTableCalculatedColumnFormula(sheet, table, sourceRow, row, col);
       }
     }
@@ -1570,6 +1539,9 @@ function expandTableToRangeForEdit(sheet, table, editedRange, nextRange, oldRang
 function setTableRange(table, range) {
   table.range = { sheetIndex: table.range?.sheetIndex ?? state.activeSheetIndex, ...range };
   table.ref = rangeToLabel(table.range);
+  // An imported query can shrink to its header and then produce rows again.
+  // Retain filter criteria, but never carry the old extent to the next load.
+  if (table.autoFilterState) table.autoFilterState.range = tableAutoFilterRange(table);
 }
 
 
@@ -1581,28 +1553,39 @@ function tableLastDataRow(table) {
 
 
 
-function copyTableCellFormatting(sheet, sourceRow, sourceCol, targetRow, targetCol) {
+function copyTableCellFormatting(sheet, sourceRow, sourceCol, targetRow, targetCol, declared = false) {
   const source = sheet.cells[cellKey(sourceRow, sourceCol)];
+  const key = cellKey(targetRow, targetCol);
+  const prior = sheet.cells[key];
+  // Expansion by an edit is not a format paste. Do not overwrite existing data, an
+  // explicit style, axis inheritance, validation or effective protection.
+  if (!declared && (isOccupiedCell(prior) || prior?.validation || prior?.numFmt || prior?.excelNative ||
+      prior?.hasFill || prior?.hasFontColor || prior?.excelDecoration || prior?.protection ||
+      Object.keys(prior?.css || {}).length || Object.keys(prior?.borders || {}).length ||
+      axisStyle(sheet, targetRow, targetCol) ||
+      sheet.deferredDataValidations?.some(item => item.ranges?.some(area => isCellInRange(area, targetRow, targetCol))))) return;
+  const chosenFormat = declared && Boolean(prior?.numFmt);
   const target = ensureCellModel(sheet, targetRow, targetCol);
   target.css = mutableCssObject(cloneJsonLikeValue(source?.css) || {});
   target.hasFill = Boolean(source?.hasFill);
   target.hasFontColor = Boolean(source?.hasFontColor);
   target.borders = mutableBordersObject(cloneJsonLikeValue(source?.borders) || {});
-  target.numFmt = source?.numFmt || "";
+  if (!chosenFormat) setNumberFormat(target, source?.numFmt);
   target.validation = cloneJsonLikeValue(source?.validation);
   storeCellModelForSheet(sheet, cellKey(targetRow, targetCol), target);
 }
 
 
 
-function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, col) {
-  const formula = calculatedTableColumnFormula(sheet, table, sourceRow, col);
+function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, col, insertion) {
+  const formula = calculatedTableColumnFormula(sheet, table, sourceRow, col, insertion);
   if (!formula) return false;
   const targetCell = sheet.cells[cellKey(targetRow, col)];
   if (isOccupiedCell(targetCell)) return false;
-  const shifted = formula.includes("[") ? formula : shiftFormulaReferences(formula, targetRow - sourceRow, 0);
+  const shifted = shiftFormulaReferences(formula, targetRow - sourceRow, 0);
   const cell = ensureCellModel(sheet, targetRow, col);
   cell.raw = shifted;
+  planFormula(cell, shifted);
   cell.formula = shifted;
   cell.cached = null;
   cell.display = "";
@@ -1617,14 +1600,19 @@ function copyTableCalculatedColumnFormula(sheet, table, sourceRow, targetRow, co
 
 
 
-function calculatedTableColumnFormula(sheet, table, sourceRow, col) {
-  const source = sheet.cells[cellKey(sourceRow, col)];
-  const sourceFormula = source?.formula || (typeof source?.raw === "string" && source.raw.trim().startsWith("=") ? source.raw.trim() : "");
-  if (sourceFormula) return sourceFormula;
-  const offset = col - table.range.left;
-  return normalizeTableFormula(table.columns?.[offset]?.calculatedColumnFormula || "");
+function calculatedTableColumnFormula(sheet, table, sourceRow, col, insertion) {
+  const rows = structuredReferenceRows(table, "data");
+  if (!rows || sourceRow < rows.top) return "";
+  const column = table.columns?.[col - table.range.left];
+  // Structural insertion has already moved the original cells but has
+  // not shifted their formulas. Inspect them at pre-insert coordinates.
+  const old = insertion ? structuredReferenceRows({ ...table, range: insertion.oldRange }, "data")
+    : { top: rows.top, bottom: sourceRow };
+  const address = insertion ? n => n < insertion.startRow ? n : n + insertion.amount : undefined;
+  const first = normalizeTableFormula(column?.calculatedColumnFormula) ||
+    (old && uniformColumn(sheet.cells, old, col, shiftFormulaReferences, address));
+  return first ? shiftFormulaReferences(first, sourceRow - rows.top, 0) : "";
 }
-
 
 
 function tableCalculatedColumnCandidateForEdit(sheet, row, col, content) {
@@ -1648,11 +1636,12 @@ function tableDataColumnForCell(sheet, row, col) {
 
 
 
-function applyTableCalculatedColumnForEdit(sheet, row, col, content) {
+function applyTableCalculatedColumnForEdit(sheet, row, col, content, before) {
   const candidate = tableCalculatedColumnCandidateForEdit(sheet, row, col, content);
   if (!candidate) return { changed: false };
-  const formula = normalizeTableFormula(content);
-  return applyTableCalculatedColumnFormula(sheet, candidate.table, row, col, formula);
+  // Formula-looking text in a text-formatted cell remains a literal.
+  const formula = normalizeTableFormula(storedFormula(sheet.cells[cellKey(row, col)]));
+  return applyTableCalculatedColumnFormula(sheet, candidate.table, row, col, formula, before);
 }
 
 
@@ -1670,46 +1659,38 @@ function applyTableCalculatedColumnsForRangeEdit(sheet, range) {
     const right = Math.min(range.right, table.range.right);
     if (top > bottom || left > right) return;
     for (let col = left; col <= right; col += 1) {
-      let sourceRow = null;
-      let formula = "";
-      for (let row = top; row <= bottom; row += 1) {
-        const cell = sheet.cells[cellKey(row, col)];
-        const sourceFormula = cell?.formula || (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=") ? cell.raw : "");
-        const candidate = normalizeTableFormula(sourceFormula);
-        if (!candidate || !candidate.startsWith("=")) continue;
-        sourceRow = row;
-        formula = candidate;
-        break;
-      }
+      // Paste, fill and agent writes own every cell in the rectangle.
+      // Only a uniform full replacement can establish a new default.
+      if (top !== dataRows.top || bottom !== dataRows.bottom) continue;
+      const formula = uniformColumn(sheet.cells, dataRows, col, shiftFormulaReferences);
       if (!formula) continue;
-      const result = applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula);
-      if (result.changed) changedNames.push(result.tableName);
+      const column = ensureTableColumnMetadata(sheet, table)[col - table.range.left];
+      if (column.calculatedColumnFormula === formula.slice(1)) continue;
+      column.calculatedColumnFormula = formula.slice(1);
+      changedNames.push(table.displayName || table.name || "Table");
     }
   });
   return changedNames;
 }
 
 
-
-function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula) {
-  const normalized = normalizeTableFormula(formula);
-  const dataRows = structuredReferenceRows(table, "data");
-  if (!normalized || !dataRows) return { changed: false };
+function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula, before) {
+  const rows = structuredReferenceRows(table, "data");
+  if (!before || !rows || !formula) return { changed: false };
   const offset = col - table.range.left;
+  const template = normalizeTableFormula(table.columns?.[offset]?.calculatedColumnFormula);
+  const plan = columnEditPlan(sheet, before, rows, col, sourceRow, formula, template, shiftFormulaReferences);
+  if (!plan) return { changed: false };
   const columns = ensureTableColumnMetadata(sheet, table);
-  let changed = false;
-  const storedFormula = normalized.startsWith("=") ? normalized.slice(1) : normalized;
-  if (columns[offset] && columns[offset].calculatedColumnFormula !== storedFormula) {
-    columns[offset].calculatedColumnFormula = storedFormula;
-    changed = true;
-  }
-  for (let row = dataRows.top; row <= dataRows.bottom; row += 1) {
-    const shifted = normalized.includes("[") ? normalized : shiftFormulaReferences(normalized, row - sourceRow, 0);
+  let changed = columns[offset].calculatedColumnFormula !== plan.template;
+  columns[offset].calculatedColumnFormula = plan.template;
+  for (const { row, formula: shifted } of plan.writes) {
     const key = cellKey(row, col);
     const existing = sheet.cells[key];
     if (existing?.formula === shifted && existing.raw === shifted) continue;
     const cell = ensureCellModel(sheet, row, col);
     cell.raw = shifted;
+    planFormula(cell, shifted);
     cell.formula = shifted;
     cell.cached = null;
     cell.display = "";
@@ -1735,7 +1716,7 @@ function applyTableCalculatedColumnFormula(sheet, table, sourceRow, col, formula
 
 
 function normalizeTableFormula(formula) {
-  const text = String(formula || "").trim();
+  const text = functionSpelling(String(formula || "").trim(), "display");
   if (!text) return "";
   return text.startsWith("=") ? text : `=${text}`;
 }
@@ -1766,23 +1747,7 @@ function ensureTableColumnMetadata(sheet, table) {
 function syncTableHeaderNameForEdit(sheet, row, col) {
   const table = tableHeaderForCell(sheet, row, col);
   if (!table) return { changed: false };
-  const offset = col - table.range.left;
-  const columns = ensureTableColumnMetadata(sheet, table);
-  const previousName = columns[offset]?.name || "";
-  const preferred = tableHeaderText(sheet, table, offset) || `Column${offset + 1}`;
-  const nextName = uniqueTableColumnName(columns, preferred, offset);
-  let changed = false;
-  if (nextName !== previousName) {
-    columns[offset].name = nextName;
-    renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName);
-    changed = true;
-  }
-  const headerCell = sheet.cells[cellKey(row, col)];
-  if (!isOccupiedCell(headerCell)) {
-    updateCellModel(sheet, row, col, nextName);
-    changed = true;
-  }
-  if (!changed) return { changed: false };
+  if (!syncTableColumnNamesFromHeaders(sheet, table, [{ top: row, bottom: row, left: col, right: col }])) return { changed: false };
   const tableName = table.displayName || table.name || "Table";
   return {
     changed: true,
@@ -1793,26 +1758,54 @@ function syncTableHeaderNameForEdit(sheet, row, col) {
 
 
 
-function syncTableColumnNamesFromHeaders(sheet, table) {
+// Plan the final namespace once. In a swap or cycle, earlier writes must
+// never consume the name needed to identify a later reference.
+function syncTableColumnNamesFromHeaders(sheet, table, ranges) {
   if (!table?.range || table.showHeaderRow === false) return false;
-  let changed = false;
   const columns = ensureTableColumnMetadata(sheet, table);
-  for (let col = table.range.left; col <= table.range.right; col += 1) {
-    const offset = col - table.range.left;
-    const previousName = columns[offset]?.name || "";
-    const preferred = tableHeaderText(sheet, table, offset) || `Column${offset + 1}`;
-    const nextName = uniqueTableColumnName(columns, preferred, offset);
-    if (nextName !== previousName) {
-      columns[offset].name = nextName;
-      renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName);
-      changed = true;
-    }
-    const headerCell = sheet.cells[cellKey(table.range.top, col)];
-    if (!isOccupiedCell(headerCell)) {
-      updateCellModel(sheet, table.range.top, col, nextName);
-      changed = true;
+  const { top, left } = table.range;
+  const requests = columns.map((column, i) => {
+    const existing = column.name;
+    const col = left + i;
+    const edited = !ranges || ranges.some(range => isCellInRange(range, top, col));
+    const requested = edited ? tableHeaderText(sheet, table, i) || ("Column" + (i + 1)) : existing;
+    return { col, existing, requested, edited };
+  });
+  // Reserve unchanged owners first, then distinct requested names, then
+  // generate suffixes. A generated suffix must not steal an explicit name.
+  const used = new Set();
+  for (const unchanged of [true, false]) {
+    for (const entry of requests) {
+      const key = tableKey(entry.requested);
+      if ((key === tableKey(entry.existing)) !== unchanged || used.has(key)) continue;
+      used.add(key);
+      entry.name = entry.requested;
     }
   }
+  const renames = new Map(), originals = new Set();
+  let changed = false;
+  requests.forEach(({ col, existing, requested, name, edited }, i) => {
+    if (!name) {
+      let suffix = 2;
+      do { name = requested + suffix++; } while (used.has(tableKey(name)));
+      used.add(tableKey(name));
+    }
+    const key = tableKey(existing);
+    if (existing !== name) {
+      // A new field created by expansion may initially duplicate a real one.
+      if (existing && !originals.has(key)) renames.set(key, name);
+      columns[i].name = name;
+      changed = true;
+    }
+    originals.add(key);
+    if (!edited) return;
+    const header = sheet.cells[cellKey(top, col)];
+    if (header?.raw !== name || header?.formula || header?.cached?.error) {
+      updateCellModel(sheet, top, col, name, { literal: true });
+      changed = true;
+    }
+  });
+  if (renames.size) rebindTableReferences(sheet, table, { renames });
   return changed;
 }
 
@@ -1830,117 +1823,98 @@ function tableHeaderForCell(sheet, row, col) {
 function tableHeaderText(sheet, table, offset) {
   if (!table?.range || table.showHeaderRow === false) return "";
   const cell = sheet.cells[cellKey(table.range.top, table.range.left + offset)];
-  return String(cell?.raw ?? cell?.display ?? "").trim();
+  if (!cell) return "";
+  if (typeof cell.raw === "string") return cell.raw;
+  return String(cellDisplayText(cell) || cell.raw || "").trim();
 }
 
 
 
-function uniqueTableColumnName(columns, preferred, ignoreIndex = -1) {
-  const base = String(preferred || "").trim() || `Column${ignoreIndex + 1 || 1}`;
-  const used = new Set(
-    (columns || [])
-      .map((column, index) => (index === ignoreIndex ? "" : String(column?.name || "").trim().toLocaleLowerCase("ja-JP")))
-      .filter(Boolean),
-  );
-  if (!used.has(base.toLocaleLowerCase("ja-JP"))) return base;
-  let index = 2;
-  let candidate = `${base}${index}`;
-  while (used.has(candidate.toLocaleLowerCase("ja-JP"))) {
-    index += 1;
-    candidate = `${base}${index}`;
-  }
-  return candidate;
-}
-
-
-
-function renameStructuredReferencesForTableColumn(sheet, table, previousName, nextName) {
-  const oldName = String(previousName || "").trim();
-  const newName = String(nextName || "").trim();
-  if (!oldName || !newName || oldName === newName || !state.model?.sheets?.length) return false;
-  const owningSheetIndex = state.model.sheets.indexOf(sheet);
-  const tableSheetIndex = owningSheetIndex >= 0 ? owningSheetIndex : table.range?.sheetIndex;
+// Resolve references against the old owner before its name or a deleted
+// field can be reused. A deleted edge must stay broken after save/reopen.
+function rebindTableReferences(sheet, table, change) {
+  const { renames, removed, destroyed } = change;
+  const owns = (row, col) => isCellInRange(table.range, row, col);
+  const rewrite = (text, local = false) => rewriteTableBinding(text, table, local, (spec) => {
+    if (destroyed) return "#REF!";
+    if (!spec) return;
+    if (removed) {
+      if (removed.some(name => rewriteStructuredReferenceTokenColumn(spec, name, "").changed)) return "#REF!";
+      return;
+    }
+    const result = rewriteStructuredReferenceTokenColumn(spec, renames);
+    if (result.changed) return result.text;
+  }, sheet.name);
   let changed = false;
-  state.model.sheets.forEach((targetSheet, sheetIndex) => {
-    Object.values(targetSheet.cells || {}).forEach((cell) => {
-      const formula = typeof cell?.formula === "string" && cell.formula
-        ? cell.formula
-        : (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=") ? cell.raw : "");
-      if (!formula) return;
-      const contextTable = sheetIndex === tableSheetIndex && isCellInRange(table.range, cell.row, cell.col);
-      const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
-      if (!result.changed) return;
-      cell.formula = result.formula;
-      cell.raw = result.formula;
-      cell.cached = null;
-      cell.display = "";
-      storeCellModelForSheet(targetSheet, cellKey(cell.row, cell.col), cell);
+  for (const def of state.model.definedNames || []) {
+    const next = rewrite(def.refersTo);
+    if (next === def.refersTo) continue;
+    def[editIntent] = def.refersTo = next;
+    changed = true;
+  }
+  const updateValidation = (entry, local) => {
+    const v = entry.validation;
+    if (!v) return false;
+    const formula = rewrite(v.formula, local);
+    const formulae = v.formulae?.map(x => rewrite(x, local));
+    if (formula === v.formula && !formulae?.some((x,i) => x !== v.formulae[i])) return false;
+    entry.validation = { ...v, formula, formulae };
+    return true;
+  };
+  for (const target of state.model.sheets) {
+    if (shiftConditionReferences(target, { targetSheetIndex: -1 }, 0, null, text => rewrite(text)))
       changed = true;
-    });
-    (targetSheet.tables || []).forEach((targetTable) => {
-      const contextTable = targetTable === table;
-      (targetTable.columns || []).forEach((column) => {
-        const formula = normalizeTableFormula(column?.calculatedColumnFormula || "");
-        if (!formula) return;
-        const result = rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable);
-        if (!result.changed) return;
-        column.calculatedColumnFormula = result.formula.startsWith("=") ? result.formula.slice(1) : result.formula;
+    for (const item of target.deferredDataValidations || []) if (updateValidation(item, false)) changed = true;
+    for (const cell of Object.values(target.cells || {})) {
+      const local = target === sheet && owns(cell.row, cell.col);
+      const original = storedFormula(cell);
+      const next = rewrite(original, local);
+      let touched = false;
+      if (original && next !== original) {
+        planFormula(cell, next);
+        cell.raw = cell.formula = next;
+        cell.cached = null;
+        cell.display = "";
+        touched = true;
+      }
+      if (updateValidation(cell, local)) touched = true;
+      if (touched) {
+        storeCellModelForSheet(target, cellKey(cell.row, cell.col), cell);
         changed = true;
-      });
-    });
-  });
+      }
+    }
+    for (const owner of target.tables || []) for (const column of owner.columns || []) {
+      for (const field of ["calculatedColumnFormula", "totalsRowFormula"]) {
+        const next = rewrite(column[field], owner === table);
+        if (next !== column[field]) {
+          column[field] = next;
+          changed = true;
+        }
+      }
+    }
+  }
   return changed;
 }
 
-
-
-function rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable = false) {
-  const text = String(formula || "");
-  const tableNames = [table.displayName, table.name]
-    .filter(Boolean)
-    .map(String)
-    .sort((left, right) => right.length - left.length);
-  if (!text || !tableNames.length) return { formula: text, changed: false };
-  let output = "";
-  let index = 0;
-  let changed = false;
-  while (index < text.length) {
-    if (text[index] === '"') {
-      const literal = formulaStringLiteralAt(text, index);
-      output += literal.text;
-      index = literal.end;
-      continue;
-    }
-    let replaced = false;
-    for (const tableName of tableNames) {
-      if (!structuredReferenceNameMatches(text, index, tableName)) continue;
-      const token = structuredReferenceTokenAt(text, index + tableName.length);
-      if (!token) continue;
-      const rewritten = rewriteStructuredReferenceTokenColumn(token.text, oldName, newName);
-      output += tableName + rewritten.text;
-      index = token.end;
-      changed = changed || rewritten.changed;
-      replaced = true;
-      break;
-    }
-    if (replaced) continue;
-    if (contextTable && text[index] === "[") {
-      const token = structuredReferenceTokenAt(text, index);
-      if (token) {
-        const rewritten = rewriteStructuredReferenceTokenColumn(token.text, oldName, newName);
-        output += rewritten.text;
-        index = token.end;
-        changed = changed || rewritten.changed;
-        continue;
-      }
-    }
-    output += text[index];
-    index += 1;
-  }
-  return { formula: changed ? output : text, changed };
+function rewriteTableBinding(text, table, local, replace, sheetName) {
+  if (typeof text !== "string" || !text.length) return text;
+  const names = [table.name, table.displayName].filter(Boolean).map(tableKey);
+  return transformTableReferences(text, (name, spec, qualifier) => {
+    if (qualifier && sheetName && tableKey(qualifier) !== tableKey(sheetName)) return;
+    if (name ? !names.includes(tableKey(name)) : !local) return;
+    const replacement = replace(spec);
+    if (replacement != null) return replacement === "#REF!" ? replacement : name + replacement;
+  });
 }
 
-
+function rewriteStructuredReferencesForTableColumn(formula, table, oldName, newName, contextTable = false) {
+  const next = rewriteTableBinding(formula,table,contextTable,spec => {
+    if (!spec) return;
+    const result = rewriteStructuredReferenceTokenColumn(spec,oldName,newName);
+    if (result.changed) return result.text;
+  });
+  return { formula: next, changed: next !== formula };
+}
 
 function formulaStringLiteralAt(text, start) {
   let index = start + 1;
@@ -1978,20 +1952,23 @@ function rewriteStructuredReferencePartColumn(part, oldName, newName) {
   const leading = raw.match(/^\s*/)?.[0] || "";
   const trailing = raw.match(/\s*$/)?.[0] || "";
   const trimmed = raw.trim();
-  const range = structuredReferenceColumnRangePart(trimmed);
+  const currentRange = structuredReferenceCurrentRowColumnRangePart(trimmed);
+  const range = currentRange || structuredReferenceColumnRangePart(trimmed);
   if (range) {
     const left = rewriteStructuredReferenceColumnName(range.start, oldName, newName);
     const right = rewriteStructuredReferenceColumnName(range.end, oldName, newName);
     if (!left.changed && !right.changed) return { text: raw, changed: false };
     return {
-      text: `${leading}[${left.name}]:[${right.name}]${trailing}`,
+      text: `${leading}${currentRange ? "@" : ""}[${left.name}]:[${right.name}]${trailing}`,
       changed: true,
     };
   }
+  const wrapped = structuredReferenceWrappedCurrentRowColumnPart(trimmed);
+  const escaped = structuredReferencePartHasEscapedSpecial(trimmed);
   const item = cleanStructuredReferencePart(trimmed);
-  if (!item || item.replace(/^'/, "").startsWith("#")) return { text: raw, changed: false };
-  const currentRow = item.startsWith("@");
-  const columnNameText = currentRow ? cleanStructuredReferencePart(item.slice(1)) : item;
+  if (!item || (!escaped && item.startsWith("#"))) return { text: raw, changed: false };
+  const currentRow = Boolean(wrapped) || (!escaped && item.startsWith("@"));
+  const columnNameText = wrapped || (currentRow ? cleanStructuredReferencePart(item.slice(1)) : item);
   const rewritten = rewriteStructuredReferenceColumnName(columnNameText, oldName, newName);
   if (!rewritten.changed) return { text: raw, changed: false };
   return {
@@ -2004,6 +1981,11 @@ function rewriteStructuredReferencePartColumn(part, oldName, newName) {
 
 function rewriteStructuredReferenceColumnName(name, oldName, newName) {
   const normalized = unescapeStructuredReferencePart(name).trim().toLocaleLowerCase("ja-JP");
+  if (oldName instanceof Map) {
+    return oldName.has(normalized)
+      ? { name: escapeStructuredReferenceColumnName(oldName.get(normalized)), changed: true }
+      : { name, changed: false };
+  }
   if (normalized !== String(oldName || "").trim().toLocaleLowerCase("ja-JP")) {
     return { name, changed: false };
   }
@@ -2030,8 +2012,10 @@ function syncTableAutoFilterRanges(sheet, table, oldRange) {
   } else if (sheet.autoFilter?.range && (rangeRectEquals(sheet.autoFilter.range, previousFilterRange) || rangeRectEquals(sheet.autoFilter.range, oldRange))) {
     sheet.autoFilter.range = { ...sheet.autoFilter.range, ...nextFilterRange };
   }
-  if (sheet.sortState?.range && (rangeRectEquals(sheet.sortState.range, previousFilterRange) || rangeRectEquals(sheet.sortState.range, oldRange))) {
-    sheet.sortState.range = { ...sheet.sortState.range, ...nextFilterRange };
+  for (const sort of [sheet.sortState, sheet.autoFilter?.sortState, table.sortState, table.autoFilterState?.sortState]) {
+    if (sort?.range && (rangeRectEquals(sort.range, previousFilterRange) || rangeRectEquals(sort.range, oldRange))) {
+      sort.range = { ...sort.range, ...nextFilterRange };
+    }
   }
 }
 
@@ -2233,7 +2217,15 @@ function worksheetImagesToModel(worksheet, media, displayScale = 1) {
 function mergeWorksheetImagesAndDrawingObjects(worksheetImages = [], drawingObjects = []) {
   const images = [...worksheetImages];
   (drawingObjects || []).forEach((object) => {
-    if (!object || worksheetImageDuplicatesDrawingObject(images, object)) return;
+    if (!object) return;
+    const existing = !object.shape && images.find(image=>!image.shape && sameWorksheetImagePlacement(image,object));
+    if (existing) {
+      // ExcelJS and the native drawing reader may refer to the same picture.
+      // Keep ExcelJS's hyperlink, but carry over the original anchor identity.
+      existing.excelAnchor = object.excelAnchor;
+      existing.excelObjectId = object.excelObjectId;
+      return;
+    }
     images.push(object);
   });
   return images;
@@ -2493,6 +2485,7 @@ function cellToModel(cell, row, col, themeColors, workbookProperties = {}, sheet
   const hasFontColor = explicitCellFontColor(cell.font, themeColors);
   const richText = normalizeCellRichText(cell.value?.richText, themeColors);
   const protection = cellProtectionToModel(cell.protection);
+  const decoration = nativeDecoration(cell,css);
   if (hasHardLineBreak(valueInfo.raw) || hasHardLineBreak(valueInfo.display)) {
     css.whiteSpace = "pre-wrap";
     css.overflowWrap = "anywhere";
@@ -2502,9 +2495,14 @@ function cellToModel(cell, row, col, themeColors, workbookProperties = {}, sheet
     col,
     raw: valueInfo.raw,
     formula: valueInfo.formula,
+    ...(cell.font?.name && valueInfo.raw != null ? { excelFontName: cell.font.name } : {}),
+    ...(cell.alignment && (cell.alignment.shrinkToFit || cell.alignment.indent || cell.alignment.readingOrder ||
+      ["centerContinuous","distributed","fill"].includes(cell.alignment.horizontal))
+      ? { excelTextAlignment: { ...cell.alignment } } : {}),
     cached: valueInfo.cached,
     display: valueInfo.display,
     hyperlink: valueInfo.hyperlink,
+    ...(decoration ? {excelDecoration:decoration} : {}),
     comment: null,
     note: normalizeNote(cell.note),
     noteVisible: false,
@@ -2551,7 +2549,7 @@ function shouldStoreCell(cell) {
       cell.hasFontColor ||
       Object.keys(cell.borders || {}).length ||
       cell.numFmt ||
-      cell.protection,
+      cell.excelDecoration || cell.protection,
   );
 }
 
@@ -2573,7 +2571,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
   }
 
   if (value instanceof Date) {
-    const serial = excelDateObjectToSerial(value);
+    const serial = normalizeRawValue(value, cell.numFmt, workbookProperties);
     return {
       ...base,
       raw: serial,
@@ -2588,21 +2586,22 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
       ...base,
       raw,
       cached: raw,
-      display: text || displayValue(raw, cell.numFmt) || String(value),
+      display: typeof raw === "boolean" || (typeof raw === "number" && cell.numFmt)
+        ? displayValue(raw, cell.numFmt) : text || String(value),
     };
   }
 
   if (value.formula || value.sharedFormula || cell.formula) {
     const formula = String(value.formula || cell.formula || value.sharedFormula || "");
     const rawFormula = formula.startsWith("=") ? formula : `=${formula}`;
-    const normalizedFormula = normalizeCurrentCellReferenceFormula(rawFormula, row, col, sheetName);
+    const normalizedFormula = normalizeCurrentCellReferenceFormula(functionSpelling(rawFormula, "display"), row, col, sheetName);
     const cached = normalizeRawValue(value.result ?? cell.result ?? null, cell.numFmt, workbookProperties);
     return {
       ...base,
       raw: normalizedFormula,
       formula: normalizedFormula,
       cached,
-      display: text || displayValue(cached, cell.numFmt),
+      display: typeof cached === "boolean" ? displayValue(cached, cell.numFmt) : text || displayValue(cached, cell.numFmt),
     };
   }
 
@@ -2631,7 +2630,7 @@ function normalizeCellValue(cell, workbookProperties = {}, row = 0, col = 0, she
     return {
       ...base,
       raw: value.error,
-      cached: value.error,
+      cached: { error: value.error },
       display: value.error,
     };
   }
@@ -2678,11 +2677,25 @@ function normalizeCellRichText(richText, themeColors = DEFAULT_THEME_COLORS) {
       if (font.italic) css.fontStyle = "italic";
       if (font.underline) css.textDecoration = String(font.underline).toLowerCase().includes("double") ? "underline double" : "underline";
       if (font.strike) css.textDecoration = textDecorationWithToken(css.textDecoration, "line-through", true);
+      if (font.vertAlign === "superscript") css.verticalAlign = "super";
+      if (font.vertAlign === "subscript") css.verticalAlign = "sub";
       if (font.size) css.fontSize = `${font.size}pt`;
-      if (font.name) css.fontFamily = fontFamilyForExcel(font.name);
+      if (font.name) css.fontFamily = font.fallbacks || fontFamilyForExcel(font.name);
       const color = colorToCss(font.color, themeColors);
       if (color) css.color = color;
-      return Object.keys(css).length ? { text, css } : { text };
+      const run = Object.keys(css).length ? { text, css } : { text };
+      // Keep non-CSS run properties separate. Do not carry a stale theme
+      // color or an accounting underline across a deliberate style edit.
+      const extra = {};
+      for (const key of ["charset", "family", "scheme", "outline", "shadow", "condense", "extend"]) {
+        if (font[key] != null) extra[key] = font[key];
+      }
+      if (font.color?.theme != null || font.color?.indexed != null)
+        Object.assign(extra, { color: { ...font.color }, renderedColor: color });
+      if (/accounting/i.test(font.underline))
+        Object.assign(extra, { underline: font.underline, decoration: css.textDecoration });
+      if (Object.keys(extra).length) run.excelFont = extra;
+      return run;
     })
     .filter(Boolean);
   return runs.length ? runs : null;
@@ -2714,12 +2727,17 @@ function hasHardLineBreak(value) {
 
 function normalizeRawValue(value, numFmt = "", workbookProperties = {}) {
   if (value == null) return null;
-  if (value instanceof Date) return excelDateObjectToSerial(value);
-  if (typeof value === "number" && workbookUses1904DateSystem(workbookProperties) && isDateFormat(numFmt)) {
+  const mac = workbookUses1904DateSystem(workbookProperties);
+  if (value instanceof Date) {
+    // ExcelJS constructs Date even for elapsed times, adding the workbook
+    // epoch. Undo that shift for non-calendar numeric values.
+    return excelDateObjectToSerial(value, mac && !isCalendarFormat(numFmt));
+  }
+  if (typeof value === "number" && mac && isCalendarFormat(numFmt)) {
     return excelSerial1904To1900(value);
   }
   if (typeof value === "object") {
-    if (value.error) return value.error;
+    if (value.error) return { error: value.error };
     if (value.text) return value.text;
     if (value.result !== undefined) return normalizeRawValue(value.result, numFmt, workbookProperties);
     return String(value);
@@ -2829,20 +2847,65 @@ function splitValidationListLiteral(value) {
 
 
 
-function validationListOptions(sheet, rule, visitedNames = new Set()) {
+import {activeSpill} from "../formula/excel-arrays.js";
+import {evaluateExcelArraySpillFormula} from "../editing/pointers-and-formula-evaluation.js";
+import {translateFormulaForCurrentFormulaEngine} from "./formulas-and-sheet-tabs.js";
+
+function validationListOptions(sheet, rule, row=rule?.anchor?.row, col=rule?.anchor?.col, visitedNames=new Set()) {
   if (!rule || rule.type !== "list") return [];
   const direct = (rule.options || []).map((item) => String(item)).filter(Boolean);
   if (direct.length) return direct;
   const inline = parseValidationOptions(rule.formula || "");
   if (inline.length) return inline;
-  return validationOptionsFromReference(sheet, rule.formula || "", visitedNames);
+  let f = String(rule.formula || "");
+  if(rule.anchor && row && col)f=shiftFormulaReferences(f,row-rule.anchor.row,col-rule.anchor.col);
+  return validationOptionsFromReference(sheet, f, visitedNames);
 }
 
 
 
 function validationOptionsFromReference(baseSheet, formula, visitedNames = new Set()) {
-  const reference = validationReferenceFromFormula(baseSheet, formula, visitedNames);
-  if (!reference?.sheet || !reference.range) return [];
+  const expression=String(formula).replace(/^=/,"").replace(/_(?:xlfn|xlws)\./gi,"").trim();
+  const spill=/^(?:ANCHORARRAY\((.+)\)|(.+)#)$/i.exec(expression);
+  const options=data=>data.flat().filter(v=>v!=null&&v!==""&&typeof v!=="object").map(String);
+  if(spill){
+    const dest=validationQualifiedRange(spill[1]||spill[2],baseSheet);
+    if(!dest)return [];
+    const row = dest.range.top, col = dest.range.left;
+    const existing = activeSpill(dest.sheet,{row:row-1,col:col-1});
+    if (existing) return options(existing);
+    // Static-sized spills (e.g. SEQUENCE) are held by the formula engine.
+    const formula = dest.sheet.cells[cellKey(row,col)]?.formula;
+    if (!formula) return [];
+    const sheetId = getSheetId(dest.sheet.name);
+    try {
+      const result = state.hf.calculateFormula("=ANCHORARRAY(" + columnName(col) + row + ")",sheetId);
+      if (Array.isArray(result)) return options(result);
+      if (state.hf.getCellValue({sheet:sheetId,row:row-1,col:col-1})?.type === "SPILL") return [];
+      const spill = evaluateExcelArraySpillFormula(dest.sheet,state.model.sheets.indexOf(dest.sheet),
+        formula.replace(/_(?:xlfn|xlws)\./gi,""),{row,col});
+      return spill.supported ? options(spill.data) : [];
+    } catch { return []; }
+  }
+  const reference = validationReferenceFromFormula(baseSheet, expression, new Set(visitedNames));
+  if (!reference?.sheet || !reference.range) {
+    const name=validationDefinedNameFromFormulaText(expression,baseSheet);
+    if(name?.refersTo){
+      const key=validationDefinedNameVisitKey(name);
+      if(visitedNames.has(key))return [];
+      visitedNames.add(key);
+      return validationOptionsFromReference(name.scope==="sheet"?state.model.sheets[name.sheetIndex]:baseSheet,name.refersTo,visitedNames);
+    }
+    if(!baseSheet||!state.hf||!/[([]/.test(expression))return [];
+    try{
+      const index=state.model.sheets.indexOf(baseSheet);
+      const translated=translateFormulaForCurrentFormulaEngine("="+expression,index);
+      const array=evaluateExcelArraySpillFormula(baseSheet,index,translated,null);
+      if(array.supported)return options(array.data);
+      const result=state.hf.calculateFormula(translated,getSheetId(baseSheet.name));
+      return options(Array.isArray(result)?result:[[result]]);
+    }catch{return [];}
+  }
   const sheetId = getSheetId(reference.sheet.name);
   const values = [];
   for (let row = reference.range.top; row <= reference.range.bottom; row += 1) {
@@ -2897,11 +2960,15 @@ function validationQualifiedRange(text, baseSheet) {
 function decodeExcelRangeReference(rangeText, sheet = activeSheet()) {
   const text = String(rangeText || "").trim();
   const cellRange = decodeRange(text);
-  if (cellRange) return cellRange;
-  const columnMatch = text.match(/^([A-Z]+):([A-Z]+)$/i);
+  if (cellRange) return cellRange.top >= 1 && cellRange.bottom <= EXCEL_MAX_ROWS &&
+    cellRange.right <= EXCEL_MAX_COLS ? cellRange : null;
+  // An identifier pair such as First:Last is a pair of names, not
+  // millions of columns. Fall through to name resolution outside the grid.
+  const columnMatch = text.match(/^([A-Z]{1,3}):([A-Z]{1,3})$/i);
   if (columnMatch) {
     const left = columnNumber(columnMatch[1]);
     const right = columnNumber(columnMatch[2]);
+    if (left > EXCEL_MAX_COLS || right > EXCEL_MAX_COLS) return null;
     return {
       top: 1,
       left: Math.min(left, right),
@@ -2913,6 +2980,7 @@ function decodeExcelRangeReference(rangeText, sheet = activeSheet()) {
   if (rowMatch) {
     const top = Number(rowMatch[1]);
     const bottom = Number(rowMatch[2]);
+    if (top > EXCEL_MAX_ROWS || bottom > EXCEL_MAX_ROWS) return null;
     return {
       top: Math.min(top, bottom),
       left: 1,
@@ -3452,9 +3520,7 @@ function unquoteFormulaDefinedName(value) {
 export {
   anchorToModel,
   applyImportedDataValidationDetails,
-  applyImportedTableCalculatedColumns,
   applyImportedTableFillIfEmpty,
-  applyImportedTableTotals,
   applyImportedTableVisualStyle,
   applyImportedTableVisualStyles,
   applyTableAutoExpansionForEdit,
@@ -3517,7 +3583,6 @@ export {
   isWideExcelDigitFont,
   materializeDynamicAutoFilterCriterion,
   materializeImportedAutoFilterCriteria,
-  materializeImportedTableCalculatedCell,
   materializeTop10AutoFilterCriterion,
   mergeMasterForPoint,
   mergeMissingTableBorders,
@@ -3544,7 +3609,7 @@ export {
   rangeIntersectsWorksheetTable,
   rangeRectEquals,
   refreshImportedTableVisualStyleForTableMutation,
-  renameStructuredReferencesForTableColumn,
+  rebindTableReferences,
   restoreScrollRecordForView,
   revokeWorksheetImageRenderObjectUrls,
   rewriteStructuredReferenceColumnName,
@@ -3555,7 +3620,6 @@ export {
   sameAnchorPoint,
   sameWorksheetImagePlacement,
   scrollRecordFromTopLeftCell,
-  setImportedTableTotalCell,
   setTableRange,
   sharedStringForCell,
   shouldStoreCell,
@@ -3580,13 +3644,12 @@ export {
   tableExpansionTargetForEdit,
   tableHeaderForCell,
   tableHeaderIntersectsRange,
+  intersectsTableHeader,
   tableHeaderText,
   tableLastDataRow,
   tableRangeEditMayChangeMetadata,
   tableRangeExpansionTarget,
   topLeftCellFromScrollRecord,
-  totalsRowSubtotalCode,
-  uniqueTableColumnName,
   unquoteFormulaDefinedName,
   unquoteFormulaStringLiteral,
   validationCountA,

@@ -14,6 +14,7 @@ import {
 } from "../../e2e-real-upload.mjs";
 import {
   createMacroVbaSubsetWorkbook,
+  stubStandaloneExtras,
   exportedStandaloneModelFromHtml,
   looksLikeStandaloneWorkbookHtml,
   replaceStandaloneModelPayload,
@@ -1025,6 +1026,7 @@ async function runSaveSmokeOnly() {
       }
       await route.continue();
     });
+    await stubStandaloneExtras(standalonePage);
     await standalonePage.goto(pathToFileURL(standaloneHtmlPath).href, { waitUntil: "load" });
     await standalonePage.waitForFunction(
       () => document.querySelector("#sheetTabs .sheet-tab")?.textContent?.trim() === "CHT",
@@ -1063,6 +1065,7 @@ async function runSaveSmokeOnly() {
       "utf8",
     );
     const wrappedPage = await context.newPage();
+    await stubStandaloneExtras(wrappedPage);
     await wrappedPage.goto(pathToFileURL(wrappedStringPayloadPath).href, { waitUntil: "load" });
     await wrappedPage.waitForFunction(
       () => document.querySelector("#sheetTabs .sheet-tab.is-active")?.textContent?.trim() === "CHT",

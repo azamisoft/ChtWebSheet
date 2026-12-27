@@ -1,0 +1,146 @@
+{
+  "D1": {
+    "formula": "AGGREGATE(9,4,A1:A3)",
+    "code": "_xlfn.AGGREGATE(9,4,A1:A3)",
+    "v": 60,
+    "w": 80
+  },
+  "D2": {
+    "formula": "IFNA(NA(),A2)",
+    "code": "_xlfn.IFNA(NA(),A2)",
+    "v": 20,
+    "w": 40
+  },
+  "D3": {
+    "formula": "MAXIFS(A1:A3,A1:A3,\">15\")",
+    "code": "_xlfn.MAXIFS(A1:A3,A1:A3,\">15\")",
+    "v": 30,
+    "w": 40
+  },
+  "D4": {
+    "formula": "MINIFS(A1:A3,A1:A3,\">15\")",
+    "code": "_xlfn.MINIFS(A1:A3,A1:A3,\">15\")",
+    "v": 20,
+    "w": 30
+  },
+  "D5": {
+    "formula": "IFS(A2>25,4,TRUE,3)",
+    "code": "_xlfn.IFS(A2>25,4,TRUE,3)",
+    "v": 3,
+    "w": 4
+  },
+  "D6": {
+    "formula": "SWITCH(A2,20,2,40,4,0)",
+    "code": "_xlfn.SWITCH(A2,20,2,40,4,0)",
+    "v": 2,
+    "w": 4
+  },
+  "D7": {
+    "formula": "XLOOKUP(A2,A1:A3,B1:B3)",
+    "code": "_xlfn.XLOOKUP(A2,A1:A3,B1:B3)",
+    "v": 200,
+    "w": 200
+  },
+  "D8": {
+    "formula": "XMATCH(A2,A1:A3)",
+    "code": "_xlfn.XMATCH(A2,A1:A3)",
+    "v": 2,
+    "w": 2
+  },
+  "D9": {
+    "formula": "TEXTJOIN(\"-\",TRUE,A1:A3)",
+    "code": "_xlfn.TEXTJOIN(\"-\",TRUE,A1:A3)",
+    "v": "10-20-30",
+    "w": "10-40-30"
+  },
+  "D10": {
+    "formula": "CONCAT(A1:A3)",
+    "code": "_xlfn.CONCAT(A1:A3)",
+    "v": "102030",
+    "w": "104030"
+  },
+  "D11": {
+    "formula": "ISFORMULA(D1)",
+    "code": "_xlfn.ISFORMULA(D1)",
+    "v": true,
+    "w": true
+  },
+  "D12": {
+    "formula": "FORMULATEXT(D1)",
+    "code": "_xlfn.FORMULATEXT(D1)",
+    "v": "=AGGREGATE(9,4,A1:A3)",
+    "w": "=AGGREGATE(9,4,A1:A3)"
+  },
+  "E1": {
+    "formula": "STDEV.S(A1:A3)",
+    "code": "_xlfn.STDEV.S(A1:A3)",
+    "v": 10,
+    "w": 15.275252316519467
+  },
+  "E2": {
+    "formula": "VAR.P(A1:A3)",
+    "code": "_xlfn.VAR.P(A1:A3)",
+    "v": 66.66666666666667,
+    "w": 155.55555555555554
+  },
+  "E3": {
+    "formula": "CEILING.MATH(A2,3)",
+    "code": "_xlfn.CEILING.MATH(A2,3)",
+    "v": 21,
+    "w": 42
+  },
+  "E4": {
+    "formula": "FLOOR.MATH(A2,3)",
+    "code": "_xlfn.FLOOR.MATH(A2,3)",
+    "v": 18,
+    "w": 39
+  },
+  "E5": {
+    "formula": "NUMBERVALUE(\"12.5\",\".\",\",\")",
+    "code": "_xlfn.NUMBERVALUE(\"12.5\",\".\",\",\")",
+    "v": 12.5,
+    "w": 12.5
+  },
+  "E6": {
+    "formula": "DAYS(A3,A1)",
+    "code": "_xlfn.DAYS(A3,A1)",
+    "v": 20,
+    "w": 20
+  },
+  "E7": {
+    "formula": "ISOWEEKNUM(DATE(2024,1,1))",
+    "code": "_xlfn.ISOWEEKNUM(DATE(2024,1,1))",
+    "v": 1,
+    "w": 1
+  },
+  "E8": {
+    "formula": "UNICHAR(65)",
+    "code": "_xlfn.UNICHAR(65)",
+    "v": "A",
+    "w": "A"
+  },
+  "E9": {
+    "formula": "UNICODE(\"A\")",
+    "code": "_xlfn.UNICODE(\"A\")",
+    "v": 65,
+    "w": 65
+  },
+  "E10": {
+    "formula": "BITAND(7,6)",
+    "code": "_xlfn.BITAND(7,6)",
+    "v": 6,
+    "w": 6
+  },
+  "E11": {
+    "formula": "IFERROR(1/0,4)",
+    "code": "IFERROR(1/0,4)",
+    "v": 4,
+    "w": 4
+  },
+  "E12": {
+    "formula": "SUM(A1:A3)",
+    "code": "SUM(A1:A3)",
+    "v": 60,
+    "w": 80
+  }
+}

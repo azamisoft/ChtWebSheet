@@ -1,3 +1,14 @@
+import { planMovedNames } from "../formula/named-references.js";
+import { planTableMove } from "./table-move.js";
+import { isDeclaredTableRange } from "../agent/declared-table-ranges.js";
+import { setFilterHidden } from "../data/row-visibility.js";
+import { editIntent } from "../workbook/edit-intent.js";
+import { clipboardField } from "./clipboard-text.js";
+import { applyWorkbookReferenceShiftForStructureChange } from "./autofill.js";
+import { intersectingSpills } from "../formula/excel-arrays.js";
+import { errorCode } from "../formula/excel-values.js";
+import { workbookLiteral, modelLiteral } from "../workbook/typed-values.js";
+import {hiddenFormula} from "../workbook/excel-style-state.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -17,6 +28,7 @@ import {
 import {
   cellHasDataForRegion,
   currentRegionFromPoint,
+  reapplyAutoFilter,
   openSelectedAutoFilterDropdown,
   sheetUsedRange,
   toggleAutoFilterForSelection,
@@ -97,6 +109,7 @@ import {
   expandRangeForMerges,
   getCellRawInput,
   getDisplayForCell,
+  formulaScalarValueForCell,
   isCellInRange,
   isSingleCellRange,
   normalizeRange,
@@ -147,6 +160,8 @@ import {
   captureCellsForHistory,
   captureSheetForHistory,
   captureSheetsForHistory,
+  captureTableEditHistory,
+  tableHeaderWritePlan,
   clearSelectionContents,
   cloneCellModel,
   cloneImages,
@@ -165,12 +180,14 @@ import {
   pasteInternalClipboardAtRange,
   pasteSpecialModeLabel,
   pasteSpecialModeWritesContent,
+  snapshotPasteOperands,
   pasteSpecialModeWritesFormula,
   pasteTextAtRange,
   pushHistory,
   redoLastOperation,
   sourceOffsetForPasteSpecial,
   undoLastOperation,
+  retainRangeLocks,
 } from "./structure-and-history.js";
 import {
   closeFormulaAutocomplete,
@@ -523,14 +540,23 @@ async function asyncClipboardRichHtmlClipboard() {
 
 
 function scheduleInternalPasteFallback() {
-  if (!state.internalClipboard) return;
-  const token = {};
+  const clipboard = state.internalClipboard;
+  const range = activeSelectionRange();
+  if (!clipboard || !range) return;
+  // A browser can omit the native paste event. Never retarget the delayed
+  // fallback to a later click, another sheet or a newly copied range.
+  const token = { sheet: activeSheet(), selection: state.selectionRange, range: { ...range } };
   state.pendingPasteFallback = token;
   setTimeout(() => {
     if (state.pendingPasteFallback !== token) return;
     state.pendingPasteFallback = null;
-    if (state.internalClipboard && activeSelectionRange()) {
-      void pasteFromClipboard({ allowAsyncClipboard: false });
+    if (clipboard !== state.internalClipboard || token.sheet !== activeSheet()) return;
+    const { selected, selectionStart, selectionRange, selectionRanges } = state;
+    pasteInternalClipboardAtRange(token.range);
+    if (selectionRange !== token.selection && selectionRange && !isTextEditingTarget(document.activeElement)) {
+      Object.assign(state, { selected, selectionStart, selectionRange, selectionRanges });
+      updateSelectionUi();
+      updateFormulaBarForSelection();
     }
   }, 80);
 }
@@ -653,6 +679,10 @@ function shouldPreferUnsyncedLocalObjectClipboardPaste(clipboardData) {
 
 
 
+// A paste can arrive before the system clipboard has finished writing.
+// Track the exact range snapshot so a later copy or workbook never inherits it.
+const pendingRangeWrites = new WeakSet();
+
 async function copySelectedRange(options = {}) {
   const range = activeSelectionRange();
   if (!range) {
@@ -663,6 +693,7 @@ async function copySelectedRange(options = {}) {
   const text = rangeToTsv(range);
   const mode = options.mode === "cut" ? "cut" : "copy";
   state.internalClipboard = captureRangeForClipboard(range, text, { mode });
+  if (mode === "cut") rememberCutSource(state.internalClipboard, activeSheet());
   persistInternalClipboard();
   state.objectClipboard = null;
   clearConsumedCutObjectClipboardLabel();
@@ -672,6 +703,8 @@ async function copySelectedRange(options = {}) {
   const statusText = `${rangeToLabel(range)} を${mode === "cut" ? "切り取り" : "コピー"}しました。`;
   setStatus(statusText);
   if (shouldWriteAsyncClipboard(options, wroteClipboardEvent)) {
+    const snapshot = state.internalClipboard;
+    pendingRangeWrites.add(snapshot);
     try {
       await writeCwsPayloadToAsyncClipboard(payload, text);
     } catch (error) {
@@ -679,6 +712,8 @@ async function copySelectedRange(options = {}) {
       if ($statusText.text() === statusText) {
         setStatus(`${statusText}（ブラウザーがシステム クリップボードへの書き込みを許可しませんでした。）`);
       }
+    } finally {
+      pendingRangeWrites.delete(snapshot);
     }
   }
   return true;
@@ -1686,6 +1721,15 @@ function handleWorkbookKeyboardShortcut(event) {
   }
   if (key === "v") {
     restorePersistedInternalClipboard();
+    if (sheetShortcutTarget && !event.shiftKey && pendingRangeWrites.has(state.internalClipboard)) {
+      const range = activeSelectionRange();
+      if (range) {
+        event.preventDefault();
+        state.pendingPasteFallback = null;
+        pasteInternalClipboardAtRange(range);
+        return;
+      }
+    }
     if (state.internalClipboard) {
       scheduleInternalPasteFallback();
     }
@@ -2096,14 +2140,17 @@ function fillSelectionByKeyboard(direction) {
 
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = rawActiveSelectionRanges().map((item) => ({ ...item }));
-  const before = captureCellsForHistory(sheet, fillRange);
+  const headers = tableHeaderWritePlan([{ sheet, ranges: [fillRange] }]);
+  const sheetsBefore = headers && captureSheetsForHistory(headers.indexes);
+  const before = !headers && captureCellsForHistory(sheet, fillRange);
   const mergesBefore = cloneMerges(sheet.merges);
   ensureSheetSize(sheet, fillRange.bottom, fillRange.right);
   removeIntersectingMerges(sheet, fillRange);
   writeHomeFillCells(sheet, sourceRange, fillRange, fillDirection);
   applyAutoFillMerges(sheet, sourceRange, fillRange, fillDirection);
+  const names = headers?.apply();
   state.hf = buildFormulaEngine(state.model);
-  const after = captureCellsForHistory(sheet, fillRange);
+  const after = !headers && captureCellsForHistory(sheet, fillRange);
   const mergesAfter = cloneMerges(sheet.merges);
 
   state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
@@ -2116,10 +2163,9 @@ function fillSelectionByKeyboard(direction) {
   state.selectedImages = [];
   pushHistory({
     sheetIndex: state.activeSheetIndex,
-    before,
-    after,
-    mergesBefore,
-    mergesAfter,
+    ...(headers
+      ? { ...names, sheetsBefore, sheetsAfter: captureSheetsForHistory(headers.indexes) }
+      : { before, after, mergesBefore, mergesAfter }),
     selectionBefore,
     selectionAfter: range,
     selectionBeforeRanges,
@@ -2429,6 +2475,9 @@ function selectedShapeForKeyboardSink() {
 function isSelectionKeyboardSinkEligibleActiveElement(element = document.activeElement, options = {}) {
   if (!element || element === document.body || element === document.documentElement) return true;
   if (isSelectionKeyboardSink(element)) return true;
+  // A pending animation frame must not steal Space or arrow keys from
+  // a pane button when the newly selected object is a shape.
+  if (element.closest?.("#shapeSelectionPane")) return false;
   if (element === $sheetHost[0]) return true;
   if (element.closest?.(".sheet-cell[data-row][data-col], .sheet-grid")) return true;
   if (options.allowShape && !isTextEditingTarget(element)) return true;
@@ -3182,8 +3231,8 @@ function handleSelectionKeyboardNavigation(event) {
   const movement = isEnter ? (event.shiftKey ? "up" : "down") : (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey ? {
     ArrowDown: "down",
     ArrowUp: "up",
-    ArrowLeft: "left",
-    ArrowRight: "right",
+    ArrowLeft: activeSheet()?.rightToLeft ? "right" : "left",
+    ArrowRight: activeSheet()?.rightToLeft ? "left" : "right",
   }[key] : null);
   if (movement) {
     if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !isEnter) || !state.selected) return false;
@@ -3297,10 +3346,58 @@ function captureRangeForClipboard(range, text, options = {}) {
     if (!sourceCell || !isCellInRange(range, sourceCell.row, sourceCell.col)) return;
     const cell = cloneCellForClipboard(sourceCell);
     if (!cell) return;
+    // Freeze typed results before an overlapping paste can change any precedent.
+    // Keep the number in workbook units so a different target format is safe.
+    if (sourceCell.formula) {
+      const id = getSheetId(sheet.name);
+      const value = state.model?.calcProperties?.calcMode === "manual" && sourceCell.cached != null
+        ? sourceCell.cached
+        : formulaScalarValueForCell(sheet, id, sourceCell.row, sourceCell.col);
+      const error = errorCode(value);
+      cell.pasteScalar = error ? { error } : value ?? null;
+    } else if (typeof cell.raw === "number") {
+      cell.pasteScalar = workbookLiteral(cell);
+    }
+    if (hiddenFormula(sheet,sourceCell.row,sourceCell.col)) {
+      // Carry only the visible result across the clipboard boundary.
+      cell.display = getDisplayForCell(sheet, getSheetId(sheet.name), sourceCell.row, sourceCell.col) ?? "";
+      cell.raw = cell.pasteScalar?.error ?? modelLiteral(cell.pasteScalar, cell.numFmt);
+      cell.cached = cell.pasteScalar?.error ? cell.pasteScalar : null;
+      cell.formula = null;
+      delete cell[editIntent];
+      delete cell.dataTableFormula;
+    }
     cell.row = sourceCell.row - range.top + 1;
     cell.col = sourceCell.col - range.left + 1;
     cellEntries.push(cell);
   });
+  // Followers may have physical styles but no physical value. A copy
+  // including the anchor must keep them virtual on a formula paste. A
+  // partial selection without it is an independent block of typed values.
+  const captured = new Map(cellEntries.map(cell => [cellKey(cell.row, cell.col), cell]));
+  for (const {top, left, data} of intersectingSpills(sheet, range)) {
+    const withAnchor = isCellInRange(range, top, left) && !hiddenFormula(sheet, top, left);
+    const bottom = Math.min(range.bottom, top + data.length - 1);
+    const right = Math.min(range.right, left + data[0].length - 1);
+    for (let r = Math.max(range.top, top); r <= bottom; r++) {
+      for (let c = Math.max(range.left, left); c <= right; c++) {
+        if (r === top && c === left) continue;
+        const row = r - range.top + 1, col = c - range.left + 1;
+        let cell = captured.get(cellKey(row, col));
+        if (!cell) {
+          cell = { row, col, numFmt: sheet.cells[cellKey(top, left)]?.numFmt || "" };
+          cellEntries.push(cell);
+        }
+        const value = data[r - top][c - left];
+        const error = errorCode(value);
+        cell.pasteScalar = error ? { error } : value;
+        cell.spillFollower = withAnchor;
+        cell.raw = withAnchor ? null : error ?? modelLiteral(value, cell.numFmt);
+        cell.cached = withAnchor ? null : cell.pasteScalar;
+        cell.display = "";
+      }
+    }
+  }
   cellEntries.sort((left, right) => left.row - right.row || left.col - right.col);
   return {
     text,
@@ -3353,19 +3450,104 @@ function isInternalCutClipboard(clipboard = state.internalClipboard) {
 
 
 
-function cutPasteHistorySheetIndexes(clipboard, targetSheetIndex = state.activeSheetIndex) {
-  if (!isInternalCutClipboard(clipboard)) return [];
-  return [...new Set([Number(clipboard.sourceSheetIndex), Number(targetSheetIndex)].filter((index) => state.model?.sheets?.[index]))];
+// Authority to remove cells belongs to a cut in this live workbook. Do
+// not serialize it with clipboard data or trust a restored sheet index.
+const cutSources = new WeakMap();
+
+function cutSnapshot(sheet, range) {
+  const cells = [];
+  for (const cell of Object.values(sheet.cells || {})) {
+    if (!cell || !isCellInRange(range, cell.row, cell.col)) continue;
+    const { display, cached, ...properties } = cell;
+    cells.push([properties, cached?.error && !cell.formula ? cached.error : null]);
+  }
+  return JSON.stringify([cells, sheet.merges?.filter(m => rangesIntersect(m, range)),
+    sheet.tables?.filter(t => t.range && rangesIntersect(t.range, range))]);
 }
 
+function rememberCutSource(clipboard, sheet) {
+  cutSources.set(clipboard, { sheet, snapshot: cutSnapshot(sheet, clipboard.sourceRange) });
+}
 
+function prepareCutPaste(clipboard, targetRange, special, cells) {
+  if (clipboard.mode !== "cut") return true;
+  const source = cutSources.get(clipboard);
+  const sheet = state.model.sheets[clipboard.sourceSheetIndex];
+  const range = clipboard.sourceRange;
+  const stale = !source || source.sheet !== sheet || !range || source.snapshot !== cutSnapshot(sheet, range);
+  if (stale || (special && (!pasteSpecialModeWritesContent(special.mode) ||
+      special.operation !== "none" || special.skipBlanks))) {
+    // A stale clipboard may still supply a copy, never a deletion or
+    // an overlapping write to the changed source.
+    clipboard.mode = "copy";
+    cutSources.delete(clipboard);
+    clearPersistedInternalClipboard();
+    if (stale && range && (source?.sheet === activeSheet() || sheet === activeSheet()) && rangesIntersect(range, targetRange)) {
+      state.internalClipboard = null;
+      setStatus("切り取り元が変更されたため、貼り付けを中止しました。");
+      return false;
+    }
+    return true;
+  }
+  if (!ensureEditableRangeForProtection(sheet, range, "切り取り")) return false;
+  const destination = activeSheet();
+  const names = pasteSpecialModeWritesFormula(special?.mode ?? "all")
+    ? planMovedNames(state.model.definedNames, clipboard.sourceSheetIndex, state.activeSheetIndex, cells ?? clipboardCellEntries(clipboard))
+    : {};
+  if (names.conflict) {
+    const name = names.conflict;
+    const lang = document.documentElement.lang;
+    showMessageBox(lang.startsWith("zh")
+      ? `未移动单元格。目标工作表的局部名称“${name}”会覆盖同名的工作簿名称。请先重命名目标表中的局部名称。`
+      : lang.startsWith("en")
+        ? `Cells were not moved. Rename the local name “${name}” on the destination sheet first. It would override the workbook name used by the formula.`
+        : `セルを移動できません。移動先のシートの名前「${name}」が数式で使うブックの名前より優先されます。先に移動先のシートでこの名前を変更してください。`,
+      { title: "Cht WebSheet" });
+    return false;
+  }
+  source.localNames = names.locals;
+  const plan = planTableMove(sheet, destination, range, targetRange, special, table =>
+    isDeclaredTableRange(clipboard.sourceSheetIndex, table) ||
+    (sheet !== destination && state.model.sheets.some(s => s.tables?.some(t =>
+      t.pivotSource?.sourceTable && [table.name,table.displayName].includes(t.pivotSource.sourceTable)))));
+  if (plan === false) {
+    const lang = document.documentElement.lang;
+    showMessageBox(lang.startsWith("zh") ? "无法安全移动表格。请选中整张表，并粘贴到不与其他表重叠的区域。"
+      : lang.startsWith("en") ? "Cannot move this table safely. Select the entire table and a destination clear of other tables."
+      : "テーブルを安全に移動できません。テーブル全体と他のテーブルに重ならない貼り付け先を選択してください。",
+      { title: "Cht WebSheet" });
+    return false;
+  }
+  source.plan = plan;
+  return true;
+}
 
-function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetIndex = state.activeSheetIndex) {
+function cutPasteHistorySheetIndexes(clipboard, targetSheetIndex = state.activeSheetIndex) {
+  if (!isInternalCutClipboard(clipboard)) return [];
+  // A formula on a third sheet can follow a move. Keep all affected
+  // references and the source/destination in the same undo transaction.
+  return state.model.sheets.flatMap((sheet, index) =>
+    index === clipboard.sourceSheetIndex || index === targetSheetIndex ||
+    sheet.tables?.length || sheet.images?.some(image => image.chart || image.hyperlink) ||
+    sheet.deferredDataValidations?.length || sheet.excelConditions?.length ||
+    Object.values(sheet.cells || {}).some(cell => cell?.formula || cell?.validation || cell?.hyperlink || cell?.sparkline) ? [index] : []);
+}
+
+function applyClipboardTableEdit(clipboard, sheet, targetRange) {
+  // A whole table already owns its footprint. Running ordinary paste
+  // expansion here could rename its source headers or extend a neighbor.
+  if (cutSources.get(clipboard)?.plan) return { changed: false };
+  return applyTableRangeEditBehaviors(sheet, targetRange);
+}
+
+function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetIndex = state.activeSheetIndex, transpose = false) {
   if (!isInternalCutClipboard(clipboard)) return false;
   const sourceSheetIndex = Number(clipboard.sourceSheetIndex);
   const sourceSheet = state.model.sheets[sourceSheetIndex];
   const sourceRange = clipboard.sourceRange;
   const sameSheet = sourceSheetIndex === Number(targetSheetIndex);
+  const { plan, localNames } = cutSources.get(clipboard) || {};
+  const restoreLocks = retainRangeLocks(sourceSheet, sourceRange);
 
   sourceSheet.merges = (sourceSheet.merges || []).filter((merge) => {
     if (!rangesIntersect(merge, sourceRange)) return true;
@@ -3375,6 +3557,31 @@ function clearCutSourceAfterInternalPaste(clipboard, targetRange, targetSheetInd
     if (sameSheet && targetRange && isCellInRange(targetRange, row, col)) return;
     delete sourceSheet.cells[cellKey(row, col)];
   });
+  restoreLocks();
+  if (plan) {
+    for (let row = sourceRange.top; row <= sourceRange.bottom; row++) {
+      const model = sourceSheet.rows?.[row-1];
+      if (model?.filterHidden) setFilterHidden(model, false);
+    }
+    plan.apply(rangeToLabel);
+  }
+  applyWorkbookReferenceShiftForStructureChange({
+    targetSheetIndex: sourceSheetIndex,
+    move: {
+      tables: plan?.names,
+      localNames,
+      from: { ...sourceRange, sheetIndex: sourceSheetIndex },
+      to: { ...targetRange, sheetIndex: targetSheetIndex },
+      sourceName: sourceSheet.name,
+      targetName: state.model.sheets[targetSheetIndex].name,
+      transpose,
+    },
+  });
+  if (plan) {
+    if (!sameSheet) reapplyAutoFilter({ sheet:sourceSheet, sheetIndex:sourceSheetIndex, silent:true });
+    reapplyAutoFilter({ sheet:state.model.sheets[targetSheetIndex], sheetIndex:targetSheetIndex, silent:true });
+  }
+  cutSources.delete(clipboard);
   state.internalClipboard = null;
   clearPersistedInternalClipboard();
   return true;
@@ -3389,7 +3596,7 @@ function rangeToTsv(range) {
   for (let row = range.top; row <= range.bottom; row += 1) {
     const values = [];
     for (let col = range.left; col <= range.right; col += 1) {
-      values.push(String(getDisplayForCell(sheet, sheetId, row, col) ?? ""));
+      values.push(clipboardField(getDisplayForCell(sheet, sheetId, row, col)));
     }
     lines.push(values.join("\t"));
   }
@@ -3406,7 +3613,7 @@ function pasteTargetSizeForClipboard(clipboard, range, options = {}) {
   let targetRowCount = sourceRowCount;
   let targetColCount = sourceColCount;
   const canRepeat =
-    options.repeat !== false &&
+    clipboard.mode !== "cut" && options.repeat !== false &&
     !range?.fullRow &&
     !range?.fullColumn &&
     !clipboard?.merges?.length &&
@@ -3474,7 +3681,9 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
     { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left },
     { sheetIndex: state.activeSheetIndex, row: targetRows, col: targetCols },
   );
-  if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け")) return;
+  if (!ensureEditableRangeForProtection(sheet, targetRange, "貼り付け", pasteSpecialModeWritesContent(special.mode))) return;
+  if (special.operation !== "none" && pasteSpecialModeWritesContent(special.mode))
+    special.operands = snapshotPasteOperands(sheet, targetRange);
   const entriesByOffset = new Map();
   clipboardCellEntries(clipboard).forEach((sourceCell) => {
     entriesByOffset.set(cellKey(sourceCell.row, sourceCell.col), sourceCell);
@@ -3483,10 +3692,12 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
     assumeNonEmpty: pasteSpecialModeWritesContent(special.mode),
     assumeFormula: pasteSpecialModeWritesFormula(special.mode) && clipboardHasFormula(clipboard),
   });
+  if (!prepareCutPaste(clipboard, targetRange, special, entriesByOffset.values())) return;
   const cutSheetIndexes = cutPasteHistorySheetIndexes(clipboard, state.activeSheetIndex);
+  const namesBefore = cutSheetIndexes.length ? structuredClone(state.model.definedNames || []) : null;
   const usesSheetHistory = tableEditCandidate || special.mode === "columnWidths" || cutSheetIndexes.length;
   const sheetsBefore = tableEditCandidate
-    ? captureSheetsForHistory(state.model.sheets.map((_item, index) => index))
+    ? captureTableEditHistory()
     : cutSheetIndexes.length
       ? captureSheetsForHistory(cutSheetIndexes)
       : null;
@@ -3513,9 +3724,9 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
             pasteClipboardCellComments(sheet, row, col, sourceCell);
           } else if (special.mode === "validation") {
             pasteClipboardCellValidation(sheet, row, col, sourceCell);
-          } else if (special.mode === "allExceptBorders") {
+          } else if (special.mode === "allExceptBorders" && special.operation === "none") {
             pasteClipboardCellAllExceptBorders(sheet, row, col, sourceCell, clipboard, sourceOffset);
-          } else if (special.mode === "all" || special.mode === "allUsingSourceTheme") {
+          } else if (["all", "allUsingSourceTheme", "allExceptBorders"].includes(special.mode)) {
             pasteClipboardCellAllForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special);
           } else {
             pasteClipboardCellContentForSpecial(sheet, sheetId, row, col, clipboard, sourceCell, sourceOffset, special);
@@ -3524,8 +3735,8 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
         }
       }
     }
-    const tableEdit = applyTableRangeEditBehaviors(sheet, targetRange);
-    clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex);
+    const tableEdit = applyClipboardTableEdit(clipboard, sheet, targetRange);
+    clearCutSourceAfterInternalPaste(clipboard, targetRange, state.activeSheetIndex, special.transpose);
     state.hf = buildFormulaEngine(state.model);
     state.selected = { sheetIndex: state.activeSheetIndex, row: range.top, col: range.left };
     state.selectionRange = normalizeRange(state.selected, {
@@ -3543,6 +3754,7 @@ function pasteInternalClipboardSpecialAtRange(range, options = {}) {
     pushHistory(usesSheetHistory
       ? {
           sheetIndex: state.activeSheetIndex,
+          ...(namesBefore && { definedNamesBefore: namesBefore, definedNamesAfter: structuredClone(state.model.definedNames || []) }),
           ...(sheetsBefore?.length
             ? { sheetsBefore, sheetsAfter: captureSheetsForHistory(sheetsBefore.map((snapshot) => snapshot.index)) }
             : { sheetBefore, sheetAfter: captureSheetForHistory(sheet) }),
@@ -3588,6 +3800,7 @@ export {
   captureRangeForClipboard,
   clearCellEditDirectTyping,
   clearConsumedCutObjectClipboardLabel,
+  applyClipboardTableEdit,
   clearCutSourceAfterInternalPaste,
   clearSelectionAndStartEdit,
   clearWorkbookClipboardState,
@@ -3602,6 +3815,7 @@ export {
   copySelectedImages,
   copySelectedRange,
   cutPasteHistorySheetIndexes,
+  prepareCutPaste,
   cutSelectedImages,
   cutSelectedRange,
   cwsObjectPayloadMatchesObjectClipboard,

@@ -1,13 +1,36 @@
+import { filterFormulaMatrix, sortByFormulaMatrix, sortFormulaMatrix, uniqueFormulaMatrix } from "./array-records.js";
+import { reshapeArray, reshapeDimensions } from "./array-reshape.js";
+import { acceptsArguments, lambdaGrid, lexicalValue } from "./lexical.js";
+import { textPartResult, textSplitFormulaMatrix } from "./text-delimiters.js";
+import { concatenatePair, joinText, repeatText, scalarText, substituteText } from "./text-results.js";
+import { isExternalSheet, externalItem, externalRectangle } from "../workbook/excel-external-links.js";
+import { readSelection, classicLookup, hasLookupPattern, sortedMatch, tableLookup } from "./lookup.js";
+import { branchResult, conditionalResult } from "./conditional-arrays.js";
+import { databaseFunction } from "./database.js";
+import { separatedNumber } from "./numeric-text.js";
+import { observeFormulaIdentity, observeNamedReference, observeReference, referenceOwner } from "./calculation-state.js";
+import { FunctionArgumentType } from "hyperformula";
+import { protectionAt, hiddenFormula } from "../workbook/excel-style-state.js";
+import { computedPosition, graphRectangle, originOf, selectedReference, referencePosition, betweenReferences } from "./runtime-references.js";
+import { configureArithmetic, excelPower } from "./excel-arithmetic.js";
+import { formulaEngineDefinedNameAliases, indirectTableRange, validationDefinedName } from "../workbook/formulas-and-sheet-tabs.js";
+import { namedAddress, namedArea } from "./named-references.js";
+import { engineLiterals, indirectArea, matrixFunction } from "./reference-compiler.js";
+import { calculationError, referenceArgument, registerReferenceAggregates, statisticArgument, unwrapArgument } from "./excel-values.js";
+import { roundDisplayed } from "./display-precision.js";
+import { storedFormula } from "../workbook/cell-content.js";
+import {referenceAggregate} from "./visibility-aggregates.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   ArraySize,
+  EXCEL_MAX_COLS,
+  EXCEL_MAX_ROWS,
   CellError,
   ErrorType,
   FunctionPlugin,
   SimpleRangeValue,
   WEBSHEET_CONVERT_UNITS,
   WEBSHEET_FORMULA_NA_SENTINEL,
-  WEBSHEET_FORMULA_RANGE,
   WebSheetFormulaPlugin,
   state,
 } from "../../app-core.js";
@@ -17,14 +40,9 @@ import {
 } from "../data/forecast-and-statistics.js";
 import {
   decodeFormulaRangeForSheet,
-  formulaArgumentBoolean,
-  formulaArgumentNumber,
-  formulaRangeValueMatrix,
   formulaScalarValueForCell,
 } from "../editing/pointers-and-formula-evaluation.js";
 import {
-  textPartFormulaValue,
-  textSplitFormulaMatrix,
   webSheetFormulaAValues,
   webSheetFormulaAccrint,
   webSheetFormulaAccrintM,
@@ -34,17 +52,15 @@ import {
   webSheetFormulaAmorDegrc,
   webSheetFormulaAmorLinc,
   webSheetFormulaApplyLambda,
-  webSheetFormulaApproximateLookup,
+  webSheetFormulaLambdaSpec,
   webSheetFormulaArabic,
   webSheetFormulaArraySizeFromFirstArg,
   webSheetFormulaAstBooleanLiteral,
   webSheetFormulaAstNumberLiteral,
-  webSheetFormulaAstRuntimeMatrix,
-  webSheetFormulaAstRuntimeScalar,
   webSheetFormulaAstStaticMatrix,
   webSheetFormulaAstStringLiteral,
   webSheetFormulaAverageDeviation,
-  webSheetFormulaAverageIf,
+  webSheetFormulaConditionalAggregate,
   webSheetFormulaBase,
   webSheetFormulaBesselI,
   webSheetFormulaBesselJ,
@@ -68,8 +84,7 @@ import {
   webSheetFormulaChiSqTest,
   webSheetFormulaCombinationA,
   webSheetFormulaCombinationResult,
-  webSheetFormulaCompareForSort,
-  webSheetFormulaCompareValues,
+  webSheetFormulaExactMatch,
   webSheetFormulaComplex,
   webSheetFormulaComplexDivideValues,
   webSheetFormulaComplexText,
@@ -83,6 +98,7 @@ import {
   webSheetFormulaConvertUnitKey,
   webSheetFormulaCorrelation,
   webSheetFormulaCountBlank,
+  referenceDimensions,
   webSheetFormulaCoupDayBs,
   webSheetFormulaCoupDays,
   webSheetFormulaCoupDaysNc,
@@ -90,7 +106,6 @@ import {
   webSheetFormulaCoupNum,
   webSheetFormulaCoupPcd,
   webSheetFormulaCovariance,
-  webSheetFormulaDatabaseAggregate,
   webSheetFormulaDateParts,
   webSheetFormulaDateSerial,
   webSheetFormulaDateValue,
@@ -112,7 +127,6 @@ import {
   webSheetFormulaFTest,
   webSheetFormulaFactorial,
   webSheetFormulaFactorialResult,
-  webSheetFormulaFlattenValues,
   webSheetFormulaFloorMath,
   webSheetFormulaFloorPrecise,
   webSheetFormulaFormatFixed,
@@ -132,9 +146,10 @@ import {
   webSheetFormulaInfoN,
   webSheetFormulaIntrate,
   webSheetFormulaInverseStandardNormal,
+  webSheetFormulaCumulativePayment,
   webSheetFormulaIpmt,
   webSheetFormulaIrr,
-  webSheetFormulaIsEmptyValue,
+  webSheetFormulaIsBlankCell,
   webSheetFormulaIsoWeeknumValue,
   webSheetFormulaIspmt,
   webSheetFormulaKurt,
@@ -145,7 +160,6 @@ import {
   webSheetFormulaLogGammaPositive,
   webSheetFormulaLogNormDist,
   webSheetFormulaLogNormInv,
-  webSheetFormulaLookupEntries,
   webSheetFormulaLookupMatchIndex,
   webSheetFormulaMakeArraySize,
   webSheetFormulaMatrix,
@@ -169,6 +183,7 @@ import {
   webSheetFormulaNpv,
   webSheetFormulaNumber,
   webSheetFormulaNumericValues,
+  webSheetFormulaMedian,
   webSheetFormulaPayment,
   webSheetFormulaPduration,
   webSheetFormulaPercentRank,
@@ -194,7 +209,6 @@ import {
   webSheetFormulaRoman,
   webSheetFormulaRoundAwayToParity,
   webSheetFormulaRoundToDecimals,
-  webSheetFormulaRowKey,
   webSheetFormulaRri,
   webSheetFormulaScalar,
   webSheetFormulaSecurityDuration,
@@ -210,7 +224,6 @@ import {
   webSheetFormulaStudentTDistTwoTail,
   webSheetFormulaStudentTInv,
   webSheetFormulaStudentTPdf,
-  webSheetFormulaSumIf,
   webSheetFormulaSumPairwiseSquares,
   webSheetFormulaSumProduct,
   webSheetFormulaSyd,
@@ -231,7 +244,8 @@ import {
   webSheetFormulaWorkbookFileName,
   webSheetFormulaWorkday,
   webSheetFormulaXirr,
-  webSheetFormulaXlookupResult,
+  xlookupSelection,
+  xlookupAxis,
   webSheetFormulaXnpv,
   webSheetFormulaYearFrac,
   webSheetFormulaYieldDisc,
@@ -243,79 +257,171 @@ import {
 } from "../ui/annotations-and-cell-format.js";
 import {
   columnName,
+  decodeRange,
   columnWidthToPixels,
 } from "../ui/help-and-utilities.js";
 import {
   chooseColsFormulaMatrix,
   chooseRowsFormulaMatrix,
-  dropFormulaMatrix,
+  formatFormulaNumber,
   excelDatedif,
-  expandFormulaMatrix,
-  filterFormulaMatrix,
   getSheetId,
   hstackFormulaMatrices,
   sequenceFormulaMatrix,
-  sortByFormulaMatrix,
-  takeFormulaMatrix,
   tocolFormulaMatrix,
   torowFormulaMatrix,
   vstackFormulaMatrices,
-  wrapColsFormulaMatrix,
-  wrapRowsFormulaMatrix,
 } from "../workbook/saving-and-export.js";
+
+export function registerExcelMatch(engine) {
+  registerReferenceAggregates(engine);
+  const Lookup = engine.getFunctionPlugin("MATCH");
+  class ExcelMatch extends Lookup {
+    // Registration requires an own method. Reuse native argument coercion.
+    match(ast, context) {
+      return super.match(ast, context);
+    }
+
+    vlookup(ast, context) {
+      return tableLookup(this, ast, context, false);
+    }
+
+    hlookup(ast, context) {
+      return tableLookup(this, ast, context, true);
+    }
+
+    doMatch(key, range, type) {
+      if (type === 1 || type === -1) return sortedMatch(key, range, type === -1);
+      if (type !== 0 || !hasLookupPattern(key)) return super.doMatch(key, range, type);
+      if (range.width() > 1 && range.height() > 1) return webSheetFormulaError(ErrorType.NA);
+      const match = webSheetFormulaLookupMatchIndex(key, range, 2, 1);
+      return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
+    }
+  }
+  for (const name of ["MATCH", "VLOOKUP", "HLOOKUP"]) engine.registerFunction(name, ExcelMatch);
+  const Calendar = engine.getFunctionPlugin("YEAR");
+  class ExcelCalendar extends Calendar {}
+  for (const method of ["year", "month", "day"]) {
+    const name = method.toUpperCase();
+    ExcelCalendar.prototype[method] = function (ast, context) {
+      // Let the calendar parser handle localized text before numeric coercion.
+      const metadata = { ...this.metadata(name), parameters: [{ argumentType: FunctionArgumentType.SCALAR }] };
+      return this.runFunction(ast.args, context, metadata, (value) => {
+        const mac = state.model?.workbookProperties?.date1904;
+        const serial = webSheetFormulaDateSerial(value);
+        if (serial instanceof CellError) return serial;
+        const day =
+          serial < 1 && !mac
+            ? { year: 1900, month: 1, day: 0 }
+            : this.dateTimeHelper.numberToSimpleDate(serial);
+        return day[method];
+      });
+    };
+    engine.registerFunction(name, ExcelCalendar);
+  }
+}
+
+// Each rebuilt graph has its own sheet order, table geometry and names.
+const indirectNames = new WeakMap();
+
 function createWebSheetFormulaPluginClass() {
   return class WebSheetFormulaPlugin extends FunctionPlugin {
-  textjoin(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTJOIN"), (delimiter, ignoreEmpty, ...items) => {
-      const parts = [];
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          if (ignoreEmpty && text === "") continue;
-          parts.push(text);
+  // A sheet with one occupied row or column gives whole-axis references
+  // a physical 1x1 extent. Keep the range until the consumer chooses how
+  // to handle blanks, rather than losing its bounds to scalar coercion.
+  evaluateAst(node, context) {
+    const base = unwrapArgument(node);
+    if (base?.type === "ROW_RANGE" || base?.type === "COLUMN_RANGE")
+      return this.interpreter.evaluateAstWithoutPostprocessing(base, context);
+    return super.evaluateAst(node, context);
+  }
+
+  constructor(interpreter) {
+    super(interpreter);
+    configureArithmetic(this.arithmeticHelper);
+    // Keep both operands typed until the workbook's & operator runs.
+    interpreter.concatOp = concatenatePair;
+  }
+  coerceToType(value, parameter, state) {
+    if (parameter.argumentType === FunctionArgumentType.STRING && typeof (value?.val ?? value) === "number")
+      return scalarText(value);
+    return super.coerceToType(value, parameter, state);
+  }
+
+  // Apply reference semantics before HyperFormula can unwrap or propagate
+  // a single-cell error. Rates, guesses and other scalar parameters keep
+  // the engine's normal argument validation and coercion.
+  evaluateArguments(args, state, metadata) {
+    // Some legacy Excel functions map arrays of values but reject a
+    // multi-cell reference. Unary +, for example, materializes its values.
+    if (metadata.requiresArrayValues) {
+      return super.evaluateArguments(args, state, metadata).map(([value, ignored]) =>
+        value instanceof SimpleRangeValue && value.range && (value.height() > 1 || value.width() > 1)
+          ? [webSheetFormulaError(ErrorType.VALUE), ignored]
+          : [value, ignored]);
+    }
+    const start = metadata.referenceStart;
+    const lookup = metadata.method === "xlookup";
+    if (start == null && !lookup &&
+        (metadata.expandRanges || !args.some(node => unwrapArgument(node)?.procedureName === "XLOOKUP")))
+      return super.evaluateArguments(args, state, metadata);
+    const params = this.buildMetadataForEachArgumentValue(args.length, metadata);
+    return args.map((node, index) => {
+      const statistic = start != null && index >= start;
+      const asRange = params[index]?.argumentType === FunctionArgumentType.RANGE;
+      // Keep a real one-cell return range through reference validation.
+      // Its contents can be an error, but a missing sheet must still fail.
+      if (lookup && index === 2) {
+        const source = unwrapArgument(node);
+        if (source?.type === "CELL_REFERENCE" || source?.type === "CELL_RANGE") {
+          const range = source.type === "CELL_RANGE" ? source
+            : { type: "CELL_RANGE", start: source.reference, end: source.reference };
+          return [this.interpreter.evaluateAstWithoutPostprocessing(range, state), false];
         }
       }
-      return parts.join(String(delimiter ?? ""));
+      const value = statistic || asRange ? referenceArgument(this, node, state) : this.evaluateAst(node, state);
+      return [statistic ? statisticArgument(node, value) : value, false];
     });
+  }
+
+  statistic(ast, state, name, compute, referenceStart = 0) {
+    return this.runFunction(ast.args, state, { ...this.metadata(name), referenceStart }, compute);
+  }
+
+  modeValues(ast, state) {
+    return webSheetFormulaNumericValues(ast.args.map((arg) => statisticArgument(arg, referenceArgument(this, arg, state))));
+  }
+
+  referenceValue(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("CWSREFERENCE"), (value) =>
+      webSheetFormulaIsBlankCell(value) ? 0 : value);
+  }
+
+  displayPrecision(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("CWSDISPLAYPRECISION"), roundDisplayed);
+  }
+
+  text(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("TEXT"), formatFormulaNumber);
+  }
+
+  textjoin(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("TEXTJOIN"), (delimiter, ignoreEmpty, ...items) =>
+      joinText(delimiter, ignoreEmpty, items, referenceDimensions));
   }
 
   concat(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CONCAT"), (...items) => {
-      let output = "";
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          output += text;
-        }
-      }
-      return output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CONCAT"), (...items) =>
+      joinText("", true, items, referenceDimensions));
   }
 
   concatenate(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CONCATENATE"), (...items) => {
-      let output = "";
-      for (const item of items) {
-        for (const value of webSheetFormulaFlattenValues(item)) {
-          const text = webSheetFormulaText(value);
-          if (text instanceof CellError) return text;
-          output += text;
-        }
-      }
-      return output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CONCATENATE"), (...items) =>
+      joinText("", true, items, referenceDimensions));
   }
 
-  replaceText(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("REPLACE"), (oldText, startNum, numChars, newText) => {
-      const source = String(oldText ?? "");
-      const start = Math.trunc(Number(startNum));
-      const count = Math.trunc(Number(numChars));
-      if (!Number.isFinite(start) || !Number.isFinite(count) || start < 1 || count < 0) return webSheetFormulaError(ErrorType.VALUE);
-      return `${source.slice(0, start - 1)}${String(newText ?? "")}${source.slice(start - 1 + count)}`;
-    });
+  substituteText(ast, state) {
+    return this.runFunction(ast.args, state, this.metadata("SUBSTITUTE"), substituteText);
   }
 
   proper(ast, state) {
@@ -349,78 +455,105 @@ function createWebSheetFormulaPluginClass() {
   }
 
   rept(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("REPT"), (text, numberTimes) => {
-      const count = Math.trunc(Number(numberTimes));
-      if (!Number.isFinite(count) || count < 0) return webSheetFormulaError(ErrorType.VALUE);
-      const output = String(text ?? "").repeat(count);
-      return output.length > 32767 ? webSheetFormulaError(ErrorType.VALUE) : output;
-    });
+    return this.runFunction(ast.args, state, this.metadata("REPT"), repeatText);
   }
 
   textsplit(ast, state) {
-    const text = webSheetFormulaAstRuntimeScalar(ast.args?.[0], state, this, "");
-    const colDelimiter = webSheetFormulaAstRuntimeMatrix(ast.args?.[1], state, this, [[""]]);
-    const rowDelimiter = ast.args?.[2]?.type === "EMPTY" ? undefined : webSheetFormulaAstRuntimeMatrix(ast.args?.[2], state, this, undefined);
-    const ignoreEmpty = formulaArgumentBoolean(webSheetFormulaAstRuntimeScalar(ast.args?.[3], state, this, false), false);
-    const matchMode = Math.trunc(formulaArgumentNumber(webSheetFormulaAstRuntimeScalar(ast.args?.[4], state, this, 0), 0));
-    const padWith = ast.args?.[5]?.type === "EMPTY" ? WEBSHEET_FORMULA_NA_SENTINEL : webSheetFormulaAstRuntimeScalar(ast.args?.[5], state, this, WEBSHEET_FORMULA_NA_SENTINEL);
-    return SimpleRangeValue.onlyValues(textSplitFormulaMatrix(text, colDelimiter, rowDelimiter, ignoreEmpty, matchMode, padWith));
+    if (ast.args.length < 2 || ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
+    const args = ast.args.map((node, index) => {
+      if (node.type === "EMPTY") return undefined;
+      // Preserve even a 1x1 array from TAKE, CHOOSECOLS or a spill.
+      // A plain cell or an INDEX scalar still splits into every field.
+      const arg = unwrapArgument(node);
+      if (
+        index === 0 &&
+        (arg.type === "ARRAY" || matrixFunction(arg.procedureName) || arg.procedureName === "CWSSPILL")
+      ) return this.interpreter.evaluateAstWithoutPostprocessing(arg, state);
+      return this.evaluateAst(node, state);
+    });
+    const matrix = textSplitFormulaMatrix(...args);
+    // A failed split is a scalar error. ROWS and COLUMNS must not see
+    // a successful single-cell array and silently return 1.
+    if (matrix.length === 1 && matrix[0].length === 1 && matrix[0][0] instanceof CellError)
+      return matrix[0][0];
+    return SimpleRangeValue.onlyValues(matrix);
   }
 
   textsplitArraySize(ast, state) {
+    const source = unwrapArgument(ast.args?.[0]);
+    if (source?.type === "ARRAY") return new ArraySize(source.args[0].length, source.args.length);
     const text = webSheetFormulaAstStringLiteral(ast.args?.[0]);
-    const colDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[1]) || [[webSheetFormulaAstStringLiteral(ast.args?.[1])]];
-    const rowDelimiter = ast.args?.[2]?.type === "EMPTY" ? undefined : (webSheetFormulaAstStaticMatrix(ast.args?.[2]) || [[webSheetFormulaAstStringLiteral(ast.args?.[2])]]);
+    const colDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[1]) ?? undefined;
+    const rowDelimiter = webSheetFormulaAstStaticMatrix(ast.args?.[2]) ?? undefined;
     const ignoreEmpty = webSheetFormulaAstBooleanLiteral(ast.args?.[3], false);
-    if (!text || !colDelimiter) return new ArraySize(1, 1);
+    if (!text || (!colDelimiter && !rowDelimiter)) return new ArraySize(1, 1);
     const matrix = textSplitFormulaMatrix(text, colDelimiter, rowDelimiter, ignoreEmpty, webSheetFormulaAstNumberLiteral(ast.args?.[4], 0), "");
     const { height, width } = webSheetFormulaMatrixDimensions(matrix);
     return new ArraySize(Math.max(1, width), Math.max(1, height));
   }
 
-  textbefore(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTBEFORE"), (text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound) =>
-      textPartFormulaValue(text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound, false),
+  textPart(ast, state, after) {
+    if (ast.args.length < 2 || ast.args.length > 6) return webSheetFormulaError(ErrorType.VALUE);
+    const { parameters } = this.metadata(after ? "TEXTAFTER" : "TEXTBEFORE");
+    const args = ast.args.slice(0, 5).map((node, i) =>
+      node.type === "EMPTY" ? parameters[i].defaultValue ?? "" : this.evaluateAst(node, state));
+    const fallback = ast.args[5];
+    return textPartResult(
+      args,
+      after,
+      (value, i) => this.coerceToType(value, parameters[i], state),
+      fallback && fallback.type !== "EMPTY" ? () => this.evaluateAst(fallback, state) : undefined,
     );
+  }
+
+  textbefore(ast, state) {
+    return this.textPart(ast, state, false);
   }
 
   textafter(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TEXTAFTER"), (text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound) =>
-      textPartFormulaValue(text, delimiter, instanceNum, matchMode, matchEnd, ifNotFound, true),
-    );
+    return this.textPart(ast, state, true);
   }
 
-  aggregate(ast, state) {
-    if ((ast.args || []).length < 3) return webSheetFormulaError(ErrorType.NA);
-    const evaluatedArgs = ast.args.map((arg) => this.evaluateAst(arg, state));
-    const scalarValue = (value) => value instanceof SimpleRangeValue ? value.valuesFromTopLeftCorner()[0] : value;
-    const functionNum = webSheetFormulaNumber(scalarValue(evaluatedArgs[0]));
-    if (functionNum instanceof CellError) return functionNum;
-    const options = webSheetFormulaNumber(scalarValue(evaluatedArgs[1]));
-    if (options instanceof CellError) return options;
-    return webSheetFormulaAggregate(functionNum, options, evaluatedArgs.slice(2));
+  subtotal(ast, context) {
+    return referenceAggregate(this, ast, context, state.model, true, webSheetFormulaAggregate, webSheetFormulaRawValue);
   }
 
-  ifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("IFS"), (...args) => {
-      for (let index = 0; index < args.length; index += 2) {
-        if (args[index]) return args[index + 1];
+  aggregate(ast, context) {
+    return referenceAggregate(this, ast, context, state.model, false, webSheetFormulaAggregate, webSheetFormulaRawValue);
+  }
+
+  ifs(ast, state, mode = "return") {
+    const args = ast.args;
+    if (!args.length || args.length % 2) return webSheetFormulaError(ErrorType.NA);
+    const predicate = { parameters: [this.metadata("IFS").parameters[0]] };
+    const evaluate = i => i % 2
+      ? this.evaluateAst(args[i], state)
+      : this.runFunction([args[i]], state, predicate, value => value);
+    return branchResult(state, args, evaluate, (get, select) => {
+      for (let i = 0; i < args.length; i += 2) {
+        const match = get(i);
+        if (match instanceof CellError) return match;
+        if (match) return select(i + 1);
       }
       return webSheetFormulaError(ErrorType.NA);
-    });
+    }, i => lexicalValue(args[i], state, this, mode), mode);
   }
 
-  switchFunction(ast, state) {
+  switchFunction(ast, state, mode = "return") {
     const args = ast.args || [];
     if (args.length < 3) return webSheetFormulaError(ErrorType.NA);
-    const expression = this.evaluateAst(args[0], state);
-    const hasDefault = (args.length - 1) % 2 === 1;
-    const pairEnd = hasDefault ? args.length - 1 : args.length;
-    for (let index = 1; index < pairEnd; index += 2) {
-      const candidate = this.evaluateAst(args[index], state);
-      if (webSheetFormulaCompareValues(expression, candidate) === 0) return this.evaluateAst(args[index + 1], state);
-    }
-    return hasDefault ? this.evaluateAst(args[args.length - 1], state) : webSheetFormulaError(ErrorType.NA);
+    const hasDefault = args.length % 2 === 0;
+    const end = hasDefault ? args.length - 1 : args.length;
+    return branchResult(state, args, i => this.evaluateAst(args[i], state), (get, select) => {
+      const expression = get(0);
+      if (expression instanceof CellError) return expression;
+      for (let i = 1; i < end; i += 2) {
+        const match = webSheetFormulaExactMatch(expression, get(i));
+        if (match instanceof CellError) return match;
+        if (match) return select(i + 1);
+      }
+      return hasDefault ? select(end) : webSheetFormulaError(ErrorType.NA);
+    }, i => lexicalValue(args[i], state, this, mode), mode);
   }
 
   xor(ast, state) {
@@ -429,18 +562,20 @@ function createWebSheetFormulaPluginClass() {
     );
   }
 
-  letFunction(ast, state) {
+  letFunction(ast, state, mode = "return") {
     const args = ast.args || [];
     if (args.length < 3 || args.length % 2 === 0) return webSheetFormulaError(ErrorType.VALUE);
-    const env = new Map();
+    const env = new Map(ast.scope);
+    const local = new Set();
     for (let index = 0; index < args.length - 1; index += 2) {
       const name = webSheetFormulaLetName(args[index]);
-      if (!name) return webSheetFormulaError(ErrorType.VALUE);
-      const value = webSheetFormulaLetAstValue(args[index + 1], state, this, env);
+      if (!name || local.has(name)) return webSheetFormulaError(ErrorType.VALUE);
+      local.add(name);
+      const value = webSheetFormulaLetAstValue(args[index + 1], state, this, env, "binding");
       if (value instanceof CellError) return value;
-      env.set(name, value);
+      env.set(name, value?.procedureName === 'LAMBDA' ? {...value, self:name} : value);
     }
-    return webSheetFormulaLetAstValue(args[args.length - 1], state, this, env);
+    return webSheetFormulaLetAstValue(args[args.length - 1], state, this, env, mode);
   }
 
   lambda() {
@@ -452,54 +587,72 @@ function createWebSheetFormulaPluginClass() {
   }
 
   countblank(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTBLANK"), (range) => webSheetFormulaCountBlank(range));
+    const result = this.runFunction(ast.args, state, this.metadata("COUNTBLANK"), webSheetFormulaCountBlank);
+    // A 1x1 range can be unwrapped into its error value. Count a genuine
+    // error cell as occupied, but propagate a failed or unavailable lookup.
+    if (!(result instanceof CellError) || ast.args.length !== 1) return result;
+    const at = referencePosition(this, ast.args[0], state);
+    if (!at || at instanceof CellError || (at.height ?? 1) !== 1 || (at.width ?? 1) !== 1) return result;
+    if (isExternalSheet(at.sheet)) return externalItem(at)?.error ? 0 : result;
+    if (!this.dependencyGraph.sheetMapping.hasSheetWithId(at.sheet, { includePlaceholders: false })) return result;
+    return this.dependencyGraph.getCellValue(at) instanceof CellError ? 0 : result;
   }
 
   countif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTIF"), (range, criteria) => {
-      const values = webSheetFormulaConditionalValues(range, [range, criteria], { numericOnly: false });
-      return values instanceof CellError ? values : values.length;
+    return conditionalResult(this, ast.args, state, "COUNTIF", (range, criteria) => {
+      return webSheetFormulaConditionalValues(range, [range, criteria], { countOnly: true });
     });
   }
 
   countifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COUNTIFS"), (...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "COUNTIFS", (...criteriaArgs) => {
       const firstRange = criteriaArgs[0];
-      const values = webSheetFormulaConditionalValues(firstRange, criteriaArgs, { numericOnly: false });
-      return values instanceof CellError ? values : values.length;
+      return webSheetFormulaConditionalValues(firstRange, criteriaArgs, { countOnly: true });
+    });
+  }
+
+  conditionalAggregate(ast, state, name, average, multiple) {
+    // A computed anchor loses its address when HF unwraps a 1x1 range.
+    // Evaluate it once with the actual criteria shape instead.
+    const anchor = !multiple && ast.args.length === 3 ? ast.args[2] : null;
+    const computed = computedPosition(anchor);
+    const nodes = computed ? ast.args.slice(0, 2) : ast.args;
+    return conditionalResult(this, nodes, state, name, (range, ...args) => {
+      if (multiple) return webSheetFormulaConditionalAggregate(range, args, average);
+      const [criteria, amount] = args;
+      let target = amount === WEBSHEET_FORMULA_NA_SENTINEL ? range : amount;
+      if (computed) {
+        const start = referencePosition(this, anchor, state);
+        if (start instanceof CellError) return start;
+        target = graphRectangle(this, state, start, range.height(), range.width(), range);
+        if (target instanceof CellError) return target;
+      } else if (anchor && (range.height() !== (target?.height?.() ?? 1) ||
+                            range.width() !== (target?.width?.() ?? 1))) {
+        const start = originOf(anchor, state);
+        if (start) target = graphRectangle(this, state, start, range.height(), range.width(), range);
+      }
+      return webSheetFormulaConditionalAggregate(target, [range, criteria], average, true);
     });
   }
 
   sumif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMIF"), (range, criteria, sumRange) =>
-      webSheetFormulaSumIf(range, criteria, sumRange === WEBSHEET_FORMULA_NA_SENTINEL ? range : sumRange),
-    );
+    return this.conditionalAggregate(ast, state, "SUMIF", false, false);
   }
 
   sumifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMIFS"), (sumRange, ...criteriaArgs) => {
-      const values = webSheetFormulaConditionalValues(sumRange, criteriaArgs);
-      return values instanceof CellError ? values : values.reduce((sum, value) => sum + value, 0);
-    });
+    return this.conditionalAggregate(ast, state, "SUMIFS", false, true);
   }
 
   averageif(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEIF"), (range, criteria, averageRange) =>
-      webSheetFormulaAverageIf(range, criteria, averageRange === WEBSHEET_FORMULA_NA_SENTINEL ? range : averageRange),
-    );
+    return this.conditionalAggregate(ast, state, "AVERAGEIF", true, false);
   }
 
   averageifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEIFS"), (averageRange, ...criteriaArgs) => {
-      const matched = webSheetFormulaConditionalValues(averageRange, criteriaArgs);
-      if (matched instanceof CellError) return matched;
-      if (!matched.length) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
-      return matched.reduce((sum, value) => sum + value, 0) / matched.length;
-    });
+    return this.conditionalAggregate(ast, state, "AVERAGEIFS", true, true);
   }
 
   averagea(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVERAGEA"), (...args) => {
+    return this.statistic(ast, state, "AVERAGEA", (...args) => {
       const values = webSheetFormulaAValues(args);
       if (values instanceof CellError) return values;
       return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : webSheetFormulaError(ErrorType.DIV_BY_ZERO);
@@ -507,65 +660,77 @@ function createWebSheetFormulaPluginClass() {
   }
 
   maxa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MAXA"), (...args) => {
+    return this.statistic(ast, state, "MAXA", (...args) => {
       const values = webSheetFormulaAValues(args);
       return values instanceof CellError ? values : values.length ? Math.max(...values) : 0;
     });
   }
 
   mina(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MINA"), (...args) => {
+    return this.statistic(ast, state, "MINA", (...args) => {
       const values = webSheetFormulaAValues(args);
       return values instanceof CellError ? values : values.length ? Math.min(...values) : 0;
     });
   }
 
+  median(ast, state) {
+    return this.statistic(ast, state, "MEDIAN", (...args) => {
+      const values = webSheetFormulaNumericValues(args);
+      return values instanceof CellError ? values : webSheetFormulaMedian(values);
+    });
+  }
+
+  numericStatistic(ast, state, name, compute, sample) {
+    return this.statistic(ast, state, name, (...args) =>
+      compute(args, sample));
+  }
+
   stdevS(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV.S"), (...args) => webSheetFormulaStdevFromArgs(args, true));
+    return this.numericStatistic(ast, state, "STDEV.S", webSheetFormulaStdevFromArgs, true);
   }
 
   stdevP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV.P"), (...args) => webSheetFormulaStdevFromArgs(args, false));
+    return this.numericStatistic(ast, state, "STDEV.P", webSheetFormulaStdevFromArgs, false);
   }
 
   stdev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEV"), (...args) => webSheetFormulaStdevFromArgs(args, true));
+    return this.numericStatistic(ast, state, "STDEV", webSheetFormulaStdevFromArgs, true);
   }
 
   stdevp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVP"), (...args) => webSheetFormulaStdevFromArgs(args, false));
+    return this.numericStatistic(ast, state, "STDEVP", webSheetFormulaStdevFromArgs, false);
   }
 
   stdeva(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVA"), (...args) => webSheetFormulaStdevFromArgs(args, true, true));
+    return this.statistic(ast, state, "STDEVA", (...args) => webSheetFormulaStdevFromArgs(args, true, true));
   }
 
   stdevpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("STDEVPA"), (...args) => webSheetFormulaStdevFromArgs(args, false, true));
+    return this.statistic(ast, state, "STDEVPA", (...args) => webSheetFormulaStdevFromArgs(args, false, true));
   }
 
   varS(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR.S"), (...args) => webSheetFormulaVarianceFromArgs(args, true));
+    return this.numericStatistic(ast, state, "VAR.S", webSheetFormulaVarianceFromArgs, true);
   }
 
   varP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR.P"), (...args) => webSheetFormulaVarianceFromArgs(args, false));
+    return this.numericStatistic(ast, state, "VAR.P", webSheetFormulaVarianceFromArgs, false);
   }
 
   varLegacy(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VAR"), (...args) => webSheetFormulaVarianceFromArgs(args, true));
+    return this.numericStatistic(ast, state, "VAR", webSheetFormulaVarianceFromArgs, true);
   }
 
   varp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARP"), (...args) => webSheetFormulaVarianceFromArgs(args, false));
+    return this.numericStatistic(ast, state, "VARP", webSheetFormulaVarianceFromArgs, false);
   }
 
   vara(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARA"), (...args) => webSheetFormulaVarianceFromArgs(args, true, true));
+    return this.statistic(ast, state, "VARA", (...args) => webSheetFormulaVarianceFromArgs(args, true, true));
   }
 
   varpa(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VARPA"), (...args) => webSheetFormulaVarianceFromArgs(args, false, true));
+    return this.statistic(ast, state, "VARPA", (...args) => webSheetFormulaVarianceFromArgs(args, false, true));
   }
 
   correl(ast, state) {
@@ -592,28 +757,28 @@ function createWebSheetFormulaPluginClass() {
   }
 
   avedev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("AVEDEV"), (...args) => {
+    return this.statistic(ast, state, "AVEDEV", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaAverageDeviation(values);
     });
   }
 
   devsq(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DEVSQ"), (...args) => {
+    return this.statistic(ast, state, "DEVSQ", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaDevSq(values);
     });
   }
 
   geomean(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("GEOMEAN"), (...args) => {
+    return this.statistic(ast, state, "GEOMEAN", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaGeoMean(values);
     });
   }
 
   harmean(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("HARMEAN"), (...args) => {
+    return this.statistic(ast, state, "HARMEAN", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaHarMean(values);
     });
@@ -635,14 +800,14 @@ function createWebSheetFormulaPluginClass() {
   }
 
   skew(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SKEW"), (...args) => {
+    return this.statistic(ast, state, "SKEW", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaSkew(values, false);
     });
   }
 
   skewP(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SKEW.P"), (...args) => {
+    return this.statistic(ast, state, "SKEW.P", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaSkew(values, true);
     });
@@ -1119,10 +1284,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   power(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("POWER"), (number, power) => {
-      const result = number ** power;
-      return Number.isFinite(result) ? result : webSheetFormulaError(ErrorType.NUM);
-    });
+    return this.runFunction(ast.args, state, this.metadata("POWER"), excelPower);
   }
 
   sqrt(ast, state) {
@@ -1146,7 +1308,8 @@ function createWebSheetFormulaPluginClass() {
   log(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("LOG"), (number, base) => {
       const normalizedBase = base === WEBSHEET_FORMULA_NA_SENTINEL ? 10 : base;
-      if (number <= 0 || normalizedBase <= 0 || normalizedBase === 1) return webSheetFormulaError(ErrorType.NUM);
+      if (number <= 0 || normalizedBase <= 0) return webSheetFormulaError(ErrorType.NUM);
+      if (normalizedBase === 1) return webSheetFormulaError(ErrorType.DIV_BY_ZERO);
       return Math.log(number) / Math.log(normalizedBase);
     });
   }
@@ -1333,8 +1496,8 @@ function createWebSheetFormulaPluginClass() {
   }
 
   sumsq(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SUMSQ"), (...args) => {
-      const values = webSheetFormulaNumericValues(args);
+    return this.statistic(ast, state, "SUMSQ", (...args) => {
+      const values = webSheetFormulaNumericValues(args, { ignoreReferenceErrors: true });
       return values instanceof CellError ? values : values.reduce((sum, value) => sum + value * value, 0);
     });
   }
@@ -1372,28 +1535,28 @@ function createWebSheetFormulaPluginClass() {
   }
 
   maxifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MAXIFS"), (maxRange, ...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "MAXIFS", (maxRange, ...criteriaArgs) => {
       const matched = webSheetFormulaConditionalValues(maxRange, criteriaArgs);
       return matched instanceof CellError ? matched : matched.length ? Math.max(...matched) : 0;
     });
   }
 
   minifs(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MINIFS"), (minRange, ...criteriaArgs) => {
+    return conditionalResult(this, ast.args, state, "MINIFS", (minRange, ...criteriaArgs) => {
       const matched = webSheetFormulaConditionalValues(minRange, criteriaArgs);
       return matched instanceof CellError ? matched : matched.length ? Math.min(...matched) : 0;
     });
   }
 
   modeSngl(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("MODE.SNGL"), (...args) => {
+    return this.statistic(ast, state, "MODE.SNGL", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaModeSnglValue(values);
     });
   }
 
   modeMult(ast, state) {
-    const values = webSheetFormulaNumericValues((ast.args || []).map((arg) => this.evaluateAst(arg, state)));
+    const values = this.modeValues(ast, state);
     if (values instanceof CellError) return values;
     const modes = webSheetFormulaModeMultValues(values);
     return modes instanceof CellError ? modes : SimpleRangeValue.onlyValues(modes.map((value) => [value]));
@@ -1401,7 +1564,7 @@ function createWebSheetFormulaPluginClass() {
 
   modeMultArraySize(ast, state) {
     try {
-      const values = webSheetFormulaNumericValues((ast.args || []).map((arg) => this.evaluateAst(arg, state)));
+      const values = this.modeValues(ast, state);
       const modes = values instanceof CellError ? [] : webSheetFormulaModeMultValues(values);
       if (Array.isArray(modes) && modes.length) return new ArraySize(1, modes.length);
     } catch {
@@ -1413,7 +1576,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   kurt(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("KURT"), (...args) => {
+    return this.statistic(ast, state, "KURT", (...args) => {
       const values = webSheetFormulaNumericValues(args);
       return values instanceof CellError ? values : webSheetFormulaKurt(values);
     });
@@ -1565,7 +1728,7 @@ function createWebSheetFormulaPluginClass() {
   forecastLinear(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("FORECAST.LINEAR"), (x, knownY, knownX) => {
       const regression = webSheetFormulaRegression(knownY, knownX);
-      return regression instanceof CellError ? regression : regression.intercept + regression.slope * x;
+      return regression instanceof CellError ? regression : regression.predict(x);
     });
   }
 
@@ -1585,15 +1748,7 @@ function createWebSheetFormulaPluginClass() {
 
   numbervalue(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("NUMBERVALUE"), (text, decimalSeparator, groupSeparator) => {
-      let source = String(text ?? "").trim();
-      const percentCount = (source.match(/%/g) || []).length;
-      source = source.replace(/%/g, "");
-      const group = String(groupSeparator || ",");
-      if (group) source = source.split(group).join("");
-      const decimal = String(decimalSeparator || ".");
-      if (decimal && decimal !== ".") source = source.replace(decimal, ".");
-      const number = Number(source);
-      return Number.isFinite(number) ? number / (100 ** percentCount) : webSheetFormulaError(ErrorType.VALUE);
+      return separatedNumber(text, decimalSeparator, groupSeparator) ?? webSheetFormulaError(ErrorType.VALUE);
     });
   }
 
@@ -1616,7 +1771,7 @@ function createWebSheetFormulaPluginClass() {
 
   isblank(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("ISBLANK"), (value) =>
-      webSheetFormulaIsEmptyValue(webSheetFormulaRawValue(webSheetFormulaScalar(value))),
+      webSheetFormulaIsBlankCell(webSheetFormulaRawValue(webSheetFormulaScalar(value))),
     );
   }
 
@@ -1689,22 +1844,50 @@ function createWebSheetFormulaPluginClass() {
     });
   }
 
+  // Metadata consumers need the identity of the selected reference,
+  // including when it points to a blank or an error, not its value.
+  referenceInfo(node, state, position) {
+    const direct = webSheetFormulaReferenceFromAstArg(node, state.formulaAddress);
+    if (direct || !computedPosition(node)) return direct;
+    const at = position ?? referencePosition(this, node, state);
+    if (!at || at instanceof CellError) return at;
+    // Local metadata (formula text, protection and format) is unavailable
+    // in an external cache. Never resolve its coordinates on a local sheet.
+    if (isExternalSheet(at.sheet)) return webSheetFormulaError(ErrorType.REF);
+    return {
+      sheetIndex: webSheetFormulaSheetIndexFromFormulaSheetId(at.sheet),
+      top: at.row + 1, left: at.col + 1,
+      bottom: at.row + (at.height ?? 1), right: at.col + (at.width ?? 1),
+    };
+  }
+
   isref(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
+    const position = referencePosition(this,ast.args[0],state);
+    if (position) return !(position instanceof CellError);
     if (webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress)) return true;
-    return this.runFunction(ast.args, state, this.metadata("ISREF"), (value) => value instanceof SimpleRangeValue);
+    // Inspect the result without forwarding an error through the ANY
+    // argument adapter. A value error is not itself a reference. A real
+    // address containing that error has already matched above.
+    const value = this.evaluateAst(ast.args[0], state);
+    return value instanceof SimpleRangeValue && !!value.range;
   }
 
   isformula(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
-    const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
+    const ref = webSheetFormulaReferenceCell(this.referenceInfo(ast.args[0], state));
+    observeFormulaIdentity(this.dependencyGraph, state.formulaAddress, ast, ref, false);
     return Boolean(cellHasFormulaContent(ref?.cell));
   }
 
   formulatext(ast, state) {
     if ((ast.args || []).length !== 1) return webSheetFormulaError(ErrorType.NA);
-    const ref = webSheetFormulaReferenceCell(webSheetFormulaReferenceFromAstArg(ast.args[0], state.formulaAddress));
-    const formula = ref?.cell?.formula || (typeof ref?.cell?.raw === "string" && ref.cell.raw.startsWith("=") ? ref.cell.raw : "");
+    const position = this.referenceInfo(ast.args[0], state);
+    if (position instanceof CellError) return position;
+    const ref = webSheetFormulaReferenceCell(position);
+    if (ref && hiddenFormula(ref.sheet,ref.row,ref.col)) return webSheetFormulaError(ErrorType.NA);
+    observeFormulaIdentity(this.dependencyGraph, state.formulaAddress, ast, ref, true);
+    const formula = storedFormula(ref?.cell);
     return formula ? String(formula) : webSheetFormulaError(ErrorType.NA);
   }
 
@@ -1712,7 +1895,8 @@ function createWebSheetFormulaPluginClass() {
     const args = ast.args || [];
     if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
     if (!args.length) return webSheetFormulaSheetIndexFromFormulaSheetId(state.formulaAddress?.sheet) + 1;
-    const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
+    const ref = this.referenceInfo(args[0], state);
+    if (ref instanceof CellError) return ref;
     if (ref) return ref.sheetIndex + 1;
     return this.runFunction(args, state, this.metadata("SHEET"), (value) => {
       const text = String(webSheetFormulaRawValue(value) ?? "").trim();
@@ -1725,7 +1909,9 @@ function createWebSheetFormulaPluginClass() {
     const args = ast.args || [];
     if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
     if (!args.length) return state.model?.sheets?.length || 0;
-    if (webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress)) return 1;
+    const ref = this.referenceInfo(args[0], state);
+    if (ref instanceof CellError) return ref;
+    if (ref) return 1;
     return this.runFunction(args, state, this.metadata("SHEETS"), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
       const text = String(webSheetFormulaRawValue(value) ?? "").trim();
@@ -1738,8 +1924,16 @@ function createWebSheetFormulaPluginClass() {
     if (args.length < 1 || args.length > 2) return webSheetFormulaError(ErrorType.NA);
     const infoType = webSheetFormulaText(this.evaluateAst(args[0], state));
     if (infoType instanceof CellError) return infoType;
+    const key = String(infoType || "").trim().toLocaleLowerCase();
+    const at = computedPosition(args[1]) && referencePosition(this, args[1], state);
+    if (isExternalSheet(at?.sheet)) {
+      if (key === "row") return at.row + 1;
+      if (key === "col") return at.col + 1;
+      if (key === "contents") return externalRectangle(at, 1, 1);
+      return webSheetFormulaError(ErrorType.REF);
+    }
     const refRange = args[1]
-      ? webSheetFormulaReferenceFromAstArg(args[1], state.formulaAddress)
+      ? this.referenceInfo(args[1], state, at)
       : {
           sheetIndex: webSheetFormulaSheetIndexFromFormulaSheetId(state.formulaAddress?.sheet),
           top: Number(state.formulaAddress?.row || 0) + 1,
@@ -1747,9 +1941,9 @@ function createWebSheetFormulaPluginClass() {
           bottom: Number(state.formulaAddress?.row || 0) + 1,
           right: Number(state.formulaAddress?.col || 0) + 1,
         };
+    if (refRange instanceof CellError) return refRange;
     const ref = webSheetFormulaReferenceCell(refRange);
     if (!ref) return webSheetFormulaError(ErrorType.REF);
-    const key = String(infoType || "").trim().toLocaleLowerCase();
     const sheetId = getSheetId(ref.sheet.name);
     if (key === "address") return `$${columnName(ref.col)}$${ref.row}`;
     if (key === "col") return ref.col;
@@ -1763,7 +1957,7 @@ function createWebSheetFormulaPluginClass() {
       return Math.max(0, Math.round(width / 7));
     }
     if (key === "prefix") return "";
-    if (key === "protect") return ref.cell?.protection?.locked === false ? 0 : 1;
+    if (key === "protect") return protectionAt(ref.sheet,ref.row,ref.col)?.locked === false ? 0 : 1;
     return webSheetFormulaError(ErrorType.VALUE);
   }
 
@@ -1785,41 +1979,69 @@ function createWebSheetFormulaPluginClass() {
   }
 
   row(ast, state) {
-    const args = ast.args || [];
-    if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
-    if (!args.length) return Number(state.formulaAddress?.row || 0) + 1;
-    const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
-    if (ref) return ref.top;
-    return this.runFunction(args, state, this.metadata("ROW"), (value) => {
-      if (value instanceof SimpleRangeValue) return 1;
-      return webSheetFormulaError(ErrorType.VALUE);
-    });
+    return this.referenceAxis(ast, state, "ROW");
   }
 
   column(ast, state) {
+    return this.referenceAxis(ast, state, "COLUMN");
+  }
+
+  referenceAxis(ast, state, name, mode = "values") {
     const args = ast.args || [];
     if (args.length > 1) return webSheetFormulaError(ErrorType.NA);
-    if (!args.length) return Number(state.formulaAddress?.col || 0) + 1;
-    const ref = webSheetFormulaReferenceFromAstArg(args[0], state.formulaAddress);
-    if (ref) return ref.left;
-    return this.runFunction(args, state, this.metadata("COLUMN"), (value) => {
+    const vertical = name === "ROW";
+    const axis = vertical ? "row" : "col";
+    if (!args.length) return (state.formulaAddress?.[axis] ?? 0) + 1;
+
+    // Project the resolved rectangle onto one axis. The values inside it
+    // (including errors) do not participate in coordinate arithmetic.
+    const source = referencePosition(this, args[0], state);
+    const position = source?.spillAnchor ?? source;
+    if (position instanceof CellError) return position;
+    if (position) {
+      const first = position[axis] + 1;
+      const length = vertical ? position.height : position.width;
+      if (mode === "first" || !(length > 1)) return first;
+      const materialize = () => vertical
+        ? Array.from({ length }, (_, i) => [first + i])
+        : [Array.from({ length }, (_, i) => first + i)];
+      // Test the destination before allocating e.g. every row of A:A.
+      if (mode === "spill") return { height: vertical ? length : 1, width: vertical ? 1 : length, materialize };
+      return SimpleRangeValue.onlyValues(materialize());
+    }
+    return this.runFunction(args, state, this.metadata(name), (value) => {
       if (value instanceof SimpleRangeValue) return 1;
       return webSheetFormulaError(ErrorType.VALUE);
     });
   }
 
+  dimension(ast, state, name, axis) {
+    // A cached error has an address, even if its value cannot be read.
+    const arg = unwrapArgument(ast.args[0]);
+    let base = arg;
+    while (["CWSINDEX", "CWSOFFSET", "CWSRANGE"].includes(base?.procedureName))
+      base = unwrapArgument(base.args[0]);
+    if (ast.args.length === 1 && base?.procedureName === "CWSEXTERNAL") {
+      const at = referencePosition(this, arg, state);
+      return at instanceof CellError ? at : at[axis];
+    }
+    const result = this.runFunction(ast.args, state, this.metadata(name), array =>
+      Math.max(1, referenceDimensions(array)[axis]));
+    // HF unwraps a one-cell error before the RANGE adapter. Only a
+    // resolved address has dimensions when the scalar itself is an error.
+    if (result instanceof CellError && ast.args.length === 1) {
+      const at = referencePosition(this, arg, state);
+      if (at && !(at instanceof CellError)) return at[axis] ?? 1;
+    }
+    return result;
+  }
+
   rows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("ROWS"), (array) => {
-      const { height } = webSheetFormulaMatrixDimensions(webSheetFormulaMatrix(array));
-      return Math.max(1, height);
-    });
+    return this.dimension(ast, state, "ROWS", "height");
   }
 
   columns(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("COLUMNS"), (array) => {
-      const { width } = webSheetFormulaMatrixDimensions(webSheetFormulaMatrix(array));
-      return Math.max(1, width);
-    });
+    return this.dimension(ast, state, "COLUMNS", "width");
   }
 
   hyperlink(ast, state) {
@@ -1841,10 +2063,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   lookup(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("LOOKUP"), (lookupValue, lookupVector, resultVector) => {
-      const entries = webSheetFormulaLookupEntries(lookupVector, resultVector);
-      return webSheetFormulaApproximateLookup(lookupValue, entries);
-    });
+    return this.runFunction(ast.args, state, this.metadata("LOOKUP"), classicLookup);
   }
 
   mmult(ast, state) {
@@ -1897,68 +2116,118 @@ function createWebSheetFormulaPluginClass() {
     return new ArraySize(size, size);
   }
 
-  xlookup(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("XLOOKUP"), (lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode) =>
-      webSheetFormulaXlookupResult(lookupValue, lookupArray, returnArray, ifNotFound, matchMode, searchMode),
-    );
+  xlookup(ast, state, shape) {
+    // Keep the original AST for dependency tracking. A failure in the
+    // optional fallback belongs only to keys with no match, never to hits.
+    const args = ast.args.slice();
+    const optional = args[3];
+    const address = shape === "address";
+    const invalid = () => webSheetFormulaError(ErrorType.VALUE);
+    let fallback;
+    if (optional && optional.type !== "EMPTY") args[3] = { type: "EMPTY" };
+    return this.runFunction(args, state, this.metadata("XLOOKUP"), (keys, lookup, results, _, matchMode, searchMode) => {
+      const output = unwrapArgument(args[2]);
+      const start = results.range?.start || originOf(output, state);
+      const one = (key) => {
+        const hit = xlookupSelection(args[0].type === "EMPTY" ? null : key, lookup, results, matchMode, searchMode);
+        if (hit instanceof CellError) return hit;
+        if (!hit) {
+          if (!optional || optional.type === "EMPTY") return webSheetFormulaError(ErrorType.NA);
+          if (address) {
+            const ref = referencePosition(this, optional, state);
+            if (ref) return ref;
+            const value = this.evaluateAst(optional, state);
+            return value instanceof CellError ? value : invalid();
+          }
+          if (fallback === undefined) {
+            fallback = referenceArgument(this, optional, state);
+            if (!(fallback instanceof SimpleRangeValue) && originOf(unwrapArgument(optional), state))
+              fallback = SimpleRangeValue.onlyValues([[fallback]]);
+          }
+          return fallback;
+        }
+        if (!address) return readSelection(results, hit, !!start || computedPosition(output));
+        const base = start || referencePosition(this, output, state);
+        if (base instanceof CellError) return base;
+        if (!base) return invalid();
+        return { ...hit, sheet: base.sheet, row: base.row + hit.row, col: base.col + hit.col };
+      };
+      if (!(keys instanceof SimpleRangeValue)) return one(keys);
+      if (keys.width() === 1 && keys.height() === 1) return one(keys.data[0][0]);
+      if (address) return invalid();
+      // Excel lifts a vector of keys over the lookup, without implicit
+      // intersection at the formula's row or column. Nested arrays cannot spill.
+      return SimpleRangeValue.onlyValues(keys.data.map(row => row.map(key => {
+        const hit = one(key);
+        return hit instanceof SimpleRangeValue ? hit.data[0][0] : hit;
+      })));
+    });
   }
 
   xlookupArraySize(ast, state) {
+    const keys = this.arraySizeForAst(ast.args?.[0], state);
+    if (keys && (keys.width > 1 || keys.height > 1)) return new ArraySize(keys.width, keys.height);
     const lookup = this.arraySizeForAst(ast.args?.[1], state);
     const result = this.arraySizeForAst(ast.args?.[2], state);
-    if (!lookup || !result) return new ArraySize(1, 1);
-    if (lookup.height === 1 && lookup.width > 1 && result.height > 1) return new ArraySize(1, Math.max(1, result.height));
-    if (lookup.width === 1 && lookup.height > 1 && result.width > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (result.width > 1 && result.height > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (result.width > 1) return new ArraySize(Math.max(1, result.width), 1);
-    if (lookup.height === 1 && result.height > 1) return new ArraySize(1, Math.max(1, result.height));
+    const axis = xlookupAxis(lookup, result);
+    if (axis === "rows") return new ArraySize(result.width, 1);
+    if (axis === "columns") return new ArraySize(1, result.height);
     return new ArraySize(1, 1);
   }
 
   xmatch(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("XMATCH"), (lookupValue, lookupArray, matchMode, searchMode) => {
-      const match = webSheetFormulaLookupMatchIndex(lookupValue, lookupArray, matchMode, searchMode);
+      const key = ast.args[0].type === "EMPTY" ? null : lookupValue;
+      const match = webSheetFormulaLookupMatchIndex(key, lookupArray, matchMode, searchMode);
       if (match.error) return match.error;
       return match.index >= 0 ? match.index + 1 : webSheetFormulaError(ErrorType.NA);
     });
   }
 
   filter(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("FILTER"), (array, include, ifEmpty) => {
-      const fallback = ifEmpty === WEBSHEET_FORMULA_NA_SENTINEL ? undefined : ifEmpty;
-      const data = filterFormulaMatrix(webSheetFormulaMatrix(array), webSheetFormulaMatrix(include), fallback);
-      return SimpleRangeValue.onlyValues(data);
+    if (ast.args.length > 3) return webSheetFormulaError(ErrorType.NA);
+    return this.runFunction(ast.args.slice(0, 2), state, this.metadata("FILTER"), (array, include) => {
+      // if_empty is lazy. A matching row must not inherit the fallback error.
+      const empty = Symbol();
+      const data = filterFormulaMatrix(webSheetFormulaMatrix(array), webSheetFormulaMatrix(include),
+        ast.args.length === 3 ? empty : undefined);
+      return data[0]?.[0] === empty ? this.evaluateAst(ast.args[2], state) : SimpleRangeValue.onlyValues(data);
     });
   }
 
   sort(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SORT"), (array, sortIndex, sortOrder, byCol) => {
-      const data = webSheetFormulaMatrix(array);
-      const order = sortOrder < 0 ? -1 : 1;
-      const index = Math.max(0, Math.trunc(sortIndex || 1) - 1);
-      if (!byCol) {
-        const sortedRows = [...data].sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-        return SimpleRangeValue.onlyValues(sortedRows);
-      }
-      const { width } = webSheetFormulaMatrixDimensions(data);
-      const columns = Array.from({ length: width }, (_, colIndex) => data.map((row) => row[colIndex]));
-      columns.sort((left, right) => webSheetFormulaCompareForSort(left[index], right[index]) * order);
-      const result = data.map((_, rowIndex) => columns.map((column) => column[rowIndex]));
-      return SimpleRangeValue.onlyValues(result);
-    });
+    if (!ast.args.length || ast.args.length > 4) return webSheetFormulaError(ErrorType.VALUE);
+    // Keep every sort key and distinguish an omitted slot from a zero.
+    const matrix = (arg) =>
+      arg && arg.type !== "EMPTY" ? webSheetFormulaMatrix(this.evaluateAst(arg, state)) : undefined;
+    const [source, indexes, orders, byCol] = ast.args;
+    const data = matrix(source);
+    if (!data) return webSheetFormulaError(ErrorType.VALUE);
+    const flag = byCol && byCol.type !== "EMPTY" ? [byCol] : [];
+    const sort = this.metadata("SORT");
+    const metadata = { ...sort, parameters: sort.parameters.slice(3) };
+    return this.runFunction(flag, state, metadata, (horizontal) =>
+      SimpleRangeValue.onlyValues(sortFormulaMatrix(data, matrix(indexes), matrix(orders), horizontal)));
   }
 
   sortby(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("SORTBY"), (array, ...sortArgs) => {
-      const descriptors = [];
-      for (let index = 0; index < sortArgs.length; index += 2) {
-        descriptors.push({
-          data: webSheetFormulaMatrix(sortArgs[index]),
-          order: Number(sortArgs[index + 1] ?? 1) < 0 ? -1 : 1,
-        });
-      }
-      return SimpleRangeValue.onlyValues(sortByFormulaMatrix(webSheetFormulaMatrix(array), descriptors));
-    });
+    if (ast.args.length < 2 || ast.args[0].type === "EMPTY") return webSheetFormulaError(ErrorType.VALUE);
+    const source = this.evaluateAst(ast.args[0], state);
+    if (source instanceof CellError) return source;
+    const descriptors = [];
+    for (let i = 1; i < ast.args.length; i += 2) {
+      const key = ast.args[i], order = ast.args[i + 1];
+      if (key.type === "EMPTY") return webSheetFormulaError(ErrorType.VALUE);
+      const values = this.evaluateAst(key, state);
+      // A failed key expression is not a one-element sort vector. Errors
+      // inside an otherwise valid vector remain attached to their records.
+      if (values instanceof CellError) return values;
+      const direction = order && order.type !== "EMPTY"
+        ? webSheetFormulaRawValue(webSheetFormulaScalar(this.evaluateAst(order, state)))
+        : undefined;
+      descriptors.push({ data: webSheetFormulaMatrix(values), order: direction });
+    }
+    return SimpleRangeValue.onlyValues(sortByFormulaMatrix(webSheetFormulaMatrix(source), descriptors));
   }
 
   sortArraySize(ast, state) {
@@ -1966,38 +2235,8 @@ function createWebSheetFormulaPluginClass() {
   }
 
   unique(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("UNIQUE"), (array, byCol, exactlyOnce) => {
-      const data = webSheetFormulaMatrix(array);
-      if (!byCol) {
-        const counts = new Map();
-        data.forEach((row) => counts.set(webSheetFormulaRowKey(row), (counts.get(webSheetFormulaRowKey(row)) || 0) + 1));
-        const seen = new Set();
-        const result = [];
-        for (const row of data) {
-          const key = webSheetFormulaRowKey(row);
-          if (exactlyOnce && counts.get(key) !== 1) continue;
-          if (!exactlyOnce && seen.has(key)) continue;
-          seen.add(key);
-          result.push(row);
-        }
-        return SimpleRangeValue.onlyValues(result.length ? result : [[webSheetFormulaError(ErrorType.NA)]]);
-      }
-      const { width } = webSheetFormulaMatrixDimensions(data);
-      const columns = Array.from({ length: width }, (_, colIndex) => data.map((row) => row[colIndex]));
-      const counts = new Map();
-      columns.forEach((column) => counts.set(webSheetFormulaRowKey(column), (counts.get(webSheetFormulaRowKey(column)) || 0) + 1));
-      const seen = new Set();
-      const uniqueColumns = [];
-      for (const column of columns) {
-        const key = webSheetFormulaRowKey(column);
-        if (exactlyOnce && counts.get(key) !== 1) continue;
-        if (!exactlyOnce && seen.has(key)) continue;
-        seen.add(key);
-        uniqueColumns.push(column);
-      }
-      const result = data.map((_, rowIndex) => uniqueColumns.map((column) => column[rowIndex]));
-      return SimpleRangeValue.onlyValues(result.length && result[0]?.length ? result : [[webSheetFormulaError(ErrorType.NA)]]);
-    });
+    return this.runFunction(ast.args, state, this.metadata("UNIQUE"), (array, byCol, exactlyOnce) =>
+      SimpleRangeValue.onlyValues(uniqueFormulaMatrix(webSheetFormulaMatrix(array), byCol, exactlyOnce)));
   }
 
   uniqueArraySize(ast, state) {
@@ -2024,152 +2263,217 @@ function createWebSheetFormulaPluginClass() {
     return new ArraySize(width, height);
   }
 
-  indirect(ast, interpreterState) {
-    return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText) => {
-      const baseSheetIndex = interpreterState?.formulaAddress?.sheet ?? 0;
-      const baseSheet = state.model?.sheets?.[baseSheetIndex] || state.model?.sheets?.[state.activeSheetIndex];
-      const range = decodeFormulaRangeForSheet(refText, baseSheet, baseSheetIndex);
-      if (!range) return webSheetFormulaError(ErrorType.REF);
-      const data = formulaRangeValueMatrix(range);
-      if (range.top === range.bottom && range.left === range.right) return data[0]?.[0] ?? "";
-      return SimpleRangeValue.onlyValues(data);
+  betweenReferences(ast, context) {
+    return betweenReferences(this,ast,context);
+  }
+
+  selectedReference(ast, context) {
+    return selectedReference(this, ast, context);
+  }
+
+  indirect(ast, interpreterState, shape) {
+    return this.runFunction(ast.args, interpreterState, this.metadata("INDIRECT"), (refText, a1) => {
+      const origin = interpreterState.formulaAddress;
+      const graph = this.dependencyGraph;
+      const sheetName = graph.sheetMapping.getSheetName(origin.sheet);
+      const model = state.model;
+      const sheets = model?.sheets || [];
+      const sheetIndex = sheets.findIndex(sheet => sheet.name === sheetName);
+      const tools = { columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS };
+      const range = indirectArea(refText, a1, {
+        model, sheetIndex, row: origin.row + 1, col: origin.col + 1,
+      }, {
+        ...tools,
+        lookupTable: indirectTableRange,
+        lookupName: (name, index) => {
+          if (!validationDefinedName(name, sheets[index])) return null;
+          if (!indirectNames.has(graph)) indirectNames.set(graph, formulaEngineDefinedNameAliases(model));
+          const source = namedAddress(indirectNames.get(graph), index, name);
+          if (!source) return decodeFormulaRangeForSheet(name, sheets[index], index);
+          if (namedArea(source)) return indirectArea(source, true, { model, sheetIndex: index }, tools);
+          return { expression: source };
+        },
+      });
+      if (range?.expression) {
+        const pos = observeNamedReference(graph, referenceOwner(graph, origin),
+          "(" + engineLiterals(range.expression) + ")",
+          node => referencePosition(this, node, interpreterState));
+        if (pos instanceof CellError) return pos;
+        if (!pos) return webSheetFormulaError(ErrorType.REF);
+        if (range.spill) {
+          if (pos.height !== 1 || pos.width !== 1) return webSheetFormulaError(ErrorType.REF);
+          return this.spillAt(pos, shape);
+        }
+        return graphRectangle(this, interpreterState, pos, pos.height ?? 1, pos.width ?? 1, shape);
+      }
+      const target = range && graph.sheetMapping.getSheetId(sheets[range.sheetIndex]?.name);
+      if (target == null) return webSheetFormulaError(ErrorType.REF);
+      const start = { sheet: target, row: range.top - 1, col: range.left - 1 };
+      if (range.spill) {
+        if (range.top !== range.bottom || range.left !== range.right) return webSheetFormulaError(ErrorType.REF);
+        // Text references have no static edge. Track the anchor even if
+        // there is no current spill so a later edit can restore the range.
+        observeReference(graph, referenceOwner(graph, origin), start, 1, 1);
+        return this.spillAt(start, shape);
+      }
+      return graphRectangle(this, interpreterState, start,
+        range.bottom-range.top+1, range.right-range.left+1, shape);
     });
   }
 
   indirectArraySize(ast, interpreterState) {
     const literal = webSheetFormulaAstStringLiteral(ast.args?.[0]);
     if (!literal) return new ArraySize(1, 1);
-    const baseSheetIndex = interpreterState?.formulaAddress?.sheet ?? 0;
-    const baseSheet = state.model?.sheets?.[baseSheetIndex] || state.model?.sheets?.[state.activeSheetIndex];
-    const range = decodeFormulaRangeForSheet(literal, baseSheet, baseSheetIndex);
-    return range ? new ArraySize(range.right - range.left + 1, range.bottom - range.top + 1) : new ArraySize(1, 1);
+    // Only a literal finite A1 rectangle has a safe pre-evaluation size.
+    // Dynamic targets and whole axes use the active range at evaluation.
+    if (ast.args.length !== 1) return new ArraySize(1, 1);
+    const range = indirectArea(literal, true, { model: state.model }, {
+      columnName, decodeRange, maxRows: EXCEL_MAX_ROWS, maxCols: EXCEL_MAX_COLS,
+    });
+    return range && !range.spill && range.bottom - range.top + 1 < EXCEL_MAX_ROWS &&
+        range.right - range.left + 1 < EXCEL_MAX_COLS
+      ? new ArraySize(range.right - range.left + 1, range.bottom - range.top + 1)
+      : new ArraySize(1, 1);
   }
 
-  take(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TAKE"), (array, rows, columns) =>
-      SimpleRangeValue.onlyValues(takeFormulaMatrix(webSheetFormulaMatrix(array), rows, columns)),
-    );
+  reshape(ast, state) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    // Preserve empty argument slots before the engine coerces them to zero.
+    const args = ast.args.slice(1).map((arg) =>
+      arg.type === "EMPTY" ? undefined : webSheetFormulaScalar(this.evaluateAst(arg, state)));
+    const result = reshapeArray(ast.procedureName, data, args, webSheetFormulaNumber);
+    return result instanceof CellError ? result : SimpleRangeValue.onlyValues(result);
   }
 
-  drop(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DROP"), (array, rows, columns) =>
-      SimpleRangeValue.onlyValues(dropFormulaMatrix(webSheetFormulaMatrix(array), rows, columns)),
-    );
+  stackArrays(ast, state, stack) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    // Each argument is a block, including a scalar error. Do not let
+    // argument coercion abort the entire stack on a single bad value.
+    const blocks = ast.args.map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
+    return SimpleRangeValue.onlyValues(stack(blocks));
   }
 
   vstack(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("VSTACK"), (...arrays) =>
-      SimpleRangeValue.onlyValues(vstackFormulaMatrices(arrays.map(webSheetFormulaMatrix))),
-    );
+    return this.stackArrays(ast, state, vstackFormulaMatrices);
   }
 
   hstack(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("HSTACK"), (...arrays) =>
-      SimpleRangeValue.onlyValues(hstackFormulaMatrices(arrays.map(webSheetFormulaMatrix))),
-    );
+    return this.stackArrays(ast, state, hstackFormulaMatrices);
+  }
+
+  selectAxis(ast, state, choose) {
+    if (ast.args.length < 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    const indices = [];
+    for (const arg of ast.args.slice(1)) {
+      const values = webSheetFormulaMatrix(this.evaluateAst(arg, state));
+      if (values.length > 1 && values[0].length > 1) return webSheetFormulaError(ErrorType.VALUE);
+      for (const item of values.flat()) {
+        if (item instanceof CellError) return item;
+        if (typeof item === "symbol" || !Number.isFinite(Number(item))) return webSheetFormulaError(ErrorType.VALUE);
+        indices.push(Number(item));
+      }
+    }
+    return SimpleRangeValue.onlyValues(choose(data, indices));
   }
 
   chooserows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CHOOSEROWS"), (array, ...rows) =>
-      SimpleRangeValue.onlyValues(chooseRowsFormulaMatrix(webSheetFormulaMatrix(array), rows)),
-    );
+    return this.selectAxis(ast, state, chooseRowsFormulaMatrix);
   }
 
   choosecols(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CHOOSECOLS"), (array, ...columns) =>
-      SimpleRangeValue.onlyValues(chooseColsFormulaMatrix(webSheetFormulaMatrix(array), columns)),
-    );
+    return this.selectAxis(ast, state, chooseColsFormulaMatrix);
+  }
+
+  flattenArray(ast, state, name, flatten) {
+    if (!ast.args.length) return webSheetFormulaError(ErrorType.VALUE);
+    const metadata = this.metadata(name);
+    // The engine unwraps an error in a single-cell range. Consume the
+    // source as data so ignore=2/3 can filter that case as well.
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return this.runFunction(ast.args.slice(1), state, { ...metadata, parameters: metadata.parameters.slice(1) },
+      (ignore, scanByColumn) => ignore < 0 || ignore > 3 ? webSheetFormulaError(ErrorType.VALUE)
+        : SimpleRangeValue.onlyValues(flatten(data, ignore, scanByColumn)));
   }
 
   tocol(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TOCOL"), (array, ignore, scanByColumn) =>
-      SimpleRangeValue.onlyValues(tocolFormulaMatrix(webSheetFormulaMatrix(array), ignore, scanByColumn)),
-    );
+    return this.flattenArray(ast, state, "TOCOL", tocolFormulaMatrix);
   }
 
   torow(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("TOROW"), (array, ignore, scanByColumn) =>
-      SimpleRangeValue.onlyValues(torowFormulaMatrix(webSheetFormulaMatrix(array), ignore, scanByColumn)),
-    );
-  }
-
-  wraprows(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("WRAPROWS"), (vector, wrapCount, padWith) =>
-      SimpleRangeValue.onlyValues(wrapRowsFormulaMatrix(webSheetFormulaFlattenValues(vector).map(webSheetFormulaRawValue), wrapCount, padWith)),
-    );
-  }
-
-  wrapcols(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("WRAPCOLS"), (vector, wrapCount, padWith) =>
-      SimpleRangeValue.onlyValues(wrapColsFormulaMatrix(webSheetFormulaFlattenValues(vector).map(webSheetFormulaRawValue), wrapCount, padWith)),
-    );
-  }
-
-  expand(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("EXPAND"), (array, rows, columns, padWith) =>
-      SimpleRangeValue.onlyValues(expandFormulaMatrix(webSheetFormulaMatrix(array), rows, columns, padWith)),
-    );
+    return this.flattenArray(ast, state, "TOROW", torowFormulaMatrix);
   }
 
   makearray(ast, state) {
-    const rows = Math.max(1, Math.trunc(webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map()))));
-    const cols = Math.max(1, Math.trunc(webSheetFormulaLetScalarNumber(webSheetFormulaLetAstValue(ast.args?.[1], state, this, new Map()))));
-    const lambdaAst = ast.args?.[2];
-    const matrix = Array.from({ length: rows }, (_row, rowIndex) =>
-      Array.from({ length: cols }, (_col, colIndex) => webSheetFormulaApplyLambda(lambdaAst, [rowIndex + 1, colIndex + 1], state, this)),
-    );
-    return SimpleRangeValue.onlyValues(matrix);
+    if (ast.args.length !== 3) return webSheetFormulaError(ErrorType.VALUE);
+    const size = [];
+    for (const arg of ast.args.slice(0, 2)) {
+      const n = webSheetFormulaLetScalarNumber(this.evaluateAst(arg, state));
+      if (n instanceof CellError) return n;
+      if (!Number.isFinite(n) || n < 1) return webSheetFormulaError(ErrorType.VALUE);
+      size.push(Math.trunc(n));
+    }
+    return lambdaGrid(size[0], size[1], (r, c) =>
+      webSheetFormulaApplyLambda(ast.args[2], [r + 1, c + 1], state, this));
   }
 
   byrow(ast, state) {
-    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args?.[0], state));
-    const lambdaAst = ast.args?.[1];
-    return SimpleRangeValue.onlyValues(data.map((row) => [webSheetFormulaApplyLambda(lambdaAst, [SimpleRangeValue.onlyValues([row])], state, this)]));
+    if (ast.args.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return lambdaGrid(data.length, 1, (r) =>
+      webSheetFormulaApplyLambda(ast.args[1], [SimpleRangeValue.onlyValues([data[r]])], state, this));
   }
 
   bycol(ast, state) {
-    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args?.[0], state));
-    const width = Math.max(0, ...data.map((row) => row.length));
-    const output = Array.from({ length: width }, (_item, colIndex) => {
-      const column = data.map((row) => [row[colIndex]]);
-      return webSheetFormulaApplyLambda(ast.args?.[1], [SimpleRangeValue.onlyValues(column)], state, this);
+    if (ast.args.length !== 2) return webSheetFormulaError(ErrorType.VALUE);
+    const data = webSheetFormulaMatrix(this.evaluateAst(ast.args[0], state));
+    return lambdaGrid(1, data[0].length, (_, c) => {
+      const column = SimpleRangeValue.onlyValues(data.map((row) => [row[c]]));
+      return webSheetFormulaApplyLambda(ast.args[1], [column], state, this);
     });
-    return SimpleRangeValue.onlyValues([output]);
   }
 
   mapFunction(ast, state) {
-    const lambdaAst = ast.args?.[ast.args.length - 1];
-    const arrays = (ast.args || []).slice(0, -1).map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
-    const height = Math.max(0, ...arrays.map((matrix) => matrix.length));
-    const width = Math.max(0, ...arrays.flatMap((matrix) => matrix.map((row) => row.length)));
-    const output = Array.from({ length: height }, (_row, rowIndex) =>
-      Array.from({ length: width }, (_col, colIndex) =>
-        webSheetFormulaApplyLambda(lambdaAst, arrays.map((matrix) => matrix[rowIndex]?.[colIndex]), state, this),
-      ),
-    );
-    return SimpleRangeValue.onlyValues(output);
+    if (ast.args.length < 2) return webSheetFormulaError(ErrorType.VALUE);
+    const lambdaAst = ast.args[ast.args.length - 1];
+    const arrays = ast.args.slice(0, -1).map((arg) => webSheetFormulaMatrix(this.evaluateAst(arg, state)));
+    const height = Math.max(...arrays.map((a) => a.length));
+    const width = Math.max(...arrays.map((a) => a[0].length));
+    return lambdaGrid(height, width, (r, c) => {
+      const values = arrays.map((a) => a[r]?.[c] ?? new CellError(ErrorType.NA));
+      return webSheetFormulaApplyLambda(lambdaAst, values, state, this);
+    });
+  }
+
+  accumulate(ast, state, scan) {
+    if (ast.args.length !== 3) return webSheetFormulaError(ErrorType.VALUE);
+    const [initial, input, lambda] = ast.args;
+    const body = lambda.procedureName === "CWSNAMED" ? lambda.args[1] : lambda;
+    if (!acceptsArguments(webSheetFormulaLambdaSpec(body), 2)) return webSheetFormulaError(ErrorType.VALUE);
+    // Omission consumes the first input as the seed. An explicit zero,
+    // blank reference or empty string still participates in the first step.
+    let unseeded = initial.type === "EMPTY";
+    let value = unseeded ? undefined : this.evaluateAst(initial, state);
+    const data = webSheetFormulaMatrix(this.evaluateAst(input, state));
+    const next = (r, c) => {
+      const item = data[r][c];
+      value = unseeded ? item : webSheetFormulaApplyLambda(lambda, [value, item], state, this);
+      unseeded = false;
+      return value;
+    };
+    if (scan) return lambdaGrid(data.length, data[0].length, next);
+    for (let r = 0; r < data.length; r++)
+      for (let c = 0; c < data[r].length; c++) next(r, c);
+    return value?.procedureName === "LAMBDA" ? calculationError() : value;
   }
 
   reduce(ast, state) {
-    let accumulator = webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map());
-    const values = webSheetFormulaFlattenValues(this.evaluateAst(ast.args?.[1], state));
-    const lambdaAst = ast.args?.[2];
-    for (const value of values) {
-      accumulator = webSheetFormulaApplyLambda(lambdaAst, [accumulator, value], state, this);
-      if (accumulator instanceof CellError) return accumulator;
-    }
-    return accumulator;
+    return this.accumulate(ast, state, false);
   }
 
   scan(ast, state) {
-    let accumulator = webSheetFormulaLetAstValue(ast.args?.[0], state, this, new Map());
-    const data = webSheetFormulaMatrix(this.runFunction([ast.args?.[1]], state, { parameters: [WEBSHEET_FORMULA_RANGE] }, (array) => array));
-    const lambdaAst = ast.args?.[2];
-    const output = data.map((row) => row.map((value) => {
-      accumulator = webSheetFormulaApplyLambda(lambdaAst, [accumulator, value], state, this);
-      return accumulator;
-    }));
-    return SimpleRangeValue.onlyValues(output);
+    return this.accumulate(ast, state, true);
   }
 
   dynamicArraySize(ast, state) {
@@ -2181,18 +2485,15 @@ function createWebSheetFormulaPluginClass() {
     return size?.isRef ? new ArraySize(Math.max(1, size.width), Math.max(1, size.height)) : size;
   }
 
-  takeArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const rows = Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], base.height));
-    const cols = Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], base.width));
-    return new ArraySize(Math.max(1, Math.min(base.width, Math.abs(cols || base.width))), Math.max(1, Math.min(base.height, Math.abs(rows || base.height))));
-  }
-
-  dropArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const rows = Math.abs(Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 0)));
-    const cols = Math.abs(Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], 0)));
-    return new ArraySize(Math.max(1, base.width - cols), Math.max(1, base.height - rows));
+  reshapeArraySize(ast, state) {
+    if (!ast.args.length) return new ArraySize(1, 1);
+    const base = this.arraySizeForAst(ast.args[0], state);
+    const counts = ast.args.slice(1, 3).map((arg) => {
+      const value = webSheetFormulaAstNumberLiteral(arg, NaN);
+      return Number.isFinite(value) ? Math.trunc(value) : undefined;
+    });
+    const size = reshapeDimensions(ast.procedureName, base.height, base.width, ...counts);
+    return size instanceof CellError ? new ArraySize(1, 1) : new ArraySize(size.width, size.height);
   }
 
   vstackArraySize(ast, state) {
@@ -2223,25 +2524,6 @@ function createWebSheetFormulaPluginClass() {
   torowArraySize(ast, state) {
     const base = this.arraySizeForAst(ast.args?.[0], state);
     return new ArraySize(Math.max(1, base.width * base.height), 1);
-  }
-
-  wraprowsArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const width = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 1)));
-    return new ArraySize(width, Math.max(1, Math.ceil((base.width * base.height) / width)));
-  }
-
-  wrapcolsArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const height = Math.max(1, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], 1)));
-    return new ArraySize(Math.max(1, Math.ceil((base.width * base.height) / height)), height);
-  }
-
-  expandArraySize(ast, state) {
-    const base = this.arraySizeForAst(ast.args?.[0], state);
-    const height = Math.max(base.height, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[1], base.height)));
-    const width = Math.max(base.width, Math.trunc(webSheetFormulaAstNumberLiteral(ast.args?.[2], base.width)));
-    return new ArraySize(width, height);
   }
 
   makearrayArraySize(ast) {
@@ -2451,7 +2733,7 @@ function createWebSheetFormulaPluginClass() {
   }
 
   npv(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("NPV"), (rate, ...values) => webSheetFormulaNpv(rate, values));
+    return this.statistic(ast, state, "NPV", (rate, ...values) => webSheetFormulaNpv(rate, values), 1);
   }
 
   fvSchedule(ast, state) {
@@ -2699,33 +2981,15 @@ function createWebSheetFormulaPluginClass() {
   }
 
   cumipmt(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CUMIPMT"), (rate, nper, pv, startPeriod, endPeriod, type) => {
-      const start = Math.trunc(Number(startPeriod));
-      const end = Math.trunc(Number(endPeriod));
-      if (start < 1 || end < start) return webSheetFormulaError(ErrorType.NUM);
-      let total = 0;
-      for (let period = start; period <= end; period += 1) {
-        const value = webSheetFormulaIpmt(rate, period, nper, pv, 0, type);
-        if (value instanceof CellError) return value;
-        total += value;
-      }
-      return total;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CUMIPMT"), (rate, nper, pv, start, end, type) =>
+      webSheetFormulaCumulativePayment(rate, nper, pv, start, end, type, false),
+    );
   }
 
   cumprinc(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("CUMPRINC"), (rate, nper, pv, startPeriod, endPeriod, type) => {
-      const start = Math.trunc(Number(startPeriod));
-      const end = Math.trunc(Number(endPeriod));
-      if (start < 1 || end < start) return webSheetFormulaError(ErrorType.NUM);
-      let total = 0;
-      for (let period = start; period <= end; period += 1) {
-        const value = webSheetFormulaPpmt(rate, period, nper, pv, 0, type);
-        if (value instanceof CellError) return value;
-        total += value;
-      }
-      return total;
-    });
+    return this.runFunction(ast.args, state, this.metadata("CUMPRINC"), (rate, nper, pv, start, end, type) =>
+      webSheetFormulaCumulativePayment(rate, nper, pv, start, end, type, true),
+    );
   }
 
   effect(ast, state) {
@@ -2854,6 +3118,7 @@ function createWebSheetFormulaPluginClass() {
   unichar(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("UNICHAR"), (number) => {
       const codePoint = Math.trunc(Number(number));
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) return webSheetFormulaError(ErrorType.NA);
       try {
         return codePoint > 0 ? String.fromCodePoint(codePoint) : webSheetFormulaError(ErrorType.VALUE);
       } catch {
@@ -2865,7 +3130,7 @@ function createWebSheetFormulaPluginClass() {
   unicode(ast, state) {
     return this.runFunction(ast.args, state, this.metadata("UNICODE"), (text) => {
       const value = String(text ?? "");
-      return value ? value.codePointAt(0) : webSheetFormulaError(ErrorType.VALUE);
+      return value && !/[\uD800-\uDFFF]/u.test(value) ? value.codePointAt(0) : webSheetFormulaError(ErrorType.VALUE);
     });
   }
 
@@ -3086,70 +3351,8 @@ function createWebSheetFormulaPluginClass() {
     return this.runFunction(ast.args, state, this.metadata("BESSELY"), (x, n) => webSheetFormulaBesselY(x, n));
   }
 
-  dsum(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSUM"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "sum"),
-    );
-  }
-
-  dcount(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DCOUNT"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "count"),
-    );
-  }
-
-  dcounta(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DCOUNTA"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "counta"),
-    );
-  }
-
-  daverage(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DAVERAGE"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "average"),
-    );
-  }
-
-  dmax(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DMAX"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "max"),
-    );
-  }
-
-  dmin(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DMIN"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "min"),
-    );
-  }
-
-  dproduct(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DPRODUCT"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "product"),
-    );
-  }
-
-  dstdev(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSTDEV"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "stdev"),
-    );
-  }
-
-  dstdevp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DSTDEVP"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "stdevp"),
-    );
-  }
-
-  dvar(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DVAR"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "var"),
-    );
-  }
-
-  dvarp(ast, state) {
-    return this.runFunction(ast.args, state, this.metadata("DVARP"), (database, field, criteria) =>
-      webSheetFormulaDatabaseAggregate(database, field, criteria, "varp"),
-    );
+  database(ast, context) {
+    return databaseFunction(this, ast, context);
   }
 };
 }

@@ -1,3 +1,6 @@
+import {guid as discussionGuid} from "../workbook/discussion-id.js";
+import {discussionState, toggleDiscussion, publishDiscussion, syncLabel} from "./comment-sync.js";
+import {manualHidden,setManualHidden} from "../data/row-visibility.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $ribbonPanels,
@@ -165,6 +168,7 @@ import {
   ensureEditableRangesForProtection,
   ensureHeaderFormatAllowed,
   ensureHeaderFormatAllowedForSheet,
+  ensureHyperlinkPermission,
   ensureSheetProtectionPermission,
   openQuickAnalysisPopup,
   openTranslationPane,
@@ -628,11 +632,12 @@ function normalizeCommentReplies(comment) {
   if (Array.isArray(comment.replies)) {
     return comment.replies
       .map((reply) => ({
+        ...reply,
         author: String(reply?.author || annotationAuthor()),
         text: String(reply?.text || ""),
         createdAt: String(reply?.createdAt || reply?.updatedAt || ""),
       }))
-      .filter((reply) => reply.text.trim());
+      .filter((reply) => reply.text.trim() || reply.original);
   }
   if (typeof comment.text === "string" && comment.text.trim()) {
     return [
@@ -655,12 +660,15 @@ function makeCommentFromText(text, existingComment = null) {
   const existingReplies = normalizeCommentReplies(existingComment);
   const first = existingReplies[0] || {};
   return {
+    resolved: !!existingComment?.resolved,
     replies: [
       {
+        ...first,
         author: first.author || annotationAuthor(),
         text: trimmed,
         createdAt: first.createdAt || new Date().toISOString(),
       },
+      ...existingReplies.slice(1),
     ],
     updatedAt: new Date().toISOString(),
   };
@@ -672,9 +680,11 @@ function appendCommentReply(comment, text) {
   const trimmed = String(text ?? "").replace(/\r\n/g, "\n");
   if (!trimmed.trim()) return comment || null;
   return {
+    resolved: false,
     replies: [
       ...normalizeCommentReplies(comment),
       {
+        id: discussionGuid(),
         author: annotationAuthor(),
         text: trimmed,
         createdAt: new Date().toISOString(),
@@ -933,7 +943,7 @@ function showCommentThreadPopup(row, col, options = {}) {
   popup.dataset.col = String(col);
   popup.setAttribute("role", "dialog");
   popup.setAttribute("aria-label", "コメント");
-  popup.innerHTML = commentThreadPopupHtml(row, col, replies);
+  popup.innerHTML = commentThreadPopupHtml(row, col, replies, cell?.comment?.resolved);
   positionAnnotationPopup(popup, sheet, row, col);
   document.querySelector("#cellCommentThreadPopup")?.remove();
   $sheetHost.find(".sheet-grid")[0]?.append(popup);
@@ -950,7 +960,8 @@ function showCommentThreadPopup(row, col, options = {}) {
 
 
 
-function commentThreadPopupHtml(row, col, replies) {
+function commentThreadPopupHtml(row, col, replies, resolved = false) {
+  const live=discussionState(state.model, activeSheet(),row,col,replies[0]?.id);
   const address = `${columnName(col)}${row}`;
   return `
     <span class="cell-annotation-pointer" aria-hidden="true"></span>
@@ -959,6 +970,8 @@ function commentThreadPopupHtml(row, col, replies) {
         <strong>コメント</strong>
         <span>${escapeHtml(address)}</span>
       </div>
+      ${live==null?"":`<button type="button" class="comment-thread-button" title="${syncLabel("title")}" data-comment-thread-action="sync" aria-pressed="${live}">${syncLabel(live?"on":"off")}</button>`}
+      <button type="button" class="comment-thread-button" data-comment-thread-action="resolve" aria-pressed="${!!resolved}">${resolved ? "再開" : "解決済みにする"}</button>
       <button class="comment-thread-close" type="button" data-comment-thread-action="close" aria-label="閉じる">×</button>
     </div>
     <div class="comment-thread-list" aria-label="投稿履歴">
@@ -1014,13 +1027,62 @@ function annotationPopupPosition(sheet, row, col) {
 
 
 
+function mayComment(sheet) {
+  return ensureSheetProtectionPermission(sheet,"allowEditObjects","保護されたシートではコメントを変更できません。");
+}
+function receiveDiscussion(row,col,root,reply,resolved,sheet){
+  const sheetIndex=state.model?.sheets?.indexOf(sheet) ?? -1;
+  if(sheetIndex < 0) return false;
+  const cell=sheet?.cells[cellKey(row,col)];
+  if (!cell?.comment || !discussionState(state.model,sheet,row,col,root) || !mayComment(sheet))return false;
+  const replies=normalizeCommentReplies(cell.comment);
+  if(replies[0]?.id!==root)return false;
+  if(reply && replies.some(r=>r.id===reply.id))return true;
+  const point={sheetIndex,row,col},range=normalizeRange(point,point);
+  const before=captureCellsForHistory(sheet,range);
+  if(reply)replies.push(reply);
+  cell.comment={replies,resolved:resolved??cell.comment.resolved,updatedAt:new Date().toISOString()};
+  pushHistory({sheetIndex,before,after:captureCellsForHistory(sheet,range),
+    selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメント同期"});
+  if (sheetIndex!==state.activeSheetIndex) return true;
+  const popup=document.querySelector("#cellCommentThreadPopup");
+  if(popup && +popup.dataset.row===row && +popup.dataset.col===col){
+    const draft=popup.querySelector("textarea").value;
+    showCommentThreadPopup(row,col);
+    const field=document.querySelector("#cellCommentThreadPopup textarea");
+    if(field)field.value=draft;
+  }
+  setStatus(columnName(col)+row+syncLabel(reply?"post":"status"));
+  return true;
+}
 function handleCommentThreadAction(event) {
   const popup = event.currentTarget.closest("#cellCommentThreadPopup");
   if (!popup) return;
   event.preventDefault();
   event.stopPropagation();
   const action = event.currentTarget.dataset.commentThreadAction;
-  if (action === "reply") {
+  if (action === "sync") {
+    const row=+popup.dataset.row,col=+popup.dataset.col,sheet=activeSheet();
+    const root=sheet.cells[cellKey(row,col)]?.comment?.replies?.[0]?.id;
+    if(!discussionState(state.model,sheet,row,col,root) && !mayComment(sheet))return;
+    toggleDiscussion(state.model,sheet,row,col,root,receiveDiscussion);
+    const live=discussionState(state.model,sheet,row,col,root);
+    event.currentTarget.setAttribute("aria-pressed",String(live));
+    event.currentTarget.textContent=syncLabel(live?"on":"off");
+  } else if (action === "resolve") {
+    const row = Number(popup.dataset.row), col = Number(popup.dataset.col);
+    const sheet = activeSheet(), cell = sheet.cells[cellKey(row,col)];
+    if (!cell?.comment || !mayComment(sheet)) return;
+    const point = {sheetIndex:state.activeSheetIndex,row,col};
+    const range = normalizeRange(point,point);
+    const before = captureCellsForHistory(sheet,range);
+    cell.comment = {replies:normalizeCommentReplies(cell.comment),resolved:!cell.comment.resolved,updatedAt:new Date().toISOString()};
+    pushHistory({sheetIndex:state.activeSheetIndex,before,after:captureCellsForHistory(sheet,range),
+      selectionBefore:range,selectionAfter:range,label:columnName(col)+row+" コメントの状態"});
+    publishDiscussion(state.model,sheet,row,col,cell.comment);
+    renderSheet();
+    showCommentThreadPopup(row,col);
+  } else if (action === "reply") {
     appendCommentReplyFromPopup(popup);
   } else {
     closeCommentThreadPopup();
@@ -1060,7 +1122,9 @@ function appendCommentReplyFromPopup(popup) {
   const range = normalizeRange({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col });
   const before = captureCellsForHistory(sheet, range);
   const cell = ensureCellModel(sheet, row, col);
+  if(!mayComment(sheet))return false;
   cell.comment = appendCommentReply(cell.comment, text);
+  publishDiscussion(state.model,sheet,row,col,cell.comment,cell.comment.replies.at(-1));
   internCellsInRange(sheet, range);
   const after = captureCellsForHistory(sheet, range);
   pushHistory({
@@ -1103,6 +1167,7 @@ function replyToCellComment(row, col) {
 
 function deleteCellComment(row, col) {
   const sheet = activeSheet();
+  if(!mayComment(sheet))return;
   const cell = sheet.cells[cellKey(row, col)];
   if (!cellHasComment(cell)) return;
   const range = normalizeRange({ sheetIndex: state.activeSheetIndex, row, col }, { sheetIndex: state.activeSheetIndex, row, col });
@@ -1752,9 +1817,7 @@ function rangeHasFormulaContent(sheet, range) {
 
 
 function cellHasFormulaContent(cell) {
-  if (!cell) return false;
-  if (typeof cell.formula === "string" && cell.formula.trim().startsWith("=")) return true;
-  return typeof cell.raw === "string" && cell.raw.trim().startsWith("=");
+  return typeof cell?.formula === "string" && cell.formula.trim().startsWith("=");
 }
 
 
@@ -1809,9 +1872,11 @@ function applyHeaderHiddenToSheet(sheet, kind, ranges, hidden) {
     } else {
       for (let index = range.top; index <= range.bottom; index += 1) {
         const targetRow = sheet.rows[index - 1];
-        if (targetRow && targetRow.hidden !== hidden) {
-          targetRow.hidden = hidden;
-          targetRow.height = hidden ? 0 : targetRow.height || sheet.defaultRowHeight || rowHeightToPixels(15);
+        if (targetRow && manualHidden(targetRow) !== hidden) {
+          // Visibility collapses the track. Retain its measured size for
+          // unhide, including across save/reopen. Recover old zero-height rows.
+          setManualHidden(targetRow, hidden);
+          if (!hidden && !targetRow.height) targetRow.height = sheet.defaultRowHeight || rowHeightToPixels(15);
           changed += 1;
         }
       }
@@ -2043,7 +2108,7 @@ function applyHeaderSizeToSheet(sheet, kind, ranges, size) {
         const targetRow = sheet.rows[index - 1];
         if (targetRow && targetRow.height !== size) {
           targetRow.height = size;
-          targetRow.hidden = false;
+          setManualHidden(targetRow,false);
           changed += 1;
         }
       }
@@ -2247,7 +2312,7 @@ function formatCellsDialogHtml(cell, sheet = activeSheet()) {
             <legend>文字の制御</legend>
             <div class="format-stack">
               <label class="format-check"><input type="checkbox" ${css.whiteSpace === "pre-wrap" ? "checked" : ""} data-format-field="wrapText" /> 折り返して全体を表示する</label>
-              <label class="format-check"><input type="checkbox" data-format-field="shrinkToFit" /> 縮小して全体を表示する</label>
+              <label class="format-check"><input type="checkbox" ${cell.excelTextAlignment?.shrinkToFit ? "checked" : ""} data-format-field="shrinkToFit" /> 縮小して全体を表示する</label>
             </div>
           </fieldset>
         </section>
@@ -2407,6 +2472,8 @@ function handleFormatDialogAction(event) {
 
 
 function handleFormatDialogFieldChange(event) {
+  const panel = event.target?.closest?.("[data-format-panel]");
+  if (panel) panel.dataset.modified = "true";
   const fieldName = event.target?.dataset?.formatField || "";
   const dialog = event.target?.closest?.("#formatCellsDialog");
   if (dialog && event.type === "change" && (fieldName === "dateFormat" || fieldName === "numberCategory")) {
@@ -2480,6 +2547,7 @@ function collectFormatDialogValues(dialog = document.querySelector("#formatCells
   const activeTab = dialog?.querySelector("[data-format-dialog-tab].is-active")?.dataset.formatDialogTab || state.formatDialog?.activeTab || "number";
   return {
     activeTab,
+    editedTabs: Array.from(dialog?.querySelectorAll('[data-format-panel][data-modified="true"]') || [], el=>el.dataset.formatPanel),
     numberCategory: field("numberCategory")?.value || "general",
     decimals: Math.max(0, Math.min(6, Number(field("decimals")?.value || 0))),
     useSeparator: checked("useSeparator"),
@@ -2583,13 +2651,13 @@ function applyFormatDialogChangesToSheetGroup(targetRanges, activeRange, values)
 
 
 function applyFormatDialogValuesToSheetRanges(sheet, ranges, values) {
-  const activeTab = values.activeTab || "number";
-  const border = activeTab === "border" ? borderModelFromDialog(values) : null;
-  const numFmt = activeTab === "number" ? numberFormatFromDialog(values) : "";
+  const tabs = values.editedTabs?.length ? values.editedTabs : [values.activeTab || "number"];
+  const border = tabs.includes("border") ? borderModelFromDialog(values) : null;
+  const numFmt = tabs.includes("number") ? numberFormatFromDialog(values) : "";
   ranges.forEach((range) => {
     forEachCellInRange(range, (row, col) => {
       const cell = ensureCellModel(sheet, row, col);
-      switch (activeTab) {
+      for (const activeTab of tabs) switch (activeTab) {
         case "number":
           applyCellNumberFormat(cell, numFmt);
           break;
@@ -2660,8 +2728,13 @@ function applyDialogAlignmentCss(cell, values) {
     delete css.whiteSpace;
     delete css.overflowWrap;
   }
-  if (values.shrinkToFit) css.fontSizeAdjust = "from-font";
-  else delete css.fontSizeAdjust;
+  delete css.fontSizeAdjust;
+  if (values.shrinkToFit && !values.wrapText) {
+    cell.excelTextAlignment = { ...cell.excelTextAlignment, shrinkToFit: true };
+  } else if (cell.excelTextAlignment?.shrinkToFit) {
+    cell.excelTextAlignment = { ...cell.excelTextAlignment };
+    delete cell.excelTextAlignment.shrinkToFit;
+  }
 }
 
 
@@ -2689,6 +2762,7 @@ function ensureDialogCellCss(cell) {
 function applyDialogBorders(cell, range, row, col, values, border) {
   cell.borders = cell.borders || {};
   if (values.borderPreset === "none") {
+    if (cell.excelDecoration) delete cell.excelDecoration.diagonal;
     cell.borders = {};
     return;
   }
@@ -2838,6 +2912,10 @@ function openHyperlinkTarget(hyperlink) {
   if (openInternalHyperlink(text)) {
     setStatus(`リンク先へ移動しました：${text}`);
     return true;
+  }
+  if (text.startsWith("#")) {
+    setStatus("リンク先が見つかりません。" + text);
+    return false;
   }
   window.open(text, "_blank", "noopener,noreferrer");
   setStatus(`リンクを開きました：${text}`);
@@ -3385,7 +3463,7 @@ function applyHyperlinkToSheetGroup(point, options, range) {
   for (const sheetIndex of sheetIndexes) {
     const sheet = state.model?.sheets?.[sheetIndex];
     if (!sheet) continue;
-    if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) return true;
+    if (!ensureHyperlinkPermission(sheet, range)) return true;
     const targetRanges = materializedRangesForSheet(sheet, [range], sheetIndex);
     const targetRange = targetRanges[0];
     if (targetRange) items.push({ sheetIndex, sheet, range: targetRange });
@@ -3418,6 +3496,7 @@ function applyHyperlinkToSheetGroup(point, options, range) {
 function applyHyperlinkToCell(point, options) {
   const sheet = activeSheet();
   const range = normalizeRange(point, point);
+  if (!ensureHyperlinkPermission(sheet, range)) return true;
   if (!options.skipSheetGroup && applyHyperlinkToSheetGroup(point, options, range)) return true;
   const before = captureCellsForHistory(sheet, range);
   applyHyperlinkToSheetCell(sheet, point.row, point.col, options);

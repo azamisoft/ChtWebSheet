@@ -1,4 +1,9 @@
+import { insertSheetModels } from "../workbook/sheet-references.js";
+import { workbookStructureLocked } from "../workbook/write-policy.js";
+import {rowWidth} from "../workbook/pivot-analytics.js";
+import {bindPivotSource} from "../workbook/pivot-dependencies.js";
 // Feature module; shared bindings are imported explicitly.
+import { reportStamp,initialLayout } from "../workbook/pivot-layout.js";
 import {
   $formulaInput,
   $horizontalScrollbar,
@@ -1450,6 +1455,7 @@ function closeDataDialogOnEscape(event) {
 
 
 function insertPivotSummaryFromSelection() {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const range = singleInsertDataRange("ピボットテーブル");
   if (!range) return;
   if (insertPivotSummaryToSheetGroup(range)) return;
@@ -1490,6 +1496,7 @@ function insertPivotSummaryFromSelection() {
 
 
 function insertPivotSummaryToSheetGroup(range) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const sheetIndexes = activeSheetGroupEditIndexes();
   if (sheetIndexes.length <= 1 || !range || !state.model) return false;
   const insertIndex = state.model.sheets.length;
@@ -1553,9 +1560,9 @@ function writePivotSummarySheet(sheet, summary, sheetIndex = state.activeSheetIn
 function writePivotSummaryAt(sheet, summary, startRow = 1, startCol = 1, sheetIndex = state.activeSheetIndex) {
   const headers = summary.headers;
   ensureSheetSize(sheet, startRow + summary.rows.length, startCol + headers.length - 1);
-  headers.forEach((header, index) => updateCellModel(sheet, startRow, startCol + index, header));
+  headers.forEach((header, index) => updateCellModel(sheet, startRow, startCol + index, header, {literal:true}));
   summary.rows.forEach((row, rowIndex) => {
-    row.forEach((value, colIndex) => updateCellModel(sheet, startRow + rowIndex + 1, startCol + colIndex, value));
+    row.forEach((value, colIndex) => updateCellModel(sheet, startRow + rowIndex + 1, startCol + colIndex, value, {literal:true}));
   });
   const range = normalizeRange(
     { sheetIndex, row: startRow, col: startCol },
@@ -1566,6 +1573,7 @@ function writePivotSummaryAt(sheet, summary, startRow = 1, startCol = 1, sheetIn
   sheet.tables.push({
     id: uniqueWorksheetObjectId("pivot"),
     name: nextPivotTableName(sheet),
+    ...(summary.pivotSource ? { pivotSource: summary.pivotSource, pivotStamp: reportStamp(sheet, range) } : {}),
     range,
     showHeaderRow: true,
     showFilterButton: true,
@@ -1623,6 +1631,7 @@ function pivotSummaryFromRange(sheet, range) {
     .sort((left, right) => String(left.label).localeCompare(String(right.label), "ja"))
     .map((group) => [group.label, group.count, group.sum]);
   return {
+    pivotSource: bindPivotSource(sheet, {range: {top:range.top,left:range.left,bottom:range.bottom,right:range.right}, valueIndex: valueCol.index }),
     headers: [labelHeader || "行ラベル", "データの個数", `合計 / ${valueCol.header || "値"}`],
     rows,
   };
@@ -1631,10 +1640,10 @@ function pivotSummaryFromRange(sheet, range) {
 
 
 function uniqueSheetNameWithBase(base, existingNames) {
-  const existing = new Set(existingNames);
+  const existing = new Set(existingNames.map(n => n.toLowerCase()));
   let index = 1;
   let name = `${base}${index}`;
-  while (existing.has(name)) {
+  while (existing.has(name.toLowerCase())) {
     index += 1;
     name = `${base}${index}`;
   }
@@ -1655,17 +1664,85 @@ function recommendedChartTypeForSelection() {
 
 
 
+export function pivotChartData(sheet, report, type) {
+  const l = report.pivotLayout || initialLayout(report.pivotSource);
+  const depth = report.pivotLayout ? 1 : report.pivotHeaderDepth || 1;
+  const n = rowWidth(l);
+  const { top, left, bottom, right } = report.range;
+  const first = top + depth,
+    last = bottom - Number(!!l.totals?.bottom && !!l.rows.length && bottom > first);
+  const end =
+    right - (l.totals?.right && l.columns.length && right - left + 1 - n > l.values.length ? l.values.length : 0);
+  const labels = [],
+    series = [],
+    sheetId = getSheetId(sheet.name);
+  const ref = (col, r = first, b = last) => absoluteRangeReference(sheet, { top: r, left: col, right: col, bottom: b });
+  const rowIds = report.pivotMembers?.row || Array.from({ length: last - first + 1 }, (_, i) => i);
+  const contiguous = rowIds.every((id, i) => id === i);
+  const groups = new Set(report.pivotMembers?.col);
+  const path = [];
+  for (const i of rowIds) {
+    for (let j = 0; j < n; j++) {
+      const text = getDisplayForCell(sheet, sheetId, first + i, left + j);
+      if (text !== "" || l.repeat !== false) path[j] = text;
+    }
+    labels.push(path.filter((x) => x !== "").join(" / ") || String(i + 1));
+  }
+  for (let col = left + n; col <= end; col++) {
+    if (groups.size && !groups.has(Math.floor((col - left - n) / l.values.length))) continue;
+    const values = rowIds.map((i) => {
+      const cell = sheet.cells[first + i + ":" + col];
+      return typeof cell?.raw === "number" ? cell.raw : null;
+    });
+    series.push({
+      name: String(getDisplayForCell(sheet, sheetId, first - 1, col)),
+      values,
+      nameRef: ref(col, first - 1, first - 1),
+      valuesRef: contiguous ? ref(col, first, first + rowIds.length - 1) : "",
+    });
+  }
+  return {
+    pivotId: report.id,
+    labels,
+    labelsRef: n === 1 && contiguous ? ref(left, first, first + rowIds.length - 1) : "",
+    series: type === "pie" ? series.slice(0, 1) : series,
+    sourceSheet: sheet.name,
+    sourceRange: rangeToLabel(report.range),
+    sourceRef: absoluteRangeReference(sheet, report.range),
+  };
+}
 function insertChartFromSelection(type, options = {}) {
-  const range = singleInsertDataRange(options.pivot ? "ピボットグラフ" : "グラフ");
+  let report;
+  if (options.pivot) {
+    report =
+      options.report ||
+      activeSheet().tables?.find(
+        (t) =>
+          t.pivotSource &&
+          state.selected &&
+          state.selected.row >= t.range.top &&
+          state.selected.row <= t.range.bottom &&
+          state.selected.col >= t.range.left &&
+          state.selected.col <= t.range.right,
+      );
+    if (!report) {
+      const before = activeSheet();
+      insertPivotSummaryFromSelection();
+      if (activeSheet() === before) return;
+      report = activeSheet().tables?.find((t) => t.pivotSource);
+      if (!report) return;
+    }
+  }
+  const range = report?.range || singleInsertDataRange("グラフ");
   if (!range) return;
   const sheet = activeSheet();
-  const chart = chartDataFromRange(sheet, range, type);
+  const chart = report ? pivotChartData(sheet, report, type) : chartDataFromRange(sheet, range, type);
   if (!chart.series.length || !chart.series.some((series) => series.values.some((value) => Number.isFinite(value)))) {
     showMessageBox("グラフを作成するための数値データが見つかりません。", { title: "Cht WebSheet" });
     return;
   }
   const chartType = type === "recommended" ? recommendedChartTypeForSelection() : type;
-  if (insertChartToSheetGroup(chartType, range, options)) return;
+  if (!report && insertChartToSheetGroup(chartType, range, options)) return;
   const descriptor = chartDescriptor(chart, chartType, range, options);
   const anchor = {
     sheetIndex: state.activeSheetIndex,
@@ -1677,8 +1754,6 @@ function insertChartFromSelection(type, options = {}) {
     anchor,
   });
 }
-
-
 
 function insertChartToSheetGroup(chartType, range, options = {}) {
   const sheetIndexes = activeSheetGroupEditIndexes();
@@ -1754,6 +1829,7 @@ function insertChartToSheetGroup(chartType, range, options = {}) {
 
 
 function insertChartSheetFromSelection(type = recommendedChartTypeForSelection(), options = {}) {
+  if (workbookStructureLocked(state.model)) { setStatus("ブックの構成が保護されています。"); return false; }
   const range = singleInsertDataRange("グラフ");
   if (!range || !state.model) return;
   const sourceSheet = activeSheet();
@@ -1812,7 +1888,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
   const end = endingCellForPixelSize(sheet, 2, 2, width, height);
   ensureSheetSize(sheet, end.row + 1, end.col + 1);
 
-  state.model.sheets.splice(insertIndex, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertIndex, [sheet]);
   state.activeSheetIndex = insertIndex;
   state.selectedSheetIndexes = [];
   state.selected = null;
@@ -1830,6 +1906,7 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
   renderWorkbook();
   updateSelectionUi();
   pushSheetInsertHistory(insertIndex, sheet, activeSheetBefore, insertIndex, `${name} グラフ シート作成`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -1838,7 +1915,12 @@ function insertChartSheetFromSelection(type = recommendedChartTypeForSelection()
 
 
 
+import { classicPlots, classicPlot } from "./classic-plots.js";
+import { advancedPlot, extendedTypes } from "./advanced-charts.js";
 function chartDescriptor(chart, type, range, options = {}) {
+  if (type === "combo") chart = { ...chart, combo: true, series: chart.series.map((s, i) => ({
+    ...s, plotType: s.plotType || (i ? "line" : "column"), secondary: s.secondary ?? i > 0,
+  })) };
   const width = Math.max(1, Math.round(Number(options.width) || 520));
   const height = Math.max(1, Math.round(Number(options.height) || 320));
   const title = Object.prototype.hasOwnProperty.call(options, "title") && String(options.title || "").trim()
@@ -1890,7 +1972,10 @@ function chartDataFromRange(sheet, range, type) {
   for (let col = valueCols.start; col <= valueCols.end; col += 1) {
     const values = [];
     for (let row = labelRows.start; row <= labelRows.end; row += 1) {
-      values.push(cellNumericValue(sheet, sheetId, row, col));
+      // Classic column templates can start with empty cells. Keep this
+      // path separate from sparse line/area data and ChartEx hierarchies.
+      const gaps=extendedTypes.includes(type)||classicPlots.includes(type)||["line","area","combo","scatter"].includes(type);
+      values.push(cellNumericValue(sheet, sheetId, row, col, gaps));
     }
     if (!values.some((value) => Number.isFinite(value))) continue;
     const name = hasHeaderRow ? String(getDisplayForCell(sheet, sheetId, range.top, col) || columnName(col)) : columnName(col);
@@ -1901,16 +1986,37 @@ function chartDataFromRange(sheet, range, type) {
       valuesRef: absoluteRangeReference(sheet, { top: labelRows.start, left: col, bottom: labelRows.end, right: col }),
     });
   }
+  if(["treemap","sunburst"].includes(type) && hasLabelCol && cols>2 && series.length===1){
+    const levels=[];
+    for(let col=range.right-1;col>=range.left;col--){
+      const level=[];
+      for(let row=labelRows.start;row<=labelRows.end;row++)level.push(String(getDisplayForCell(sheet,sheetId,row,col)??""));
+      levels.push(level);
+    }
+    series[0].levels=levels;
+    return {labels:levels[0],labelsRef:absoluteRangeReference(sheet,{top:labelRows.start,left:range.left,bottom:labelRows.end,right:range.right-1}),series};
+  }
   const chart = { labels, ...(labelsRef ? { labelsRef } : {}), series };
+  if (type === "bubble") {
+    const groups = [];
+    for (let i=0; i+2<series.length; i+=3) {
+      const [x,y,size] = series.slice(i,i+3);
+      groups.push({...y, values:x.values, valuesRef:x.valuesRef, yValues:y.values, yValuesRef:y.valuesRef,
+        bubbleSizes:size.values,bubbleSizesRef:size.valuesRef});
+    }
+    return {...chart,series:series.length % 3 === 0 ? groups : []};
+  }
+  if (type === "stock" && ![3,4].includes(series.length)) return {...chart,series:[]};
   if (type === "pie" && series.length > 1) return { ...chart, series: [series[0]] };
   return chart;
 }
 
 
 
-function cellNumericValue(sheet, sheetId, row, col) {
+function cellNumericValue(sheet, sheetId, row, col, keepBlanks = false) {
   const raw = sheet.cells[cellKey(row, col)]?.raw;
   const value = raw != null ? raw : getDisplayForCell(sheet, sheetId, row, col);
+  if (keepBlanks && (value==null||value==="")) return null;
   const number = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,¥$€£%]/g, ""));
   return Number.isFinite(number) ? number : null;
 }
@@ -1945,7 +2051,11 @@ function chartSvg(chart, type, options = {}) {
   const title = String(titleText || "").trim()
     ? `<text data-chart-title="chart" x="${width / 2}" y="25" text-anchor="middle" ${chartTextSvgAttrs(chart?.titleStyle, { fontSize: 16, fontWeight: "600", fill: "#1f2937" })}>${escapeXml(titleText)}</text>`
     : "";
-  const content = type === "line"
+  const analysis = chart.dataTable || chart.series?.some(s => s.errorBars?.length || s.trends?.length);
+  const canAnalyze = ["line","column","area","combo","scatter"].includes(type);
+  const content = analysis && canAnalyze ? advancedPlot(chart,type,plot) : classicPlots.includes(type) ? classicPlot(chart,type,plot) : extendedTypes.includes(type) || type==="combo" || type==="area"
+    ? advancedPlot(chart, type, plot)
+    : type === "line"
     ? lineChartSvg(chart, plot)
     : type === "pie"
       ? pieChartSvg(chart, plot)
@@ -1965,6 +2075,7 @@ function chartSvg(chart, type, options = {}) {
       ${title}
       ${plotAreaRect}
       ${content}
+      ${analysis && !canAnalyze ? '<text x="12" y="42" fill="#a33c18" font-size="11">Analysis preview unavailable</text>' : ""}
       ${axisTitles}
       ${legend}
     </svg>
@@ -2179,15 +2290,16 @@ function lineChartSvg(chart, plot) {
   const span = max === min ? 1 : max - min;
   const xFor = (index) => plot.left + (chart.labels.length <= 1 ? 0 : (index / (chart.labels.length - 1)) * (plot.right - plot.left));
   const yFor = (value) => plot.bottom - (((Number(value) || 0) - min) / span) * (plot.bottom - plot.top);
+  const number = value => value==null && chart.blankMode!=="zero" ? NaN : Number(value);
   const lines = chart.series.map((series, seriesIndex) => {
     const color = chartSeriesColor(series, seriesIndex);
     const segments = [];
     let current = [];
     series.values.forEach((value, index) => {
-      const numeric = Number(value);
+      const numeric = number(value);
       if (Number.isFinite(numeric)) {
         current.push({ index, value: numeric });
-      } else if (current.length) {
+      } else if (current.length && chart.blankMode!=="span") {
         segments.push(current);
         current = [];
       }
@@ -2201,13 +2313,13 @@ function lineChartSvg(chart, plot) {
       .join("");
     const markers = series.values
       .map((value, index) => {
-        const numeric = Number(value);
+        const numeric = number(value);
         return Number.isFinite(numeric) ? chartMarkerSvg(series, seriesIndex, index, xFor(index), yFor(numeric), color) : "";
       })
       .join("");
     const labels = series.values
       .map((value, index) => {
-        const numeric = Number(value);
+        const numeric = number(value);
         if (!Number.isFinite(numeric)) return "";
         const label = chartDataLabelText(chart, series, value, index);
         return label
@@ -2565,19 +2677,31 @@ function chartMaxStackValue(chart) {
 
 function chartMaxValue(chart) {
   const values = chart.series.flatMap((series) => series.values).filter(Number.isFinite);
-  return Math.max(...values, 1);
+  return chart.axes?.value?.max ?? values.reduce((a,b)=>Math.max(a,b),1);
 }
 
 
 
 function chartMinValue(chart) {
   const values = chart.series.flatMap((series) => series.values).filter(Number.isFinite);
-  return Math.min(...values, 0);
+  return chart.axes?.value?.min ?? values.reduce((a,b)=>Math.min(a,b),0);
 }
 
 
 
 function chartTypeLabel(type) {
+  if (type === "doughnut") return "ドーナツ";
+  if (type === "radar") return "レーダー";
+  if (type === "bubble") return "バブル";
+  if (type === "stock") return "株価";
+
+  if (type === "area") return "面";
+  if (type === "funnel") return "じょうご";
+  if (type === "sunburst") return "サンバースト";
+  if (type === "boxWhisker") return "箱ひげ図";
+  if (type === "combo") return "組み合わせ";
+  if (type === "waterfall") return "ウォーターフォール";
+  if (type === "treemap") return "ツリーマップ";
   switch (type) {
     case "line":
       return "折れ線グラフ";

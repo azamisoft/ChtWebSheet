@@ -13,6 +13,15 @@ import { resolveDrawingShapeConnections } from "./ooxml-drawings.js";
 import { cellStyleInternPools } from "../../app-core.js";
 import { isCwsHtmlWorkbookFile } from "./startup-and-loading.js";
 import { cwsHtmlWorkbookModelFromSource } from "./startup-and-loading.js";
+import {protectedContainer, restrictedFileMessage} from "./excel-file-access.js";
+import {prepareChartSheets,bindChartSheets} from "./excel-chart-sheets.js";
+import { printArea, printRanges } from "./object-references.js";
+import { axisFormula, containsMatrixCall, graphArrayCall, referenceCall, spillOperand } from "../formula/reference-compiler.js";
+import { dynamicCall } from "../formula/excel-arrays.js";
+import { restoreFontSizes } from "./excel-font-sizes.js";
+import {rememberBinary} from "./excel-binary.js";
+import {readPackage,releasePackage} from "./excel-package-reader.js";
+import { captureExcelParts, recoverPrintAreas } from "./excel-compatibility.js";
 // Feature module; shared bindings are imported explicitly.
 import { ungzip } from "pako/lib/inflate.js";
 import {
@@ -118,7 +127,7 @@ import {
   internSheetCellStyles,
   internWorkbookCellStyles,
   materializeSheetStyleTable,
-  normalizeInkStrokes,
+  sheetInkStrokes,
   normalizeSheetStyleRanges,
   stableObjectKey,
 } from "../editing/structure-and-history.js";
@@ -178,6 +187,8 @@ import {
   rgbToHex,
   sheetHfDataDimensions,
   verticalAlignToFlex,
+  formulaEngineDefinedNameAliases,
+  translateFormulaForFormulaEngine,
   workbookTabSelectedSheetIndexes,
 } from "./formulas-and-sheet-tabs.js";
 import {
@@ -295,7 +306,7 @@ async function loadStandaloneOpenWorkbookFile(payload) {
   try {
     const file = standaloneOpenWorkbookPayloadToFile(payload);
     if (!file) throw new Error("転送されたファイル データが見つかりません。");
-    await loadExcelFile(file);
+    if (!await loadExcelFile(file)) return false;
     applyStandaloneOpenWorkbookSaveTarget();
     return true;
   } catch (error) {
@@ -417,6 +428,7 @@ async function createExcelJsWorkbookForImport(buffer, file, excelJsLoad) {
   prepareExcelJsWorkbookForFastImport(workbook);
   try {
     await workbook.xlsx.load(excelJsLoad.buffer, { ignoreNodes: EXCELJS_IMPORT_IGNORE_NODES });
+    restoreFontSizes(workbook, excelJsLoad.fontSizes);
     return { workbook, excelJsLoad };
   } catch (error) {
     if (excelJsLoad.convertedFromLegacyXls) throw error;
@@ -427,6 +439,7 @@ async function createExcelJsWorkbookForImport(buffer, file, excelJsLoad) {
   const fallbackLoad = await workbookBufferForExcelJs(buffer, file, { forceZipPreparation: true });
   workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(fallbackLoad.buffer, { ignoreNodes: EXCELJS_IMPORT_IGNORE_NODES });
+  restoreFontSizes(workbook, fallbackLoad.fontSizes);
   return { workbook, excelJsLoad: fallbackLoad };
 }
 
@@ -454,15 +467,16 @@ async function loadExcelFile(file, options = {}) {
   $toggleFormulasButton.prop("disabled", true);
 
   try {
-    const model = await readExcelWorkbookModel(file);
+    const { model, binary, stylePools } = await readExcelWorkbook(file);
     if (loadVersion !== state.workbookLoadVersion) return;
     // The Agent's preview, and the autosave snapshot held for it, belong to
     // the workbook that is replaced here.
     state.cwsAgentPreview = null;
     state.cwsAgentPersistenceSnapshot = null;
     state.model = model;
-    resetCellStyleInternPools();
-    internWorkbookCellStyles(model);
+    // The styles were pooled while the file was read. Storing every cell again
+    // would drop what the reader has attached to single cells since.
+    Object.assign(cellStyleInternPools, stylePools);
     state.model.sourceFileSignature = sourceFileSignature;
     state.openedFileSignature = sourceFileSignature;
     state.model.saveType = defaultSaveTypeForLoadedFile(file.name);
@@ -492,6 +506,7 @@ async function loadExcelFile(file, options = {}) {
     state.undoStack = [];
     state.redoStack = [];
     state.workbookRevision = 0;
+    if (binary) rememberBinary(state.model,file,state.workbookRevision);
     markWorkbookSavedClean();
     clearWorkbookClipboardState();
     state.selected = null;
@@ -531,6 +546,7 @@ async function loadExcelFile(file, options = {}) {
     await flushWorkbookPersistence();
     debugWorkbookLoadTrace("persistence:done");
     clearPendingFileLoadRecoveryMarker();
+    return true;
   } catch (error) {
     console.error(error);
     if (loadVersion !== state.workbookLoadVersion) return;
@@ -541,6 +557,7 @@ async function loadExcelFile(file, options = {}) {
       : "読み込みに失敗しました。新しいブックを作成しました。");
     showAppAlert(`読み込みに失敗しました: ${message}`, "error");
     clearPendingFileLoadRecoveryMarker();
+    return false;
   }
 }
 
@@ -633,7 +650,7 @@ async function workbookBufferForExcelJs(buffer, file = null, options = {}) {
     let changed = false;
     changed = await normalizeSpreadsheetMainNamespacePrefixesForExcelJs(zip) || changed;
     await Promise.all(Object.keys(zip.files)
-      .filter((path) => /^xl\/tables\/table\d+\.xml$/i.test(path))
+      .filter((path) => /^xl\/tables\/[^/]+\.xml$/i.test(path))
       .map(async (path) => {
         const file = zip.file(path);
         if (!file) return;
@@ -692,8 +709,8 @@ function normalizeSpreadsheetMainNamespacePrefixesXml(xml) {
 
 function isLegacyXlsWorkbook(file, buffer = null) {
   const name = String(file?.name || "").toLowerCase();
-  if (/\.xls$/i.test(name)) return true;
-  if (/\.(xlsx|xlsm)$/i.test(name)) return false;
+  if (/\.xlsb?$/i.test(name)) return true;
+  if (/\.(xlsx|xlsm|xltx|xltm)$/i.test(name)) return false;
   const type = String(file?.type || "").toLowerCase();
   if (type === "application/vnd.ms-excel") return !isZipWorkbookBuffer(buffer);
   return isLegacyXlsWorkbookBuffer(buffer);
@@ -726,6 +743,7 @@ function isLegacyXlsWorkbookBuffer(buffer) {
 function convertLegacyXlsBufferToXlsxBuffer(buffer, sourceName = "workbook.xls") {
   try {
     const sourceWorkbook = XLSX.read(buffer, {
+      bookVBA: true,
       type: "array",
       cellDates: false,
       cellFormula: true,
@@ -737,12 +755,13 @@ function convertLegacyXlsBufferToXlsxBuffer(buffer, sourceName = "workbook.xls")
     if (!sourceWorkbook?.SheetNames?.length) throw new Error("ワークシートが見つかりません。");
     return normalizeArrayBuffer(XLSX.write(sourceWorkbook, {
       type: "array",
-      bookType: "xlsx",
+      bookType: sourceWorkbook.vbaraw ? "xlsm" : "xlsx",
+      bookVBA: true,
       cellDates: false,
       cellStyles: true,
     }));
   } catch (error) {
-    throw new Error(`旧形式の .xls ブックを読み込めませんでした（${sourceName}）。${error?.message || error}`);
+    throw new Error(`XLS / XLSB ブックを読み込めませんでした（${sourceName}）。${error?.message || error}`);
   }
 }
 
@@ -1358,7 +1377,12 @@ function normalizeArrayBuffer(value) {
 
 
 function stripUnsupportedTableAutoFilterXml(xml) {
+  // ExcelJS treats tableColumn as a leaf. Its parser closes the
+  // column at the first child end tag, losing subsequent fields before
+  // binding filter buttons. Flatten only the disposable reader copy.
+  // parseTableStateXml reads all children from the original package.
   return String(xml || "")
+    .replace(/(<tableColumn\b[^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/g, "$1/>")
     .replace(/<sortState\b[\s\S]*?<\/sortState>|<sortState\b[^>]*\/>/g, "")
     .replace(/<colorFilter\b[\s\S]*?<\/colorFilter>|<colorFilter\b[^>]*\/>/g, "");
 }
@@ -1475,6 +1499,9 @@ function createBlankWorkbookModel(sourceName = "Book1") {
     macros: [],
     workbookProperties: {},
     calcProperties: {},
+    // New workbooks follow Microsoft 365 Current Channel. Imported books
+    // without the extension keep their original UTF-16 calculation rules.
+    excelMetadata: { compatibilityVersion: { setVersion: "2" } },
     workbookView: normalizeWorkbookViewModel({ activeSheetIndex: 0 }, 1),
     mainWindowView: normalizeWorkbookWindowView({ id: "main", name: sourceName, sheetIndex: 0 }),
     activeWindowId: "main",
@@ -1576,7 +1603,7 @@ async function loadStandaloneWorkbookModel(model, options = {}) {
     if (scope && !workbookModel.cwsAgentDocumentId) workbookModel.cwsAgentDocumentId = scope.documentId;
     applyPersistedWorkbookSnapshot(saved?.model?.cwsAgentDocumentId === scope?.documentId && scope ? saved : {
       model: workbookModel,
-      activeSheetIndex: 0,
+      activeSheetIndex: workbookModel.activeSheetIndex ?? workbookModel.workbookView?.activeSheetIndex ?? 0,
       showFormulas: false,
       formulaBarLines: FORMULA_BAR_MIN_LINES,
       formulaBarExpandedLines: FORMULA_BAR_DEFAULT_EXPANDED_LINES,
@@ -1759,8 +1786,10 @@ function applyPersistedWorkbookSnapshot(snapshot) {
   if (openRefreshCount) setStatus(`${openRefreshCount} 件の接続を開くときに更新しました。`);
   requestAnimationFrame(() => {
     $sheetHost.scrollTop(0);
-    $sheetHost.scrollLeft(0);
-    $horizontalScrollbar.scrollLeft(0);
+    if (!activeSheet()?.rightToLeft) {
+      $sheetHost.scrollLeft(0);
+      $horizontalScrollbar.scrollLeft(0);
+    }
     updateHorizontalScrollbar();
   });
 }
@@ -1878,7 +1907,6 @@ function normalizePersistedWorkbookModel(model) {
     sheet.columns = Array.isArray(sheet.columns) ? sheet.columns : [];
     sheet.merges = Array.isArray(sheet.merges) ? sheet.merges : [];
     sheet.images = Array.isArray(sheet.images) ? sheet.images : [];
-    sheet.inkStrokes = normalizeInkStrokes(sheet.inkStrokes);
     sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
     sheet.autoFilter = sheet.autoFilter?.range ? sheet.autoFilter : null;
     sheet.showGridLines = sheet.showGridLines !== false;
@@ -1900,6 +1928,11 @@ function normalizePersistedWorkbookModel(model) {
     sheet.outlineSettings = normalizeOutlineSettings(sheet.outlineSettings);
     sheet.formulaAudits = normalizeFormulaAudits(sheet.formulaAudits);
     sheet.pageLayout = normalizedPageLayoutSettings(sheet.pageLayout, sheet);
+    recoverPrintAreas(sheet, text => {
+      const ranges = splitFormulaReferenceList(text).map(ref =>
+        decodeWorkbookRangeForModel(ref, { sheets: [sheet] })?.range);
+      return ranges.length > 1 && ranges.every(Boolean) ? printArea(ranges, rangeToLabel) : null;
+    });
     sheet.headerFooter = normalizedHeaderFooterSettings(sheet.headerFooter, sheet.pageLayout);
     sheet.hfData = Array.isArray(sheet.hfData) ? sheet.hfData : [];
     if (needsDrawingStarAdjustmentMigration) migratePersistedDrawingStarAdjustments(sheet);
@@ -1919,7 +1952,8 @@ function normalizePersistedWorkbookModel(model) {
     materializeSheetStyleTable(sheet);
     normalizeSheetStyleRanges(sheet);
     ensureSheetSize(sheet, targetRows, targetCols);
-    normalizePersistedSheetDateCells(sheet);
+    sheet.inkStrokes = sheetInkStrokes(sheet);
+    normalizePersistedSheetDateCells(sheet, sourceVersion < 9);
     compactSheetDefaultCellCss(sheet);
     internSheetCellStyles(sheet);
   });
@@ -2226,7 +2260,7 @@ function normalizeWorkbookCalcProperties(properties = {}) {
     fullPrecision: source.fullPrecision !== false && source.fullPrecision !== "0" && source.fullPrecision !== 0,
     iterate: source.iterate === true || source.iterate === "1" || source.iterate === 1,
     iterateCount: Math.max(1, Math.round(numberAttr("iterateCount", 100) || 100)),
-    iterateDelta: Math.max(0, numberAttr("iterateDelta", 0.001) || 0.001),
+    iterateDelta: Math.max(0, source.iterateDelta === "" ? 0.001 : numberAttr("iterateDelta", 0.001)),
   };
 }
 
@@ -2601,8 +2635,27 @@ function normalizedPaneActivePane(value, rows = 0, columns = 0) {
 
 
 
-function normalizePersistedSheetDateCells(sheet) {
-  Object.values(sheet?.cells || {}).forEach(normalizePersistedCellDateValues);
+function normalizePersistedSheetDateCells(sheet, legacy = false) {
+  for (const cell of Object.values(sheet?.cells || {})) {
+    // A date mask alone cannot distinguish a literal string from an old
+    // serialized Date. Even a newer snapshot can contain a contaminated
+    // ISO value paired with Date.toString() for the same instant.
+    // Older snapshots serialized Date objects as ISO timestamps with
+    // milliseconds. A calendar mask alone cannot promote an XLSX string.
+    const legacyDate = legacy && [cell?.raw, cell?.cached, cell?.display].some(
+      value => isJsDateDisplayString(value) || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+    );
+    if (legacyDate || cell?.raw instanceof Date || cell?.cached instanceof Date) {
+      normalizePersistedCellDateValues(cell);
+      continue;
+    }
+    if (!cell || cell.formula || !isDateFormat(cell.numFmt) || !isJsDateDisplayString(cell.cached)) continue;
+    if (typeof cell.raw !== "string" || !isIsoDateTimeString(cell.raw)) continue;
+    const time = Date.parse(cell.raw);
+    if (Number.isFinite(time) && Math.floor(time / 1000) === Math.floor(Date.parse(cell.cached) / 1000)) {
+      normalizePersistedCellDateValues(cell);
+    }
+  }
 }
 
 
@@ -2674,26 +2727,26 @@ function persistedDateDisplayValue(value) {
 function parsePersistedDateString(text) {
   const source = String(text || "").trim();
   if (!source) return null;
-  if (isIsoDateTimeString(source) || isJsDateDisplayString(source)) {
+  // Date.parse treats a date without a time as UTC. A worksheet date
+  // without a zone denotes a local calendar day, including at UTC-08:00.
+  if ((isIsoDateTimeString(source) && /(?:Z|[+-]\d\d:?\d\d)$/i.test(source)) || isJsDateDisplayString(source)) {
     const date = new Date(source);
     return Number.isNaN(date.getTime()) ? null : date;
   }
-  const japaneseDate = source.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  const japaneseDate = source.match(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?/);
   if (japaneseDate) {
-    const [, year, month, day, hour = "0", minute = "0", second = "0"] = japaneseDate;
-    return localDateFromPersistedParts(year, month, day, hour, minute, second);
+    return localDateFromPersistedParts(...japaneseDate.slice(1));
   }
-  const slashDate = source.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?)?$/);
+  const slashDate = source.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
   if (slashDate) {
-    const [, year, month, day, hour = "0", minute = "0", second = "0"] = slashDate;
-    return localDateFromPersistedParts(year, month, day, hour, minute, second);
+    return localDateFromPersistedParts(...slashDate.slice(1));
   }
   return null;
 }
 
 
 
-function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0", second = "0") {
+function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0", second = "0", fraction = "") {
   const y = Number(year);
   const m = Number(month);
   const d = Number(day);
@@ -2719,7 +2772,7 @@ function localDateFromPersistedParts(year, month, day, hour = "0", minute = "0",
   ) {
     return null;
   }
-  const date = new Date(y, m - 1, d, h, min, sec);
+  const date = new Date(y, m - 1, d, h, min, sec, Number(fraction.padEnd(3, "0")));
   if (
     date.getFullYear() !== y ||
     date.getMonth() !== m - 1 ||
@@ -2959,7 +3012,6 @@ function currentWorkbookSnapshot() {
     return { ...state.cwsAgentPersistenceSnapshot, savedAt: new Date().toISOString() };
   }
   const host = $sheetHost[0];
-  normalizeWorkbookDateCellsForPersistence(state.model);
   return {
     version: PERSISTENCE_SNAPSHOT_VERSION,
     savedAt: new Date().toISOString(),
@@ -2976,12 +3028,6 @@ function currentWorkbookSnapshot() {
       left: host?.scrollLeft || 0,
     },
   };
-}
-
-
-
-function normalizeWorkbookDateCellsForPersistence(model) {
-  (model?.sheets || []).forEach(normalizePersistedSheetDateCells);
 }
 
 
@@ -3162,7 +3208,8 @@ function workbookToModel(
     ...(workbookMetadata?.calcProperties || {}),
   });
   debugWorkbookLoadTrace("workbook-to-model:properties:done");
-  const sheets = workbook.worksheets.map((worksheet) => {
+  const arrayMasters = workbook.worksheets.map(() => []);
+  const sheets = workbook.worksheets.map((worksheet, sheetIndex) => {
     debugWorkbookLoadTrace(`workbook-to-model:sheet:${worksheet.name}:start`);
     const sheetModel = worksheetToModel(
       worksheet,
@@ -3176,6 +3223,7 @@ function workbookToModel(
       workbookSheetViewDetails[worksheet.name] || null,
       workbookOutlineDetails[worksheet.name] || null,
       workbookProperties,
+      arrayMasters[sheetIndex],
     );
     debugWorkbookLoadTrace(`workbook-to-model:sheet:${worksheet.name}:done`);
     return sheetModel;
@@ -3212,6 +3260,7 @@ function workbookToModel(
     activeSheetIndex,
     sheets,
   };
+  restoreArrayFollowers(model, arrayMasters);
   debugWorkbookLoadTrace("workbook-to-model:print-settings:start");
   applyDefinedNamePrintSettingsToModel(model);
   debugWorkbookLoadTrace("workbook-to-model:print-settings:done");
@@ -3219,6 +3268,37 @@ function workbookToModel(
   internWorkbookCellStyles(model);
   debugWorkbookLoadTrace("workbook-to-model:intern:done");
   return model;
+}
+
+// Excel stores followers as ordinary values. Resolve the master only
+// after every sheet, table and scoped name is available. A legacy array
+// we cannot evaluate must retain its original values.
+function restoreArrayFollowers(model, masters) {
+  let aliases;
+  masters.forEach((entries, sheetIndex) => {
+    const ranges = [];
+    for (const { cell, ref, bounds } of entries) {
+      const { formula, row, col } = cell;
+      if (!graphArrayCall(formula) && !dynamicCall.test(formula) &&
+          !containsMatrixCall(formula) && !formula.includes("#")) {
+        aliases ??= formulaEngineDefinedNameAliases(model);
+        const compiled = translateFormulaForFormulaEngine(formula, {
+          model, sheetIndex, row, col, definedNameAliases: aliases,
+        });
+        if (!/^=CWSMATRIX\(/i.test(compiled)) continue;
+      }
+      if (bounds.bottom > row || bounds.right > col) ranges.push(bounds);
+      else if (!axisFormula(formula) && !referenceCall(formula) && !spillOperand(formula)) continue;
+      cell.excelArray = { formula, ref };
+    }
+    if (!ranges.length) return;
+    for (const entry of Object.values(model.sheets[sheetIndex].cells)) {
+      if (entry.formula || !ranges.some(r => entry.row >= r.top && entry.row <= r.bottom &&
+          entry.col >= r.left && entry.col <= r.right)) continue;
+      entry.raw = entry.cached = null;
+      entry.display = "";
+    }
+  });
 }
 
 
@@ -3288,11 +3368,8 @@ function applyDefinedNamePrintSettingsToModel(model) {
       const sheet = sheets[decoded.sheetIndex];
       if (!sheet) return;
       sheet.pageLayout = normalizedPageLayoutSettings(sheet.pageLayout, sheet);
-      if (name === "_xlnm.Print_Area" && !sheet.pageLayout.printArea && decoded.kind === "cells") {
-        sheet.pageLayout.printArea = {
-          range: { ...decoded.range },
-          label: rangeToLabel(decoded.range),
-        };
+      if (name === "_xlnm.Print_Area") {
+        sheet.pageLayout.printArea = printArea([...printRanges(sheet.pageLayout.printArea), decoded.range], rangeToLabel);
       } else if (name === "_xlnm.Print_Titles") {
         sheet.pageLayout.printTitles = sheet.pageLayout.printTitles || { rows: null, cols: null };
         if (decoded.kind === "rows") {
@@ -3424,7 +3501,7 @@ function normalizePreservedOoxmlPackage(value = null) {
 
 async function extractPreservedOoxmlPackage(buffer, sourceName = "") {
   try {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await readPackage(buffer,JSZip);
     const entries = [];
     await Promise.all(Object.keys(zip.files)
       .filter((path) => preservedOoxmlEntryPath(path))
@@ -3563,7 +3640,6 @@ export {
   normalizeWorkbookAssets,
   normalizeWorkbookCalcProperties,
   normalizeWorkbookCustomView,
-  normalizeWorkbookDateCellsForPersistence,
   normalizeWorkbookImageAsset,
   normalizeWorkbookProperties,
   normalizeWorkbookViewModel,
@@ -3758,9 +3834,14 @@ function applyLegacyXlsDrawingsToModel(model, buffer) {
 }
 
 
-async function readExcelWorkbookModel(file, { signal, preservePackage = true } = {}) {
+// Reads an Excel file into a workbook model of its own: nothing of the open workbook is touched. `binary` says that
+// the file is an XLS or XLSB workbook, whose original is kept for saving it back (excel-binary.js). `stylePools` are
+// the pools its styles were interned in, for whoever opens the model.
+async function readExcelWorkbook(file, { signal, preservePackage = true } = {}) {
   signal?.throwIfAborted();
   let workbook = null;
+  let metadataBuffer = null;
+  const stylePools = { css: new Map(), borderSide: new Map(), borders: new Map() };
   try {
     debugWorkbookLoadTrace("arrayBuffer:start");
     const buffer = await file.arrayBuffer();
@@ -3768,6 +3849,11 @@ async function readExcelWorkbookModel(file, { signal, preservePackage = true } =
     debugWorkbookLoadTrace("arrayBuffer:done");
     debugWorkbookLoadTrace("workbook-modules:start");
     await loadWorkbookIoModules({ legacyXls: isLegacyXlsWorkbook(file, buffer) });
+    if(isLegacyXlsWorkbookBuffer(buffer)){
+      await loadXlsxModule();
+      const restriction=protectedContainer(XLSX,buffer);
+      if(restriction)throw new Error(restrictedFileMessage(restriction));
+    }
     debugWorkbookLoadTrace("workbook-modules:done");
     debugWorkbookLoadTrace("exceljs-buffer:start");
     let excelJsLoad = await workbookBufferForExcelJs(buffer, file);
@@ -3776,7 +3862,8 @@ async function readExcelWorkbookModel(file, { signal, preservePackage = true } =
     ({ workbook, excelJsLoad } = await createExcelJsWorkbookForImport(buffer, file, excelJsLoad));
     debugWorkbookLoadTrace("exceljs-load:done");
     signal?.throwIfAborted();
-    const metadataBuffer = excelJsLoad.convertedFromLegacyXls ? excelJsLoad.buffer : buffer;
+    metadataBuffer = excelJsLoad.convertedFromLegacyXls ? excelJsLoad.buffer : buffer;
+    const chartSheets = await prepareChartSheets(await readPackage(metadataBuffer,JSZip),workbook);
     const themeColors = parseThemeColors(workbook);
     debugWorkbookLoadTrace("metadata-extract:start");
     const [
@@ -3804,7 +3891,7 @@ async function readExcelWorkbookModel(file, { signal, preservePackage = true } =
     ]);
     debugWorkbookLoadTrace("metadata-extract:done");
     debugWorkbookLoadTrace("ooxml-preserve:start");
-    const preservedOoxmlPackage = !preservePackage || excelJsLoad.convertedFromLegacyXls ? null : await extractPreservedOoxmlPackage(buffer, file.name);
+    const preservedOoxmlPackage = preservePackage ? await extractPreservedOoxmlPackage(metadataBuffer, file.name) : null;
     debugWorkbookLoadTrace("ooxml-preserve:done");
 
     signal?.throwIfAborted();
@@ -3825,29 +3912,48 @@ async function readExcelWorkbookModel(file, { signal, preservePackage = true } =
         workbookCustomViews,
         workbookMetadata,
       );
+      bindChartSheets(model,chartSheets);
       applyWorkbookCellHyperlinksToModel(model, workbookCellHyperlinks);
-      if (excelJsLoad.convertedFromLegacyXls) {
+      return model;
+    }, stylePools);
+    if (!excelJsLoad.convertedFromLegacyXls) {
+      try {
+        await captureExcelParts(metadataBuffer,model,themeColors);
+      } catch (error) {
+        console.warn("Excel compatibility metadata unavailable",error);
+        model.excelWarnings = ["parts"];
+      }
+      signal?.throwIfAborted();
+    }
+    withIsolatedCellStylePools(() => {
+      if (excelJsLoad.convertedFromLegacyXls && !/\.xlsb$/i.test(file.name)) {
         debugWorkbookLoadTrace("legacy-xls-styles:start");
         applyLegacyXlsCellStylesToModel(model, buffer);
         debugWorkbookLoadTrace("legacy-xls-styles:done");
         applyLegacyXlsDrawingsToModel(model, buffer);
-        debugWorkbookLoadTrace("legacy-xls-style-ranges:start");
-        compactWorkbookStyleOnlyCellsToStyleRanges(model);
-        debugWorkbookLoadTrace("legacy-xls-style-ranges:done");
       }
+      // Excel can materialize tens of thousands of blank cells for a single
+      // style. Keep border-bearing cells addressable during live editing.
+      compactWorkbookStyleOnlyCellsToStyleRanges(model, {
+        keepBorders: !excelJsLoad.convertedFromLegacyXls,
+      });
       debugWorkbookLoadTrace("workbook-to-model:done");
-      return model;
-    });
+    }, stylePools);
     model.ooxmlPackage = preservedOoxmlPackage;
     signal?.throwIfAborted();
-    return model;
-  } finally { releaseExcelJsWorkbook(workbook); }
+    const binary = Boolean(excelJsLoad.convertedFromLegacyXls &&
+      (/\.xlsb$/i.test(file.name) ? isZipWorkbookBuffer(buffer) : isLegacyXlsWorkbookBuffer(buffer)));
+    return { model, binary, stylePools };
+  } finally {
+    releasePackage(metadataBuffer);
+    releaseExcelJsWorkbook(workbook);
+  }
 }
 
 
-function withIsolatedCellStylePools(callback) {
+function withIsolatedCellStylePools(callback, pools = { css: new Map(), borderSide: new Map(), borders: new Map() }) {
   const previous = { ...cellStyleInternPools };
-  Object.assign(cellStyleInternPools, { css: new Map(), borderSide: new Map(), borders: new Map() });
+  Object.assign(cellStyleInternPools, pools);
   try { return callback(); } finally { Object.assign(cellStyleInternPools, previous); }
 }
 
@@ -3859,7 +3965,7 @@ async function readWorkbookModelForRag(file, { signal } = {}) {
     signal?.throwIfAborted();
     return cwsHtmlWorkbookModelFromSource(text, file);
   }
-  return readExcelWorkbookModel(file, { signal, preservePackage: false });
+  return (await readExcelWorkbook(file, { signal, preservePackage: false })).model;
 }
 
 export { readWorkbookModelForRag };

@@ -1,5 +1,10 @@
+import { editIntent, planFormula } from "../workbook/edit-intent.js";
+import { storedFormula } from "../workbook/cell-content.js";
+import {ensureEditableRangeForProtection} from "../ui/sheet-protection-and-translation.js";
+import {externalBook,refreshExternalBook} from "../workbook/excel-external-links.js";
 // Feature module; shared bindings are imported explicitly.
 import {
+  JSZip,
   RECENT_DATA_SOURCES_LIMIT,
   RECENT_DATA_SOURCES_STORAGE_KEY,
   RECENT_DATA_SOURCE_TEXT_LIMIT,
@@ -35,12 +40,12 @@ import {
   refreshQueriesConnectionsPane,
   refreshSingleQuery,
   registerQueryInDataModel,
-  registerQueryTableLoad,
   selectQueryRange,
   workbookQueries,
   workbookQueryRef,
   workbookQueryValueRows,
-  writeWorkbookQueryRows,
+  loadQueryOutput,
+  registerQueryTableLoad,
   xmlElementToRowObject,
   xmlRowsFromElements,
 } from "./connections-and-queries.js";
@@ -101,7 +106,6 @@ import {
   dataRibbonRangeHasData,
   dataRibbonSelectionContext,
   outlineRangeHasLevel,
-  rangesEqual,
   scrollRangeIntoView,
   updateFormulaBarForSelection,
 } from "../editing/selection-and-cell-text.js";
@@ -133,11 +137,9 @@ import {
   enhanceCommandMenuAccessKeys,
 } from "../ui/printing-and-home-tools.js";
 import {
-  applyExcelTableStyle,
   closeFileSideMenu,
   commitDataOperation,
   ensureSheetSize,
-  nextTableName,
   openInternalHyperlink,
   selectedDataRange,
 } from "../ui/ribbon-and-links.js";
@@ -957,7 +959,10 @@ function loadQueryTransformEditorToSelection(options = {}) {
     { sheetIndex: targetSheetIndex, row: targetPoint.row, col: targetPoint.col },
     { sheetIndex: targetSheetIndex, row: targetPoint.row + rows.height - 1, col: targetPoint.col + rows.width - 1 },
   );
-  if (!options.skipOverwriteCheck && rangeHasUserData(sheet, targetRange)) {
+  if (!ensureEditableRangeForProtection(sheet,targetRange,"クエリを読み込み")) return false;
+  const existingRef = editingWorkbookQueryRef(descriptor);
+  const existing = existingRef?.sheet === sheet ? existingRef.query : null;
+  if (!options.skipOverwriteCheck && rangeHasUserData(sheet, targetRange, existing?.range)) {
     const snapshot = cloneJsonLikeValue(descriptor);
     showDataOverwriteConfirmation(() => {
       state.dataDialog = snapshot;
@@ -966,11 +971,9 @@ function loadQueryTransformEditorToSelection(options = {}) {
     return false;
   }
   const sheetBefore = captureSheetForHistory(sheet);
-  state.activeSheetIndex = targetSheetIndex;
-  ensureSheetSize(sheet, targetRange.bottom, targetRange.right);
-  writeWorkbookQueryRows(sheet, rows, targetRange.top, targetRange.left);
-  const existingRef = editingWorkbookQueryRef(descriptor);
   const query = existingRef?.query || createQueryFromTransformDescriptor(descriptor, { range: targetRange, name: queryTransformName(descriptor), loadMode: "table" });
+  if (!loadQueryOutput(sheet, rows, targetRange, query, options.skipOverwriteCheck, sheetBefore)) return false;
+  state.activeSheetIndex = targetSheetIndex;
   if (existingRef?.query) {
     applyQueryTransformDescriptorToQuery(query, descriptor, { range: targetRange, name: queryTransformName(descriptor), loadMode: "table" });
   } else {
@@ -978,7 +981,6 @@ function loadQueryTransformEditorToSelection(options = {}) {
     sheet.queries.push(query);
   }
   rememberRecentDataSourceFromQuery(query);
-  registerQueryTableLoad(sheet, targetRange, query);
   internCellsInRange(sheet, targetRange);
   closeDataDialog();
   commitDataOperation(sheet, sheetBefore, targetRange, `${query.name || "Query"} 読み込み`, `${rangeToLabel(targetRange)} にクエリを読み込みました。`, targetRange);
@@ -1152,34 +1154,21 @@ function applyGetDataFromTableRangeDialog(dialog) {
     return;
   }
   const hasHeader = Boolean(dialog.querySelector("[data-data-field='hasHeader']")?.checked);
+  if (!ensureEditableRangeForProtection(sheet, range, "クエリを読み込み")) return false;
   closeDataDialog();
   const sheetBefore = captureSheetForHistory(sheet);
   ensureSheetSize(sheet, range.bottom, range.right);
-  applyExcelTableStyle(sheet, range);
-  sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
-  const existingTable = sheet.tables.find((table) => table.range && rangesEqual(table.range, range));
-  if (existingTable) {
-    existingTable.showHeaderRow = hasHeader;
-    existingTable.showFilterButton = true;
-  } else {
-    sheet.tables.push({
-      id: uniqueWorksheetObjectId("table"),
-      name: nextTableName(sheet),
-      range: { ...range },
-      showHeaderRow: hasHeader,
-      showFilterButton: true,
-      style: "TableStyleMedium2",
-    });
-  }
-  sheet.queries = Array.isArray(sheet.queries) ? sheet.queries : [];
-  sheet.queries.push({
+  const query = {
     id: uniqueWorksheetObjectId("query"),
     name: nextQueryName(sheet),
     sourceType: "tableRange",
     range: { ...range },
     hasHeader,
     loadedAt: new Date().toISOString(),
-  });
+  };
+  registerQueryTableLoad(sheet, range, query);
+  sheet.queries ||= [];
+  sheet.queries.push(query);
   commitDataOperation(sheet, sheetBefore, range, `${rangeToLabel(range)} クエリ`, `${rangeToLabel(range)} をクエリとして読み込みました。`, range);
 }
 
@@ -2059,9 +2048,7 @@ function pointFromCellKey(key, sheetIndex = state.activeSheetIndex) {
 
 
 function cellFormulaText(cell) {
-  if (typeof cell?.formula === "string" && cell.formula.trim()) return cell.formula.trim();
-  if (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=")) return cell.raw.trim();
-  return "";
+  return storedFormula(cell).trim();
 }
 
 
@@ -2080,11 +2067,12 @@ function externalFormulaLinkSources(formula) {
   const text = String(formula || "");
   if (!text.startsWith("=") && !text.startsWith("{=")) return [];
   const sources = new Set();
-  const workbookPattern = /\[([^\]]+)\]/g;
-  let match = workbookPattern.exec(text);
+  const references=text.replace(/"(?:[^"]|"")*"/g,"");
+  const workbookPattern = /\[([^\]]+)\](?:[\p{L}\p{N}_.]+|(?:[^'!]|'')+')!/gu;
+  let match = workbookPattern.exec(references);
   while (match) {
     if (match[1]) sources.add(match[1]);
-    match = workbookPattern.exec(text);
+    match = workbookPattern.exec(references);
   }
   const urlPattern = /https?:\/\/[^"'\s,)]+/gi;
   match = urlPattern.exec(text);
@@ -2195,7 +2183,7 @@ function openWorkbookLinksDialog(selectedId = "") {
 
 function workbookLinkOptionLabel(link) {
   if (!link) return "";
-  const source = String(link.source || "").replace(/\s+/g, " ");
+  const source = String((link.kind==="formulaExternal" && externalBook(state.model,link.source)?.name) || link.source || "").replace(/\s+/g, " ");
   return `${workbookLinkKindLabel(link.kind)} - ${link.location} - ${source}`;
 }
 
@@ -2225,7 +2213,7 @@ function workbookLinkDetailsHtml(link) {
 
 function workbookLinkStatusLabel(link) {
   if (!link) return "";
-  if (link.kind === "formulaExternal") return "外部ブック参照";
+  if (link.kind === "formulaExternal") return externalBook(state.model,link.source) ? "外部ブック参照（保存済みの値）" : "外部ブック参照";
   if (link.kind === "query") return "接続情報あり";
   if (String(link.source || "").startsWith("#")) return "このドキュメント内";
   if (/^mailto:/i.test(link.source || "")) return "電子メール アドレス";
@@ -2276,6 +2264,34 @@ async function handleWorkbookLinksDialogAction(dialog, action) {
   }
   if (action === "workbook-link-open") {
     openWorkbookLink(link);
+    return;
+  }
+  const book=link.kind==="formulaExternal" && externalBook(state.model,link.source);
+  if (book && (action==="workbook-link-update" || action==="workbook-link-change")) {
+    const model=state.model;
+    const picker=document.createElement("input");
+    picker.type="file";
+    picker.accept=".xlsx,.xlsm";
+    picker.onchange=async()=>{
+      const file=picker.files?.[0];
+      if(!file)return;
+      try {
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const next = await refreshExternalBook(book, zip, file.name, action === "workbook-link-change");
+        if (state.model !== model || externalBook(model, link.source) !== book) return;
+        const before=model.excelExternalBooks;
+        model.excelExternalBooks=before.map(b=>b===book?next:b);
+        state.hf=buildFormulaEngine(model);
+        pushHistory({sheetIndex:link.sheetIndex,externalBefore:before,externalAfter:model.excelExternalBooks,label:"外部ブックの更新"});
+        scheduleWorkbookPersistence();
+        renderWorkbook();
+        openWorkbookLinksDialog(link.id);
+        setStatus("外部ブックの参照値を更新しました。");
+      } catch {
+        showMessageBox("参照元ファイルを確認してください。保存済みの値は変更されていません。",{title:"Cht WebSheet"});
+      }
+    };
+    picker.click();
     return;
   }
   if (action === "workbook-link-update") {
@@ -2354,7 +2370,7 @@ async function updateWorkbookLink(link) {
   if (link.kind === "formulaExternal") {
     state.hf = buildFormulaEngine(state.model);
     renderWorkbook();
-    setStatus("外部参照を再計算しました。");
+    setStatus("参照元のキャッシュがないため、外部参照を更新できません。");
     return;
   }
   setStatus(`${workbookLinkKindLabel(link.kind)} の状態を確認しました。`);
@@ -2467,6 +2483,7 @@ function changeWorkbookLinkSource(link, nextSource) {
         if (formula) {
           const updated = replaceWorkbookLinkSourceInFormula(formula, link.source, nextSource);
           if (updated !== formula) {
+            planFormula(cell, updated);
             cell.formula = updated;
             cell.raw = updated;
             cell.cached = null;
@@ -2604,6 +2621,7 @@ function removeWorkbookLink(link) {
         if (!formulaTexts.some((formula) => formulaReferencesWorkbookLinkSource(formula, link.source))) return;
         const point = pointFromCellKey(key, sheetIndex);
         const value = point ? getDisplayForCell(sheet, sheetId, point.row, point.col) : cell.display || cell.cached || "";
+        delete cell[editIntent];
         cell.formula = null;
         cell.raw = value;
         cell.cached = value;

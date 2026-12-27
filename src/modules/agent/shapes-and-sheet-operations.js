@@ -1,3 +1,6 @@
+import { changeSheetOrder, insertSheetModels, moveSheetModel, removeSheetModels } from "../workbook/sheet-references.js";
+import { assertStructureWritable } from "../workbook/write-policy.js";
+import {detachCopiedSheet} from "../workbook/pivot-dependencies.js";
 import { registerDeclaredTable } from "./declared-table-ranges.js";
 import { cwsApplyExistingShapeEdit } from './existing-shape-model.js';
 // Feature module; shared bindings are imported explicitly.
@@ -179,9 +182,9 @@ import {
   defaultSheetProtectionOptions,
   ensureEditableRangeForProtection,
   ensureEditableRangesForProtection,
+  ensureHyperlinkPermission,
   ensureSheetProtectionPermission,
   isSheetProtected,
-  moveSheetToIndex,
   nearestVisibleSheetIndex,
   quickAnalysisApplyColorScale,
   quickAnalysisApplyDataBars,
@@ -279,23 +282,11 @@ function applyCwsAgentExtendTableOp(op, sheet, range) {
   const oldRange = { ...table.range };
   const nextRange = { ...oldRange, bottom: range.bottom, right: range.right };
   const sheetBefore = captureSheetForHistory(sheet);
-  // Growing a table gives its new cells the look of their neighbours. A number
-  // format already set on a new cell was chosen for that cell and stays.
-  const numberFormats = new Map();
-  for (let row = nextRange.top; row <= nextRange.bottom; row += 1) {
-    for (let col = nextRange.left; col <= nextRange.right; col += 1) {
-      const numFmt = (row > oldRange.bottom || col > oldRange.right) ? sheet.cells?.[cellKey(row, col)]?.numFmt : "";
-      if (numFmt) numberFormats.set(cellKey(row, col), { row, col, numFmt });
-    }
-  }
-  if (!expandTableToRangeForEdit(sheet, table, nextRange, nextRange, oldRange)) {
+  // No cell counts as edited here: a row that is added empty takes the formula
+  // of the calculated column, and a cell with content keeps it.
+  if (!expandTableToRangeForEdit(sheet, table, null, nextRange, oldRange, { declared: true })) {
     throw new Error("テーブルの範囲を広げられませんでした。");
   }
-  numberFormats.forEach(({ row, col, numFmt }, key) => {
-    const cell = ensureCellModel(sheet, row, col);
-    cell.numFmt = numFmt;
-    storeCellModelForSheet(sheet, key, cell);
-  });
   syncTableAutoFilterRanges(sheet, table, oldRange);
   reapplyAutoFilter({ sheet, sheetIndex: op.sheetIndex, silent: true });
   const tableName = table.displayName || table.name || "Table";
@@ -519,6 +510,7 @@ function applyCwsAgentCreateChartOp(op) {
 
 
 function applyCwsAgentCreatePivotTableOp(op) {
+  assertStructureWritable(state.model);
   const sourceSheet = state.model.sheets[op.sheetIndex];
   if (!sourceSheet || !isSheetVisible(sourceSheet)) {
     throw new Error("ピボットテーブルの元シートが見つかりません。");
@@ -541,7 +533,7 @@ function applyCwsAgentCreatePivotTableOp(op) {
   const insertIndex = Math.max(0, Math.min(Number(op.insertIndex) || state.model.sheets.length, state.model.sheets.length));
   const activeSheetBefore = state.activeSheetIndex;
   const pivotRange = writePivotSummarySheet(sheet, summary, insertIndex);
-  state.model.sheets.splice(insertIndex, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertIndex, [sheet]);
   state.activeSheetIndex = insertIndex;
   state.selectedSheetIndexes = [];
   state.hf = buildFormulaEngine(state.model);
@@ -561,6 +553,7 @@ function applyCwsAgentCreatePivotTableOp(op) {
   renderWorkbook();
   setStatus(`CWS Agent: ${finalName} にピボットテーブルを作成しました。`);
   pushSheetInsertHistory(insertIndex, sheet, activeSheetBefore, insertIndex, `${finalName} CWS Agent ピボットテーブル`, {
+    ...sheetChange,
     selectionAfter: state.selectionRange,
     selectionAfterRanges: [state.selectionRange],
   });
@@ -933,6 +926,7 @@ function applyCwsAgentAddShapeOp(op) {
 
 
 function applyCwsAgentCreateWorkbookTemplateOp(op) {
+  assertStructureWritable(state.model);
   const workbookSheetsBefore = cwsAgentCaptureWorkbookSheetsSnapshot();
   const activeSheetBefore = state.activeSheetIndex;
   const selectionBefore = cwsAgentCloneRange(state.selectionRange);
@@ -941,11 +935,9 @@ function applyCwsAgentCreateWorkbookTemplateOp(op) {
     ? 0
     : Math.max(0, Math.min(state.activeSheetIndex + 1, state.model.sheets.length));
   const sheets = op.sheets.map((sheetDef) => cwsAgentBuildTemplateSheet(sheetDef));
-  if (op.replaceWorkbook) {
-    state.model.sheets = sheets;
-  } else {
-    state.model.sheets.splice(insertAt, 0, ...sheets);
-  }
+  const sheetChange = op.replaceWorkbook
+    ? changeSheetOrder(state.model, sheets)
+    : insertSheetModels(state.model, insertAt, sheets);
   state.activeSheetIndex = insertAt;
   state.selectedSheetIndexes = sheets.map((_sheet, offset) => insertAt + offset);
   const selectionAfter = { sheetIndex: insertAt, top: 1, left: 1, bottom: 1, right: 1 };
@@ -960,6 +952,7 @@ function applyCwsAgentCreateWorkbookTemplateOp(op) {
   refreshCwsAgentWorkbookAfterSheetStructureChange({ preserveSheetSelection: true });
   pushHistory({
     sheetIndex: state.activeSheetIndex,
+    ...sheetChange,
     workbookSheetsBefore,
     workbookSheetsAfter: cwsAgentCaptureWorkbookSheetsSnapshot(),
     activeSheetBefore,
@@ -1774,13 +1767,11 @@ function applyCwsAgentSetHyperlinkOp(op) {
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) {
-    throw new Error("保護されたシートではリンクを変更できません。");
-  }
   const range = normalizeRange(
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
+  if (!ensureHyperlinkPermission(sheet, range)) throw new Error("保護されたシートではリンクを変更できません。");
   ensureSheetSize(sheet, range.bottom, range.right);
   const before = captureCellsForHistory(sheet, range);
   const sheetId = getSheetId(sheet.name);
@@ -1866,13 +1857,11 @@ function applyCwsAgentClearHyperlinkOp(op) {
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatCells", "保護されたシートではリンクを変更できません。")) {
-    throw new Error("保護されたシートではリンクを変更できません。");
-  }
   const range = normalizeRange(
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
+  if (!ensureHyperlinkPermission(sheet, range)) throw new Error("保護されたシートではリンクを変更できません。");
   const before = captureCellsForHistory(sheet, range);
   let cleared = 0;
   forEachCellInRange(range, (row, col) => {
@@ -2369,10 +2358,11 @@ function applyCwsAgentUnprotectSheetOp(op) {
 
 
 function applyCwsAgentAddSheetOp(op) {
+  assertStructureWritable(state.model);
   const activeSheetBefore = state.activeSheetIndex;
   const insertAt = Math.max(0, Math.min(Number(op.index) || 0, state.model.sheets.length));
   const sheet = createBlankSheet(op.name);
-  state.model.sheets.splice(insertAt, 0, sheet);
+  const sheetChange = insertSheetModels(state.model, insertAt, [sheet]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   state.selected = { sheetIndex: insertAt, row: 1, col: 1 };
@@ -2382,6 +2372,7 @@ function applyCwsAgentAddSheetOp(op) {
   state.selectionStart = state.selected;
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetInsertHistory(insertAt, sheet, activeSheetBefore, insertAt, `${sheet.name} CWS Agent ワークシート追加`, {
+    ...sheetChange,
     selectionAfter: state.selectionRange,
     selectionAfterRanges: [state.selectionRange],
   });
@@ -2398,6 +2389,7 @@ function applyCwsAgentAddSheetOp(op) {
 
 
 function applyCwsAgentRenameSheetOp(op) {
+  assertStructureWritable(state.model);
   const sheet = state.model.sheets[op.sheetIndex];
   if (!sheet) {
     throw new Error("対象シートを開けませんでした。");
@@ -2415,17 +2407,17 @@ function applyCwsAgentRenameSheetOp(op) {
     };
   }
 
-  const sheetBefore = captureSheetForHistory(sheet);
   const selectionBefore = activeSelectionRange();
   const selectionBeforeRanges = activeSelectionRanges().map((range) => ({ ...range }));
-  sheet.name = op.newName;
+  const sheetChange = changeSheetOrder(state.model, state.model.sheets, {
+    rename: { sheet, name: op.newName }, capture: captureSheetsForHistory,
+  });
   state.activeSheetIndex = op.sheetIndex;
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   const selectionAfter = activeSelectionRange();
   pushHistory({
     sheetIndex: op.sheetIndex,
-    sheetBefore,
-    sheetAfter: captureSheetForHistory(sheet),
+    ...sheetChange,
     selectionBefore,
     selectionAfter,
     selectionBeforeRanges,
@@ -2447,6 +2439,7 @@ function applyCwsAgentRenameSheetOp(op) {
 
 
 function applyCwsAgentDuplicateSheetOp(op) {
+  assertStructureWritable(state.model);
   const source = state.model.sheets[op.sourceSheetIndex];
   if (!source) {
     throw new Error("コピー元シートを開けませんでした。");
@@ -2456,12 +2449,14 @@ function applyCwsAgentDuplicateSheetOp(op) {
   const insertAt = Math.max(0, Math.min(Number(op.index) || 0, state.model.sheets.length));
   const copy = cloneSheetModel(source);
   copy.name = op.name;
+  detachCopiedSheet(copy,source);
   copy.state = "visible";
-  state.model.sheets.splice(insertAt, 0, copy);
+  const sheetChange = insertSheetModels(state.model, insertAt, [copy], [source]);
   state.activeSheetIndex = insertAt;
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetInsertHistory(insertAt, copy, activeSheetBefore, insertAt, `${source.name} CWS Agent ワークシートコピー`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2480,6 +2475,7 @@ function applyCwsAgentDuplicateSheetOp(op) {
 
 
 function applyCwsAgentMoveSheetOp(op) {
+  assertStructureWritable(state.model);
   const source = state.model.sheets[op.sourceSheetIndex];
   if (!source) {
     throw new Error("移動元シートを開けませんでした。");
@@ -2506,11 +2502,12 @@ function applyCwsAgentMoveSheetOp(op) {
 
   const activeSheetBefore = state.activeSheetIndex;
   const movedName = source.name;
-  const actualIndex = moveSheetToIndex(op.sourceSheetIndex, targetIndex);
+  const sheetChange = moveSheetModel(state.model, op.sourceSheetIndex, targetIndex);
+  const actualIndex = targetIndex;
   state.activeSheetIndex = actualIndex;
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
-  pushSheetMoveHistory(op.sourceSheetIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} CWS Agent ワークシート移動`);
+  pushSheetMoveHistory(op.sourceSheetIndex, actualIndex, activeSheetBefore, actualIndex, `${movedName} CWS Agent ワークシート移動`, sheetChange);
   setStatus(`CWS Agent: ワークシートを移動しました：${movedName}`);
 
   return {
@@ -2527,6 +2524,7 @@ function applyCwsAgentMoveSheetOp(op) {
 
 
 function applyCwsAgentSheetTabColorOp(op) {
+  assertStructureWritable(state.model);
   const sheet = state.model.sheets[op.sheetIndex];
   if (!sheet) {
     throw new Error("対象シートを開けませんでした。");
@@ -2785,6 +2783,7 @@ function applyCwsAgentCopyMoveRangeOp(op) {
 
 
 function applyCwsAgentDeleteSheetOp(op) {
+  assertStructureWritable(state.model);
   const sheet = state.model.sheets[op.sheetIndex];
   if (!sheet) {
     throw new Error("対象シートを開けませんでした。");
@@ -2795,7 +2794,8 @@ function applyCwsAgentDeleteSheetOp(op) {
 
   const activeSheetBefore = state.activeSheetIndex;
   const activeName = state.model.sheets[activeSheetBefore]?.name || "";
-  const [removed] = state.model.sheets.splice(op.sheetIndex, 1);
+  const removed = state.model.sheets[op.sheetIndex];
+  const sheetChange = removeSheetModels(state.model, [op.sheetIndex], captureSheetsForHistory);
   const activeByName = state.model.sheets.findIndex((candidate) => candidate.name === activeName);
   state.activeSheetIndex = activeByName >= 0 ? activeByName : Math.min(op.sheetIndex, state.model.sheets.length - 1);
   ensureActiveSheetVisible();
@@ -2803,6 +2803,7 @@ function applyCwsAgentDeleteSheetOp(op) {
   clearSheetSelectionState();
   refreshCwsAgentWorkbookAfterSheetStructureChange();
   pushSheetDeleteHistory(op.sheetIndex, removed, activeSheetBefore, activeSheetAfter, `${removed.name} CWS Agent ワークシート削除`, {
+    ...sheetChange,
     selectionAfter: null,
     selectionAfterRanges: [],
   });
@@ -2819,6 +2820,7 @@ function applyCwsAgentDeleteSheetOp(op) {
 
 
 function applyCwsAgentSheetVisibilityOp(op, hidden) {
+  assertStructureWritable(state.model);
   const sheet = state.model.sheets[op.sheetIndex];
   if (!sheet) {
     throw new Error("対象シートを開けませんでした。");

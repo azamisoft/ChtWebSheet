@@ -208,6 +208,8 @@ function standaloneRuntime() {
   function hyperFormulaBuildConfig() {
     return {
       licenseKey,
+      ...(window.HyperFormula?.DenseSparseChooseBasedOnThreshold ?
+        {chooseAddressMappingPolicy:new window.HyperFormula.DenseSparseChooseBasedOnThreshold(0.25)} : {}),
       leapYear1900: false,
       useArrayArithmetic: true,
       maxRows: 1048576,
@@ -215,7 +217,7 @@ function standaloneRuntime() {
     };
   }
   const state = {
-    active: 0,
+    active: Math.max(0, Math.min(model.sheets.length - 1, Number(model.activeSheetIndex) || 0)),
     selected: null,
     selectedRange: null,
     selectedRanges: [],
@@ -306,18 +308,14 @@ function standaloneRuntime() {
   function denseFormulaDataForSheet(sheet, options) {
     const entries = [];
     let rowCount = 1;
-    let colCount = 1;
     Object.keys(sheet?.cells || {}).forEach(function (key) {
       const entry = standaloneFormulaEngineCellEntry(sheet, sheet.cells[key], options);
       if (!entry) return;
       entries.push(entry);
       rowCount = Math.max(rowCount, entry.row);
-      colCount = Math.max(colCount, entry.col);
     });
     const data = Array.from({ length: rowCount }, function () {
-      return Array.from({ length: colCount }, function () {
-        return null;
-      });
+      return [];
     });
     entries.forEach(function (entry) {
       const row = entry.row;
@@ -1169,6 +1167,7 @@ function standaloneRuntime() {
     );
   }
 
+  let renderedSheet = null;
   function renderSheet() {
     const sheet = model.sheets[state.active];
     const sheetId = hf.getSheetId(sheet.name);
@@ -1187,7 +1186,7 @@ function standaloneRuntime() {
         if (maps.covered.has(key)) continue;
         const cell = sheet.cells[key] || {};
         const formula = cell.formula || getFormula(sheetId, row, col);
-        const value = state.showFormulas && formula ? formula : getValue(sheet, sheetId, row, col);
+        const value = state.showFormulas && formula && !formulaHidden(sheet,row,col) ? formula : getValue(sheet, sheetId, row, col);
         const merge = maps.master.get(key);
         const rowSpan = merge ? merge.bottom - merge.top + 1 : 1;
         const colSpan = merge ? merge.right - merge.left + 1 : 1;
@@ -1221,6 +1220,12 @@ function standaloneRuntime() {
     html += renderImageLayer(sheet, state.active);
     html += "</div>";
     $sheet.html(html);
+    if (renderedSheet !== sheet) {
+      renderedSheet = sheet;
+      const left = sheetColumnsRightToLeft(sheet) ? Math.max(0, coordinateToPixels(sheet, "col", 0) - $sheet[0].clientWidth) : 0;
+      $sheet.scrollLeft(left);
+      $hscroll.scrollLeft(left);
+    }
     paintSheetCanvas(sheet, maps, sheetId);
     updateHorizontalScrollbar();
     updateFooterUi();
@@ -2064,7 +2069,7 @@ function standaloneRuntime() {
 
   function paintCanvasCellText(context, sheet, maps, sheetId, row, col, range, cell, rect) {
     const formula = cell.formula || getFormula(sheetId, row, col);
-    const display = state.showFormulas && formula ? formula : getValue(sheet, sheetId, row, col);
+    const display = state.showFormulas && formula && !formulaHidden(sheet,row,col) ? formula : getValue(sheet, sheetId, row, col);
     if (display == null || display === "") return;
     const text = String(display);
     const css = cellEffectiveCss(sheet, cell);
@@ -2268,7 +2273,9 @@ function standaloneRuntime() {
   function measureRichLine(context, line, css, fontScale) {
     return (line || []).reduce(function (width, segment) {
       const mergedCss = richSegmentCss(css, segment.css);
-      context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale || 1));
+      const script = mergedCss.verticalAlign;
+      const size = canvasFontSize(mergedCss.fontSize, fontScale || 1);
+      context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
       return width + context.measureText(segment.text || "").width;
     }, 0);
   }
@@ -2277,15 +2284,18 @@ function standaloneRuntime() {
     let cursor = x;
     (line || []).forEach(function (segment) {
       const mergedCss = richSegmentCss(css, segment.css);
-      context.font = canvasFont(mergedCss, canvasFontSize(mergedCss.fontSize, fontScale || 1));
+      const script = mergedCss.verticalAlign;
+      const size = canvasFontSize(mergedCss.fontSize, fontScale || 1);
+      context.font = canvasFont(mergedCss, script === "super" || script === "sub" ? size * 0.7 : size);
       context.fillStyle = mergedCss.color || "#1d2433";
       context.textAlign = "left";
       const text = segment.text || "";
-      context.fillText(text, cursor, baselineY);
+      const y = baselineY + (script === "super" ? -size * 0.34 : script === "sub" ? size * 0.18 : 0);
+      context.fillText(text, cursor, y);
       const textDecoration = String(mergedCss.textDecoration || "");
       if (textDecoration.includes("underline")) {
         const width = context.measureText(text).width;
-        const underlineY = baselineY + Math.max(1, Math.min(3, lineHeight * 0.12));
+        const underlineY = y + Math.max(1, Math.min(3, lineHeight * 0.12));
         const underlineGap = Math.max(2, Math.min(3, lineHeight * 0.16));
         context.save();
         context.strokeStyle = context.fillStyle;
@@ -2302,7 +2312,7 @@ function standaloneRuntime() {
       }
       if (textDecoration.includes("line-through")) {
         const width = context.measureText(text).width;
-        const strikeY = baselineY - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
+        const strikeY = y - Math.max(3, Math.min(lineHeight * 0.34, lineHeight - 2));
         context.save();
         context.strokeStyle = context.fillStyle;
         context.lineWidth = 1;
@@ -2735,8 +2745,17 @@ function standaloneRuntime() {
     }
   }
 
+  function standaloneProtection(sheet,row,col) {
+    const cell=sheet.cells[row+":"+col];
+    return cell && Object.hasOwn(cell,"protection") ? cell.protection :
+      (sheet.rows?.[row-1]?.excelStyle || sheet.columns?.[col-1]?.excelStyle)?.native?.protection;
+  }
+  function formulaHidden(sheet,row,col) {
+    return sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.hidden === true;
+  }
   function commit(row, col, value) {
     const sheet = model.sheets[state.active];
+    if(sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.locked!==false) return;
     const content = coerce(value, { preserveWhitespace: true });
     hf.setCellContents({ sheet: hf.getSheetId(sheet.name), row: row - 1, col: col - 1 }, [[standaloneFormulaEngineContentForCurrentModel(content, { row, col })]]);
     const key = row + ":" + col;
@@ -2806,7 +2825,7 @@ function standaloneRuntime() {
     $cell.addClass("selected");
     $label.text(columnName(state.selected.col) + state.selected.row);
     const cell = model.sheets[state.active].cells[state.selected.row + ":" + state.selected.col];
-    $formula.prop("disabled", false).val(cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
+    $formula.prop("disabled", false).val(cell?.formula && formulaHidden(model.sheets[state.active],cell.row,cell.col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
     $apply.prop("disabled", false);
   }
   function handleStandaloneCellHyperlinkClick(event) {
@@ -3258,7 +3277,7 @@ function standaloneRuntime() {
     renderSheet();
     $label.text(standaloneRangeLabel(primary));
     const cell = sheet.cells[nextActive.row + ":" + nextActive.col];
-    $formula.prop("disabled", false).val(cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
+    $formula.prop("disabled", false).val(cell?.formula && formulaHidden(model.sheets[state.active],cell.row,cell.col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw)));
     $apply.prop("disabled", false);
     $status.text(message);
     const activeCell = $sheet.find(".sheet-cell[data-row='" + nextActive.row + "'][data-col='" + nextActive.col + "']")[0];
@@ -3287,7 +3306,8 @@ function standaloneRuntime() {
     const col = Number($cell.data("col"));
     const sheet = model.sheets[state.active];
     const cell = sheet.cells[row + ":" + col];
-    const beforeValue = cell?.formula || (cell?.raw == null ? "" : String(cell.raw));
+    if(sheet.protection?.enabled && standaloneProtection(sheet,row,col)?.locked!==false)return;
+    const beforeValue = cell?.formula && formulaHidden(sheet,row,col) ? "" : cell?.formula || (cell?.raw == null ? "" : String(cell.raw));
     const editValue = options.replaceText
       ? String(options.initialText ?? "")
       : beforeValue;
@@ -3560,8 +3580,6 @@ function standaloneRuntime() {
 	  refreshStandaloneWorkbookChartsFromSources();
 	  renderTabs();
 	  renderSheet();
-    $sheet.scrollLeft(0);
-    $hscroll.scrollLeft(0);
   });
   $add.on("click", function () {
     const name = uniqueSheetName(model.sheets.map((sheet) => sheet.name));
@@ -4271,6 +4289,11 @@ function standaloneRuntime() {
     const css = cellEffectiveCss(sheet, cell);
     if (css.whiteSpace && css.whiteSpace !== "nowrap") return null;
     if (css.textAlign === "center" || css.textAlign === "right") return null;
+    if (sheetColumnsRightToLeft(sheet)) {
+      let start = col;
+      while (start > 1 && !isBlockingCell(sheet, maps, row, start - 1)) start--;
+      return start < col ? widthBetweenColumns(sheet, start, col + colSpan - 1) : null;
+    }
     const startRight = col + colSpan - 1;
     let endCol = startRight;
     for (let nextCol = startRight + 1; nextCol <= sheet.colCount; nextCol += 1) {

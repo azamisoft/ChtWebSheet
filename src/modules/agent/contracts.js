@@ -1,4 +1,6 @@
 import { normalizeSemantic } from "../../rag-export/recognition.js";
+import { createBlankSheet } from "../ui/sheet-protection-and-translation.js";
+import { registerExcelMatch } from "../formula/plugin.js";
 import { declaredTableRanges, withDeclaredTableRanges } from "./declared-table-ranges.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -170,6 +172,7 @@ function registerWebSheetFormulaPlugin() {
   if (typeof HyperFormula.getFunctionPlugin === "function" && HyperFormula.getFunctionPlugin("TEXTJOIN")) return;
   try {
     HyperFormula.registerFunctionPlugin(WebSheetFormulaPlugin, WEBSHEET_FORMULA_TRANSLATIONS);
+    registerExcelMatch(HyperFormula);
   } catch (error) {
     console.warn("WebSheet formula plugin registration skipped:", error);
   }
@@ -562,38 +565,83 @@ function cwsAgentKeepForeignWorkbookRevision(revisionSnapshot) {
 
 
 
+// The meaning (heading, table, label) an operation states for what it writes.
+function withCwsAgentOpSemantic(op, source) {
+  const semantic = normalizeSemantic(source?.semantic);
+  if (semantic && ["addShape", "setCell", "setRange", "setBorders", "createTable"].includes(op.type)) op.semantic = semantic;
+  return op;
+}
+
+// Preflight the sequence against a private tab list. Only names, order and
+// visibility are projected. Cells and the live calculation graph stay untouched.
+function projectAgentSheetOperation(op) {
+  const { sheets } = state.model;
+  const at = op.sheetIndex;
+  switch (op.type) {
+    case "addSheet":
+    case "duplicateSheet": {
+      const added = op.type === "addSheet" ? createBlankSheet(op.name)
+        : { ...sheets[op.sourceSheetIndex], state: "visible", name: op.name };
+      sheets.splice(op.index, 0, added);
+      state.activeSheetIndex = op.index;
+      break;
+    }
+    case "createWorkbookTemplate": {
+      const index = op.replaceWorkbook ? 0 : state.activeSheetIndex + 1;
+      sheets.splice(index, op.replaceWorkbook ? sheets.length : 0, ...op.sheets.map(s => createBlankSheet(s.name)));
+      state.activeSheetIndex = index;
+      break;
+    }
+    case "renameSheet":
+      sheets[at] = { ...sheets[at], name: op.newName };
+      state.activeSheetIndex = at;
+      break;
+    case "moveSheet": {
+      const index = op.beforeIndex - Number(op.beforeIndex > op.sourceSheetIndex);
+      sheets.splice(index, 0, ...sheets.splice(op.sourceSheetIndex, 1));
+      state.activeSheetIndex = index;
+      break;
+    }
+    case "deleteSheet": {
+      const active = sheets[state.activeSheetIndex];
+      sheets.splice(at, 1);
+      const index = sheets.indexOf(active);
+      state.activeSheetIndex = index >= 0 ? index : Math.min(at, sheets.length - 1);
+      break;
+    }
+    case "activateSheet":
+      state.activeSheetIndex = at;
+      break;
+    case "hideSheet":
+    case "unhideSheet":
+      sheets[at] = { ...sheets[at], state: op.type === "hideSheet" ? "hidden" : "visible" };
+      break;
+  }
+  if (!isSheetVisible(sheets[state.activeSheetIndex])) state.activeSheetIndex = sheets.findIndex(isSheetVisible);
+}
+
 function normalizeCwsAgentOpsBatch(ops = [], options = {}) {
   const indexOffset = Math.max(0, Math.floor(Number(options.indexOffset) || 0));
-  // A sheet operation holds the place of its sheet as a number. After an
-  // earlier operation of the list has added, moved or deleted a sheet, the
-  // number read here names another sheet: the same moveSheet sent twice moved
-  // a second sheet (live run of 2026-12-24), and a deleteSheet would delete
-  // one. Such an operation is read again when it runs, like every operation
-  // that is not about sheets. Its sheet may not exist yet either (addSheet,
-  // then moveSheet of the new sheet): then only its type is known here.
-  const rereadSheetOps = new Set();
-  let sheetsChanged = false;
-  const normalizedOps = ops.map((op, index) => {
-    const sheetOpType = sheetsChanged ? cwsAgentSheetOpTypeReadAtRun(op) : "";
-    let normalized;
-    try {
-      normalized = normalizeCwsAgentOp(op, indexOffset + index);
-    } catch (error) {
-      if (!sheetOpType) throw error;
-      normalized = { type: sheetOpType };
-    }
-    if (sheetOpType) rereadSheetOps.add(normalized);
-    if (cwsAgentOpsMayChangeSheetStructure([op])) sheetsChanged = true;
-    const semantic = normalizeSemantic(op.semantic);
-    if (semantic && ["addShape", "setCell", "setRange", "setBorders", "createTable"].includes(normalized.type)) normalized.semantic = semantic;
-    return normalized;
-  });
-  if (cwsAgentOpsMayChangeSheetStructure(ops)) {
-    normalizedOps.forEach((op, index) => {
-      if (rereadSheetOps.has(op) || !cwsAgentOpsMayChangeSheetStructure([ops[index]])) {
-        cwsAgentOperationSources.set(op, { source: cloneJsonLikeValue(ops[index]), index: indexOffset + index });
-      }
+  const project = ops.length > 1 && cwsAgentOpsMayChangeSheetStructure(ops);
+  const { model, activeSheetIndex } = state;
+  const normalizedOps = [];
+  try {
+    if (project) state.model = { ...model, sheets: model.sheets.slice() };
+    ops.forEach((source, i) => {
+      const index = indexOffset + i;
+      const op = withCwsAgentOpSemantic(normalizeCwsAgentOp(source, index), source);
+      normalizedOps.push(op);
+      if (!project) return;
+      // Resolve again on execution, including structural commands. A tab
+      // that followed the moved or deleted tab may now be at its old index.
+      if (i) cwsAgentOperationSources.set(op, { source: cloneJsonLikeValue(source), index });
+      projectAgentSheetOperation(op);
     });
+  } finally {
+    if (project) {
+      state.model = model;
+      state.activeSheetIndex = activeSheetIndex;
+    }
   }
   const contractOps = Array.isArray(options.existingOps)
     ? options.existingOps.concat(normalizedOps)
@@ -704,20 +752,6 @@ function cwsAgentSegmentCrossesBox(a, b, box) {
     }
   }
   return true;
-}
-
-
-
-// The sheet operations that name a sheet or a place among the sheets, by the
-// type they are normalized to. A workbook template builds its own sheets.
-function cwsAgentSheetOpTypeReadAtRun(op) {
-  const type = String(op?.type || op?.op || "").trim().toLowerCase().replace(/[_-]/g, "");
-  if (["addsheet", "createsheet", "insertsheet", "newworksheet", "addworksheet", "createworksheet"].includes(type)) return "addSheet";
-  if (["renamesheet", "renameworksheet"].includes(type)) return "renameSheet";
-  if (["duplicatesheet", "copysheet", "clonesheet", "duplicateworksheet", "copyworksheet", "cloneworksheet"].includes(type)) return "duplicateSheet";
-  if (["movesheet", "moveworksheet", "reordersheet", "reorderworksheet"].includes(type)) return "moveSheet";
-  if (["deletesheet", "removesheet", "deleteworksheet", "removeworksheet"].includes(type)) return "deleteSheet";
-  return "";
 }
 
 
@@ -1683,7 +1717,7 @@ function normalizeCwsAgentWorkbookTemplateOp(op, index) {
 function cwsAgentUniqueTemplateSheetName(value, usedNames, fallbackIndex) {
   const raw = String(value ?? "").trim().replace(/[:\\/?*\[\]]/g, "_").slice(0, 31);
   const base = raw || `Template${fallbackIndex}`;
-  if (!usedNames.has(base)) return base;
+  if (![...usedNames].some(name => name.toLowerCase() === base.toLowerCase())) return base;
   return uniqueSheetNameWithBase(base.slice(0, 25), [...usedNames]);
 }
 
@@ -1901,5 +1935,6 @@ export {
   validateCwsAgentHeaderStyleScope,
   validateCwsAgentOpsContract,
   validateCwsAgentRequiredOpsContract,
+  withCwsAgentOpSemantic,
   withCwsAgentPreviewMutation,
 };

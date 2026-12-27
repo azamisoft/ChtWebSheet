@@ -45,7 +45,7 @@ export function openRagExportDialog({ getModel, baseName, saveBlob, beforeOpen }
   overlay.dataset.cwsNoTranslate = "";
   overlay.className = "excel-dialog-overlay";
   overlay.innerHTML = `<div class="excel-mini-dialog data-dialog save-as-dialog rag-export-dialog" role="dialog" aria-modal="true" aria-labelledby="ragExportTitle" data-dialog-chrome-enhanced="true">
-    <div class="excel-mini-titlebar"><span id="ragExportTitle" data-rag-label="menu"></span><button type="button" class="dialog-chrome-close" data-rag-action="cancel">×</button></div>
+    <div class="excel-mini-titlebar"><span id="ragExportTitle" data-rag-label="menu"></span><button type="button" class="dialog-chrome-close" data-rag-action="cancel"></button></div>
     <div class="excel-mini-body data-dialog-body save-as-body">
       <aside class="save-as-places">${["downloads", "desktop", "documents", "computer"].map((place) => `<button type="button" class="save-as-place" data-rag-place="${place}"><span data-rag-label="${place}"></span></button>`).join("")}</aside>
       <section class="save-as-form">

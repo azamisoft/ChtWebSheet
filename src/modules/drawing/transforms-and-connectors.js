@@ -1,3 +1,4 @@
+import { recolor } from "./shape-transparency.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $sheetHost,
@@ -1272,6 +1273,7 @@ function removeLineConnectionPreviewOverlay() {
 
 
 function shapeConnectionSitesForImage(image) {
+  if (image?.shape?.sites?.length) return image.shape.sites.map((site,i)=>({...site,site:"connection-"+i}));
   const type = image?.shape?.type || DEFAULT_SHAPE_TYPE;
   const adjust = normalizeShapeAdjustments(type, image?.shape?.adjust) || {};
   switch (type) {
@@ -1848,6 +1850,8 @@ function pruneDetachedLineShapeConnectionsForIds(sheet, imageIds) {
 
 
 
+import {detour,rotatedBounds,routeFrame} from "./orthogonal-route.js";
+
 function updateConnectedLinesForTargets(sheet, targetIds) {
   const targetSet = new Set((targetIds || []).filter(Boolean));
   if (!sheet?.images?.length || !targetSet.size) return 0;
@@ -1857,7 +1861,8 @@ function updateConnectedLinesForTargets(sheet, targetIds) {
     const connections = normalizeLineShapeConnections(image.shape?.connections);
     if (!connections) return;
     const touchesTarget = ["start", "end"].some((side) => targetSet.has(connections[side]?.imageId));
-    if (!touchesTarget) return;
+    const elbow=image.shape.type==="elbowConnector";
+    if (!touchesTarget&&!elbow) return;
     const box = imageBoxToPixels(sheet, image);
     if (!box) return;
     const endpoints = lineEndpointPixelsFromBox(box, normalizeShapeLinePoints(image.shape?.points));
@@ -1868,7 +1873,7 @@ function updateConnectedLinesForTargets(sheet, targetIds) {
     let changed = false;
     ["start", "end"].forEach((side) => {
       const connection = connections[side];
-      if (!targetSet.has(connection?.imageId)) return;
+      if (!connection||(!elbow&&!targetSet.has(connection.imageId))) return;
       const target = sheet.images?.find((item) => item.id === connection.imageId);
       const point = target ? shapeConnectionPointForSite(sheet, target, connection.site) : null;
       if (!point) return;
@@ -1876,8 +1881,17 @@ function updateConnectedLinesForTargets(sheet, targetIds) {
       changed = true;
     });
     if (!changed) return;
-    const result = lineBoxAndPointsFromEndpoints(next.start, next.end, { shape: image.shape });
-    setImagePixelBox(sheet, image, result.box);
+    let result = lineBoxAndPointsFromEndpoints(next.start, next.end, { shape: image.shape });
+    if(elbow){
+      const others=sheet.images.filter(o=>!o.hidden&&!isLineShapeObject(o)&&o.id!==connections.start?.imageId&&o.id!==connections.end?.imageId);
+      const lane=elbowConnectorRoutePointsPx({x:next.start.x-result.box.left,y:next.start.y-result.box.top},{x:next.end.x-result.box.left,y:next.end.y-result.box.top},image.shape.adjust,result.box.width,result.box.height)
+        .map(p=>({x:p.x+result.box.left,y:p.y+result.box.top}));
+      const path=detour(next.start,next.end,others.map(o=>rotatedBounds(imageBoxToPixels(sheet,o),imageRotationDegrees(o))).filter(Boolean),lane);
+      if(path)result=routeFrame(path);
+      if(!touchesTarget&&!path&&!image.shape.route)return;
+      image.shape.route=result.route;
+    }
+    setImagePixelBox(sheet, image, result.box,{roundPixels:!result.route});
     image.shape = {
       ...(image.shape || {}),
       points: normalizeShapeLinePoints(result.points),
@@ -2115,6 +2129,7 @@ function lineShapeRoutePointsLocal(image, box) {
   const p2 = linePointToPixelPoint(points.x2, points.y2, box.width, box.height);
   switch (shape.type) {
     case "elbowConnector":
+      if(shape.route?.length)return shape.route.map(p=>({x:p.x*box.width,y:p.y*box.height}));
       return elbowConnectorRoutePointsPx(p1, p2, shape.adjust, box.width, box.height);
     case "curvedConnector":
       {
@@ -2382,8 +2397,19 @@ function setImagePixelBox(sheet, image, box, options = {}) {
     nativeColOff: anchor.offsetEmu,
     nativeRowOff: rowAnchor.offsetEmu,
   };
-  image.br = null;
-  image.ext = { width, height };
+  if (image.editAs==="absolute") {
+    image.tl={col:0,row:0,nativeCol:0,nativeRow:0,
+      nativeColOff:Math.round((left-rowHeaderWidthForSheet(sheet))*9525/(sheet.displayScale||1)),
+      nativeRowOff:Math.round((top-COLUMN_HEADER_HEIGHT)*9525/(sheet.displayScale||1))};
+    image.ext={width,height};
+    image.br=null;
+  }else if (image.editAs==="twoCell" && image.br) {
+    image.br={col:endCol.index,row:endRow.index,nativeCol:endCol.index,nativeRow:endRow.index,nativeColOff:endCol.offsetEmu,nativeRowOff:endRow.offsetEmu};
+    image.ext=null;
+  }else{
+    image.br = null;
+    image.ext = { width, height };
+  }
 }
 
 
@@ -2418,7 +2444,7 @@ function applySelectedShapeStyle(style, label) {
       applyPictureStylePatch(image, pictureStyle);
       return;
     }
-    const nextShape = { ...(image.shape || {}), ...style };
+    const nextShape = { ...image.shape, ...recolor(image.shape, style) };
     const richTextOverrideKeys = ["textColor", "textFontSize", "textBold", "textItalic", "textUnderline", "textFontFamily", "textOutlineColor", "textOutlineWidth"];
     if (richTextOverrideKeys.some((key) => Object.prototype.hasOwnProperty.call(style, key))) {
       delete nextShape.textRuns;

@@ -25,7 +25,12 @@ RAG データを一括エクスポート|Batch Export RAG Data|批量导出RAG�
 Excel ファイルを選択してください。|Choose an Excel file.|请选择 Excel 文件。
 Cht WebSheet を読み込み中...|Loading Cht WebSheet…|正在加载 Cht WebSheet…
 CWS HTML または Excel ファイルをここにドロップ|Drop a CWS HTML or Excel file here|将 CWS HTML 或 Excel 文件拖放到此处
-.html / .xlsx / .xlsm / .xls に対応しています。数式は HyperFormula で計算し、基本スタイル、結合セル、リンク、ドロップダウン リストをできるだけ保持します。|Supports .html / .xlsx / .xlsm / .xls. HyperFormula calculates formulas; formatting, merged cells, links and dropdown lists are preserved where possible.|支持 .html / .xlsx / .xlsm / .xls。使用 HyperFormula 计算公式，并尽可能保留格式、合并单元格、链接及下拉列表。
+ステップを追加|Add step|添加步骤
+解決済みにする|Resolve|标为已解决
+再開|Reopen|重新打开
+シート全体|Entire sheet|整个工作表
+ハイパーリンクの挿入|Insert hyperlinks|插入超链接
+.html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm に対応しています。数式は HyperFormula で計算し、基本スタイル、結合セル、リンク、ドロップダウン リストをできるだけ保持します。|Supports .html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm. HyperFormula calculates formulas; formatting, merged cells, links and dropdown lists are preserved where possible.|支持 .html / .xlsx / .xlsm / .xls / .xlsb / .xltx / .xltm。使用 HyperFormula 计算公式，并尽可能保留格式、合并单元格、链接及下拉列表。
 未読み込み|No file loaded|尚未加载
 現在のファイル名|Current file name|当前文件名
 ページを再読み込みしても内容は保持されます。|Your work is kept when you reload.|刷新页面后仍会保留内容。
@@ -93,7 +98,15 @@ Web版で開く|Open web version|打开网页版
 縦棒/横棒グラフ|Column / bar chart|柱形图／条形图
 折れ線/面グラフ|Line / area chart|折线图／面积图
 円/ドーナツ グラフ|Pie / doughnut chart|饼图／圆环图
+組み合わせ|Combination|组合图
+ウォーターフォール|Waterfall|瀑布图
+ツリーマップ|Treemap|树状图
 散布図/バブル|Scatter / bubble|散点图／气泡图
+手動改ページ（拡大縮小印刷中は無効）|Manual page break (ignored while fitting to pages)|手动分页符（按页缩放时不生效）
+ドーナツ|Doughnut|圆环图
+レーダー|Radar|雷达图
+バブル|Bubble|气泡图
+株価|Stock|股价图
 おすすめ|Recommended|推荐
 マップ|Maps|地图
 ピボットグラフ|Pivot chart|数据透视图
@@ -235,6 +248,16 @@ Web版で開く|Open web version|打开网页版
 マクロ|Macros|宏
 マクロ メニュー|Macro menu|宏菜单
 図形の書式|Shape format|形状格式
+透明度|Transparency|透明度
+塗りつぶしの透明度|Fill transparency|填充透明度
+線の透明度|Line transparency|线条透明度
+塗りつぶしと線|Fill & line|填充与线条
+色|Color|颜色
+線|Line|线条
+塗りつぶしなし|No fill|无填充
+線なし|No line|无线条
+図形の書式設定|Format Shape|设置形状格式
+パターン|Pattern|图案
 図形の挿入|Insert shapes|插入形状
 図形のスタイル|Shape styles|形状样式
 図形の塗りつぶし|Shape fill|形状填充

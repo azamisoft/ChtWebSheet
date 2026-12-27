@@ -1,6 +1,7 @@
 // Sequential E2E feature module.
 import {
   createFormulaUiWorkbook,
+  stubStandaloneExtras,
   exportedStandaloneModelFromHtml,
   looksLikeStandaloneWorkbookHtml,
 } from "./fixtures-and-model.mjs";
@@ -76,7 +77,7 @@ async function runFormulaUiSmokeOnly() {
         inputDescribedBy: row.querySelector("[data-formula-argument-input]")?.getAttribute("aria-describedby") || "",
       }));
       return {
-        title: document.querySelector("#functionArgumentsTitle")?.textContent || "",
+        title: document.querySelector("#functionArgumentsTitle")?.firstChild?.textContent?.trim() || "",
         functionName: document.querySelector(".function-argument-heading strong")?.textContent || "",
         description: document.querySelector("[data-function-argument-description]")?.textContent?.replace(/\s+/g, " ").trim() || "",
         descriptionId: document.querySelector("[data-function-argument-description]")?.id || "",
@@ -879,6 +880,18 @@ async function runFormulaUiSmokeOnly() {
     await page.evaluate(() => {
       window.__webSheetDevSetCell?.(10, 4, "=[@[Sales Amount]]+1");
     });
+    // A new formula must not replace existing categories. Verify that
+    // first, then explicitly create the empty column used by the remaining
+    // propagation and structured-reference checks.
+    await page.waitForFunction(() =>
+      window.__webSheetDevCellDisplay?.("CHT", 10, 4) === "21" &&
+      window.__webSheetDevCellDisplay?.("CHT", 11, 4) === "C",
+      null, { timeout: 5000 });
+    await page.evaluate(() => {
+      window.__webSheetDevSetCell?.(10, 4, "");
+      window.__webSheetDevSetCell?.(11, 4, "");
+      window.__webSheetDevSetCell?.(10, 4, "=[@[Sales Amount]]+1");
+    });
     await page.waitForFunction(
       () =>
         window.__webSheetDevCellDisplay?.("CHT", 10, 4) === "21" &&
@@ -1440,6 +1453,7 @@ async function runFormulaUiSmokeOnly() {
       }
       await route.continue();
     });
+    await stubStandaloneExtras(formulaStandalonePage);
     await formulaStandalonePage.goto(pathToFileURL(formulaStandaloneHtmlPath).href, { waitUntil: "load" });
     await formulaStandalonePage.waitForFunction(
       () => window.__WEBSHEET_STANDALONE_MODEL__?.sheets?.length && document.querySelector("#sheetTabs .sheet-tab")?.textContent?.trim() === "CHT",

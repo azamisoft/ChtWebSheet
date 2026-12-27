@@ -1,3 +1,14 @@
+import { printArea, printRanges } from "./object-references.js";
+import { setNumberFormat } from "./typed-values.js";
+import { hiddenFormula } from "./excel-style-state.js";
+import { roundDecimal } from "../formula/display-precision.js";
+import { assertWritable } from "./write-policy.js";
+import { canvasFontSize,canvasFont } from "../editing/selection-and-cell-text.js";
+import { fitCell } from "../rendering/office-text.js";
+import { measuredNumber } from "../rendering/general-numbers.js";
+import { printMargins } from "./excel-print.js";
+import { printEffects } from "./excel-conditional-effects.js";
+import { conditionalPainter } from "./excel-conditions.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -44,6 +55,7 @@ import {
   activeSelectionRanges,
   cssEscape,
   expandRangeForMerges,
+  generalNumberForLayout,
   getDisplayForCell,
   materializeSelectionRange,
   materializedRangesForSheet,
@@ -566,9 +578,9 @@ function evaluateVbaWorksheetFunctionExpression(text, context) {
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
-  if (name === "ROUND") return vbaRoundNumber(values[0], values[1], "nearest");
-  if (name === "ROUNDUP") return vbaRoundNumber(values[0], values[1], "up");
-  if (name === "ROUNDDOWN") return vbaRoundNumber(values[0], values[1], "down");
+  if (["ROUND", "ROUNDUP", "ROUNDDOWN"].includes(name)) {
+    return roundDecimal(Number(values[0]) || 0, Number(values[1]) || 0, name);
+  }
   if (name === "ABS") return Math.abs(Number(values[0]) || 0);
   if (name === "INT") return Math.floor(Number(values[0]) || 0);
   if (name === "LEN") return String(values[0] ?? "").length;
@@ -724,13 +736,13 @@ function vbaCriteriaMatches(value, criteria) {
   const match = criteriaText.match(/^(<=|>=|<>|=|<|>)([\s\S]*)$/);
   if (match) {
     const target = match[2].trim();
-    if ((match[1] === "=" || match[1] === "<>") && /[*?]/.test(target)) {
-      const matched = webSheetFormulaWildcardRegex(target.replace(/~([*?])/gu, "$1")).test(String(value ?? ""));
+    if ((match[1] === "=" || match[1] === "<>") && /[*?]|~~/.test(target)) {
+      const matched = webSheetFormulaWildcardRegex(target).test(String(value ?? ""));
       return match[1] === "<>" ? !matched : matched;
     }
     return compareVbaExpressionValues(value, target, match[1]);
   }
-  if (/[*?]/.test(criteriaText)) return webSheetFormulaWildcardRegex(criteriaText.replace(/~([*?])/gu, "$1")).test(String(value ?? ""));
+  if (/[*?]|~~/.test(criteriaText)) return webSheetFormulaWildcardRegex(criteriaText).test(String(value ?? ""));
   return compareVbaExpressionValues(value, criteria, "=");
 }
 
@@ -780,6 +792,9 @@ function vbaRangeAddress(range) {
 function clearVbaRangeTarget(target, method, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  const operation = method.toLowerCase();
+  if (operation !== "clearformats") assertWritable(sheet, target.range);
+  if (operation !== "clearcontents") assertWritable(sheet, target.range, "allowFormatCells");
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   let changed = 0;
   forEachCellInRange(target.range, (row, col) => {
@@ -789,6 +804,7 @@ function clearVbaRangeTarget(target, method, context) {
     if (action === "clear") {
       if (cell) {
         delete sheet.cells[key];
+        if (sheet.protection?.enabled && cell.protection) ensureCellModel(sheet, row, col).protection = cell.protection;
         changed += 1;
       }
       return;
@@ -799,7 +815,7 @@ function clearVbaRangeTarget(target, method, context) {
       model.borders = {};
       model.hasFill = false;
       model.hasFontColor = false;
-      model.numFmt = "";
+      setNumberFormat(model, "");
     } else {
       model.raw = null;
       model.formula = null;
@@ -934,6 +950,7 @@ function vbaConstantValue(text) {
 function writeVbaValueToRange(target, value, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  assertWritable(sheet, target.range);
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const sheetId = getSheetId(sheet.name);
   const arrayValues = value?.__webSheetVbaArray ? value.values || [] : null;
@@ -954,6 +971,7 @@ function writeVbaValueToRange(target, value, context) {
 function writeVbaFormulaR1C1ToRange(target, value, context) {
   const sheet = state.model?.sheets?.[target.sheetIndex];
   if (!sheet) return;
+  assertWritable(sheet, target.range);
   ensureSheetSize(sheet, target.range.bottom, target.range.right);
   const sheetId = getSheetId(sheet.name);
   const text = String(value ?? "");
@@ -1385,7 +1403,7 @@ function selectedMacroFromDialog(dialog) {
 function openMacroStepDialog(index) {
   const macro = state.model?.macros?.[index];
   if (!macro) return;
-  const statements = parseVbaMacroStatements(macro.code || "");
+  const statements = parseVbaMacroStatements(macro.code || "", macro.name);
   if (!statements.length) {
     showUnsupportedMacroRunMessage();
     return;
@@ -1632,7 +1650,7 @@ function normalizedPageLayoutSettings(value = {}, sheet = activeSheet()) {
     },
     orientation: value.orientation === "landscape" ? "landscape" : "portrait",
     paperSize: paper,
-    printArea: value.printArea?.range ? { range: { ...value.printArea.range }, label: rangeToLabel(value.printArea.range) } : null,
+    printArea: printArea(printRanges(value.printArea), rangeToLabel),
     pageBreaks: {
       rows: [...new Set((value.pageBreaks?.rows || []).map(Number).filter((row) => row > 1))].sort((a, b) => a - b),
       cols: [...new Set((value.pageBreaks?.cols || []).map(Number).filter((col) => col > 1))].sort((a, b) => a - b),
@@ -2250,15 +2268,15 @@ function applyPaperSize(paperSize) {
 
 
 function setPrintAreaFromSelection() {
-  const range = activeSelectionRange();
-  const materialized = range ? materializeSelectionRange(range) : null;
-  if (!materialized) {
+  const ranges = materializedRangesForSheet(activeSheet(), activeSelectionRanges(), state.activeSheetIndex);
+  const area = printArea(ranges, rangeToLabel);
+  if (!area) {
     showMessageBox("印刷範囲に設定するセル範囲を選択してください。", { title: "Cht WebSheet" });
     return;
   }
   commitPageLayoutChange((layout) => {
-    layout.printArea = { range: { ...materialized }, label: rangeToLabel(materialized) };
-  }, "印刷範囲", `${rangeToLabel(materialized)} を印刷範囲に設定しました。`);
+    layout.printArea = area;
+  }, "印刷範囲", `${area.label} を印刷範囲に設定しました。`);
 }
 
 
@@ -2778,8 +2796,9 @@ function renderPrintDialogPreview(dialog) {
   content.innerHTML = `
     <div class="print-dialog-preview-paper-shell" data-paper-width="${roundCssNumber(paper.width)}" data-paper-height="${roundCssNumber(paper.height)}">
       <div class="print-dialog-preview-paper" style="width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
+        ${printMargins(page,margins)}
         <div class="print-dialog-preview-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
-          ${printSheetHtml(page.sheet, page.range, page.layout, index)}
+          ${printSheetHtml(page.sheet, page.range, page.layout, index,{scale:page.printScale})}
         </div>
       </div>
     </div>`;
@@ -2868,6 +2887,11 @@ function printPreviewPagesForDialog(dialog) {
 
 function printPreviewPagesForTarget(target, sheetOrder = 0) {
   if (!target?.sheet || !target.range) return [];
+  if (target.ranges?.length > 1) {
+    const pages = target.ranges.flatMap(range => printPreviewPagesForTarget({ ...target, range, ranges: null }, sheetOrder));
+    const first = Math.max(1, Math.round(Number(target.layout.firstPageNumber) || 1));
+    return pages.map((page, index) => ({ ...page, pageNumber: first + index, totalPages: pages.length }));
+  }
   const plan = pageBreakPreviewPlan(target.sheet, target.layout, target.range);
   const rows = plan.rows?.segments || [];
   const cols = plan.cols?.segments || [];
@@ -2883,6 +2907,7 @@ function printPreviewPagesForTarget(target, sheetOrder = 0) {
         layout: target.layout,
         pageNumber,
         totalPages: totalRows * totalCols,
+        printScale:plan.page.scale,
         printRange: { ...target.range },
         range: normalizePrintRange(target.sheet, {
           top: rowSegment.start,
@@ -2904,8 +2929,12 @@ function printWorkbookFromDialog(dialog) {
   if (!prepareWorkbookPrintSurface(dialog)) return;
   closeDataDialog();
   setStatus("印刷を開始しました。");
-  requestAnimationFrame(() => {
+  const surface = document.getElementById("workbookPrintSurface");
+  requestAnimationFrame(async () => {
     try {
+      const pictures = surface.querySelectorAll("img[data-print-picture]");
+      await Promise.all([...pictures].map(image => image.decode()));
+      if (!surface.isConnected) return;
       window.print?.();
     } catch (error) {
       console.error("Print failed.", error);
@@ -2994,8 +3023,10 @@ function printTargetsForDialog(dialog) {
   const sheet = activeSheet();
   if (!sheet) return [];
   if (scope === "selection") {
-    const range = printRangeForSelection(sheet);
-    return range ? [{ sheet, range, layout: printLayoutForDialog(sheet, dialog) }] : [];
+    const selected = materializedRangesForSheet(sheet, activeSelectionRanges(), state.activeSheetIndex);
+    const ranges = selected.map(r => printRangeForSelection(sheet, r)).filter(Boolean);
+    const range = ranges[0] || printRangeForSelection(sheet);
+    return range ? [{ sheet, range, ranges, layout: printLayoutForDialog(sheet, dialog) }] : [];
   }
   return selectedSheetIndexesForPrint()
     .map((sheetIndex) => {
@@ -3023,7 +3054,8 @@ function selectedSheetIndexesForPrint() {
 function printTargetForSheet(sheet, dialog = null) {
   const layout = printLayoutForDialog(sheet, dialog);
   const range = printRangeForSheet(sheet, layout);
-  return range ? { sheet, range, layout: normalizedPageLayoutSettings(layout, sheet) } : null;
+  const ranges = printRanges(layout.printArea).map(area => normalizePrintRange(sheet, area)).filter(Boolean);
+  return range ? { sheet, range, ranges, layout: normalizedPageLayoutSettings(layout, sheet) } : null;
 }
 
 
@@ -3045,8 +3077,8 @@ function printRangeForSheet(sheet, layout = ensurePageLayoutSettings(sheet)) {
 
 
 
-function printRangeForSelection(sheet) {
-  const ranges = activeSelectionRanges();
+function printRangeForSelection(sheet, selection) {
+  const ranges = selection ? [selection] : activeSelectionRanges();
   const materialized = unionMaterializedRanges(materializedRangesForSheet(sheet, ranges, state.activeSheetIndex), state.activeSheetIndex);
   if (!materialized) return printRangeForSheet(sheet);
   const used = sheetUsedRangeForPrint(sheet);
@@ -3072,7 +3104,7 @@ function sheetUsedRangeForPrint(sheet) {
   if (used) ranges.push(used);
   if (sheet?.autoFilter?.range) ranges.push(sheet.autoFilter.range);
   (sheet?.images || []).forEach((image) => {
-    if (image?.hidden) return;
+    if (image?.hidden || image?.printWithSheet === false) return;
     const range = imageRangeForPrint(sheet, image);
     if (range) ranges.push(range);
   });
@@ -3132,8 +3164,9 @@ function printWorkbookPageHtml(page, index = 0) {
   const printableHeight = Math.max(24, paper.height - margins.top - margins.bottom);
   return `
     <section class="workbook-print-page" data-print-page="${index + 1}" style="--print-paper-width:${roundCssNumber(paper.width)}px;--print-paper-height:${roundCssNumber(paper.height)}px;width:${roundCssNumber(paper.width)}px;height:${roundCssNumber(paper.height)}px">
+      ${printMargins(page,margins)}
       <div class="workbook-print-page-printable" style="left:${roundCssNumber(margins.left)}px;top:${roundCssNumber(margins.top)}px;width:${roundCssNumber(printableWidth)}px;height:${roundCssNumber(printableHeight)}px">
-        ${printSheetHtml(page.sheet, page.range, page.layout, index, { materializeScale: true })}
+        ${printSheetHtml(page.sheet, page.range, page.layout, index, { materializeScale: true,scale:page.printScale })}
       </div>
     </section>`;
 }
@@ -3142,11 +3175,21 @@ function printWorkbookPageHtml(page, index = 0) {
 
 function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
   return withDisplayCalculationCache(sheet, () => {
-    const printRows = printRowIndexes(sheet, range);
-    const printCols = printColumnIndexes(sheet, range);
+    const {rows, cols} = layout.printTitles || {};
+    const printRows = [], printCols = [];
+    for (let i=rows?.top; i<range.top && i<=rows.bottom; i++) if (!sheet.rows?.[i-1]?.hidden) printRows.push(i);
+    for (let i=cols?.left; i<range.left && i<=cols.right; i++) if (!sheet.columns?.[i-1]?.hidden) printCols.push(i);
+    const titles = {
+      rows: printRows.length ? {top:printRows[0], bottom:printRows.at(-1)} : null,
+      cols: printCols.length ? {left:printCols[0], right:printCols.at(-1)} : null,
+      height:printRows.reduce((n,r)=>n+printRowHeight(sheet,r),0),
+      width:printCols.reduce((n,c)=>n+printColumnWidth(sheet,c),0),
+    };
+    for (const row of printRowIndexes(sheet, range)) printRows.push(row);
+    for (const col of printColumnIndexes(sheet, range)) printCols.push(col);
     const rawWidth = printCols.reduce((total, col) => total + printColumnWidth(sheet, col), layout.printHeadings ? rowHeaderWidthForSheet(sheet) : 0);
     const rawHeight = printRows.reduce((total, row) => total + printRowHeight(sheet, row), layout.printHeadings ? COLUMN_HEADER_HEIGHT : 0);
-    const scale = printSheetEffectiveScale(sheet, range, layout);
+    const scale = options.scale ?? printSheetEffectiveScale(sheet, range, layout);
     const renderScale = options.materializeScale ? scale : 1;
     const transformScale = options.materializeScale ? 1 : scale;
     const width = Math.max(1, rawWidth * renderScale);
@@ -3161,8 +3204,8 @@ function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
     return `
       <section class="${classes}" data-print-sheet="${escapeAttr(sheet.name || "Sheet")}" style="--print-scale:${roundCssNumber(transformScale)};--print-render-scale:${roundCssNumber(renderScale)};--print-effective-scale:${roundCssNumber(scale)};--print-sheet-width:${roundCssNumber(scaledWidth)}px;--print-sheet-height:${roundCssNumber(scaledHeight)}px;width:${roundCssNumber(scaledWidth)}px;min-height:${roundCssNumber(scaledHeight)}px">
         <div class="workbook-print-sheet-grid" data-print-range-top="${range.top}" data-print-range-left="${range.left}" data-print-range-bottom="${range.bottom}" data-print-range-right="${range.right}" style="width:${roundCssNumber(width)}px;height:${roundCssNumber(height)}px">
-          ${printSheetTableHtml(sheet, range, layout, printRows, printCols, renderScale)}
-          ${printSheetObjectsHtml(sheet, range, layout, renderScale)}
+          ${printSheetTableHtml(sheet, {...range, top:titles.rows?.top ?? range.top, left:titles.cols?.left ?? range.left}, layout, printRows, printCols, renderScale)}
+          ${printSheetObjectsHtml(sheet, range, layout, renderScale, titles)}
         </div>
       </section>`;
   });
@@ -3171,19 +3214,7 @@ function printSheetHtml(sheet, range, layout, index = 0, options = {}) {
 
 
 function printSheetEffectiveScale(sheet, printRange, layout) {
-  const baseScale = Math.max(0.1, Math.min(4, Number(layout.scale || 100) / 100));
-  const pageSize = printRangeContentSize(sheet, printRange, layout);
-  const printable = printLayoutPrintablePixels(layout);
-  let scale = baseScale;
-  const previewPadding = 0.94;
-  const { fitToWidth, fitToHeight, active } = pageLayoutFitTargets(layout);
-  if (fitToWidth > 0 || (!active && pageSize.width * scale > printable.width * previewPadding)) {
-    scale = Math.min(scale, (printable.width * previewPadding) / Math.max(1, pageSize.width));
-  }
-  if (fitToHeight > 0 || (!active && pageSize.height * scale > printable.height * previewPadding)) {
-    scale = Math.min(scale, (printable.height * previewPadding) / Math.max(1, pageSize.height));
-  }
-  return Math.max(0.1, Math.min(4, scale));
+  return pageBreakPreviewPlan(sheet, layout, printRange).page.scale;
 }
 
 
@@ -3268,6 +3299,7 @@ function printRenderScale(value) {
 function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderScale = 1) {
   const sheetId = getSheetId(sheet.name);
   const mergeMaps = buildPrintMergeMaps(sheet, range, printRows, printCols);
+  const conditions = conditionalPainter(sheet,sheetId,range);
   const scaleValue = printRenderScale(renderScale);
   const colgroup = [
     layout.printHeadings ? `<col class="workbook-print-row-heading-col" data-print-col-heading="true" data-print-col-width="${roundCssNumber(rowHeaderWidthForSheet(sheet) * scaleValue)}" style="width:${roundCssNumber(rowHeaderWidthForSheet(sheet) * scaleValue)}px">` : "",
@@ -3282,7 +3314,7 @@ function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderS
     const cells = [];
     if (layout.printHeadings) cells.push(`<th class="workbook-print-row-heading">${row}</th>`);
     printCols.forEach((col) => {
-      const cellHtml = printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, scaleValue);
+      const cellHtml = printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, scaleValue,conditions);
       if (cellHtml) cells.push(cellHtml);
     });
     const rowHeight = printRowHeight(sheet, row) * scaleValue;
@@ -3294,7 +3326,7 @@ function printSheetTableHtml(sheet, range, layout, printRows, printCols, renderS
 
 
 
-function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, renderScale = 1) {
+function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, printCols, layout, renderScale = 1, conditions = null) {
   const key = cellKey(row, col);
   if (mergeMaps.covered.has(key)) return "";
   const merge = mergeMaps.master.get(key);
@@ -3305,14 +3337,32 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
   const sourceCol = merge?.sourceLeft || col;
   const sourceKey = cellKey(sourceRow, sourceCol);
   const sourceCell = sheet.cells?.[sourceKey] || {};
-  const cell = merge ? printCellForMergeSlice(sourceCell, merge) : sourceCell;
+  const base = merge ? printCellForMergeSlice(sourceCell, merge) : sourceCell;
+  const cell = conditions ? conditions(base,sourceRow,sourceCol) : base;
   const scaleValue = printRenderScale(renderScale);
   const cellHeight = printCellSpanHeight(sheet, printRows, row, rowSpan) * scaleValue;
   const showMergedContent = !merge || (sourceRow === row && sourceCol === col);
-  const display = showMergedContent
-    ? (state.showFormulas && cell.formula ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
+  let display = showMergedContent
+    ? (state.showFormulas && cell.formula && !hiddenFormula(sheet,sourceRow,sourceCol) ? cell.formula : getDisplayForCell(sheet, sheetId, sourceRow, sourceCol))
     : "";
-  const overflowWidth = printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
+  let fontRatio = 1;
+  const css = cellEffectiveCss(sheet,cell);
+  const number = generalNumberForLayout(sheet,sheetId,sourceRow,sourceCol,cell,css,display);
+  const shrink = cell.excelTextAlignment?.shrinkToFit;
+  if ((shrink || number != null) && display !== "") {
+    const cellWidth = merge
+      ? printCols.filter(c => c >= col && c <= merge.right).reduce((n,c) => n + printColumnWidth(sheet,c),0)
+      : printColumnWidth(sheet,col);
+    if (shrink) {
+      fontRatio = fitCell(document.createElement("canvas").getContext("2d"),display,css,cell,
+        cellWidth,cellHeight/scaleValue,canvasFontSize(css.fontSize),canvasFont(css));
+    } else {
+      const font = canvasFont(css,canvasFontSize(css.fontSize,scaleValue));
+      display = measuredNumber(null,font,String(display),number,cellWidth*scaleValue-9);
+    }
+  }
+  const overflowWidth = shrink || number != null ? null :
+    printCellOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display, range, layout, scaleValue);
   const suppressGridSides = merge ? printMergeSliceSuppressedSides(merge) : null;
   const attrs = [
     overflowWidth ? `class="workbook-print-cell-overflow"` : "",
@@ -3320,7 +3370,10 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
     colSpan > 1 ? `colspan="${colSpan}"` : "",
     `style="${escapeAttr(printCellStyle(sheet, cell, cellHeight, layout, scaleValue, suppressGridSides))}"`,
   ].filter(Boolean).join(" ");
-  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth))}"><span class="workbook-print-cell-text">${printCellContentHtml(display)}</span></div></td>`;
+  const layer = printEffects(cell,escapeAttr);
+  const textStyle = (layer ? "position:relative;" : "") + (fontRatio<1 ? `font-size:${fontRatio}em;white-space:nowrap` : "");
+  const extras = layer ? ";position:relative;" + (cell.quickAnalysisIcon ? "padding-left:16px;box-sizing:border-box" : "") : "";
+  return `<td ${attrs}><div class="workbook-print-cell-content" style="${escapeAttr(printCellContentStyle(sheet, cell, cellHeight, overflowWidth)+extras)}">${layer}<span class="workbook-print-cell-text"${textStyle?` style="${textStyle}"`:""}>${printCellContentHtml(cell.hideConditionalValue?"":display,cell,scaleValue*fontRatio)}</span></div></td>`;
 }
 
 
@@ -3467,7 +3520,19 @@ function printCellContentStyle(sheet, cell, height, overflowWidth = null) {
 
 
 
-function printCellContentHtml(display) {
+function printCellContentHtml(display, cell, scale = 1) {
+  const runs = cell?.richText;
+  if (display && runs?.length && runs.map(r => r.text).join("") === display) {
+    return runs.map(run => {
+      const style = {};
+      for (const key of ["fontFamily", "fontWeight", "fontStyle", "color", "textDecoration"]) {
+        const value = run.css?.[key];
+        if (value && !/[;{}\\]|url\s*\(/i.test(value)) style[key] = value;
+      }
+      if (run.css?.fontSize) style.fontSize = canvasFontSize(run.css.fontSize,scale) + "px";
+      return '<span style="' + escapeAttr(styleObjectToString(style)) + '">' + printCellContentHtml(run.text) + '</span>';
+    }).join("");
+  }
   return escapeHtml(display ?? "").replace(/\r\n|\r|\n/g, "<br>");
 }
 

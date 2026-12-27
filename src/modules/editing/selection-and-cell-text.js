@@ -1,3 +1,10 @@
+import { printEffects } from "../workbook/excel-conditional-effects.js";
+import { columnBounds } from "../rendering/column-viewport.js";
+import { measuredNumber } from "../rendering/general-numbers.js";
+import { hiddenFormula } from "../workbook/excel-style-state.js";
+import { storedFormula } from "../workbook/cell-content.js";
+import { chartFields } from "../ui/pivot-panel.js";
+import { arrayCell } from "../formula/excel-arrays.js";
 import { measuredLineRanges } from "../rendering/text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
 import {
@@ -116,6 +123,8 @@ import {
   formatPainterPointFromPointerEvent,
   getCellEditInput,
   getCellRawInput,
+  autoFitCellControlInset,
+  generalNumberForLayout,
   getDisplayForCell,
   isActiveCell,
   isCellInActiveSelection,
@@ -134,7 +143,7 @@ import {
   cellEffectiveCss,
   cloneDefinedNames,
   cloneJsonLikeValue,
-  normalizeInkStrokes,
+  sheetInkStrokes,
   pushHistory,
   sheetDisplayCell,
 } from "./structure-and-history.js";
@@ -389,9 +398,8 @@ function paintCanvasStrikethrough(context, line, x, y, lineHeight) {
 
 
 function canvasLayerBounds(sheet, visibleRange) {
-  const left = coordinateToPixels(sheet, "col", visibleRange.left - 1);
+  const { left, right } = columnBounds(sheet, visibleRange.left, visibleRange.right);
   const top = coordinateToPixels(sheet, "row", visibleRange.top - 1);
-  const right = coordinateToPixels(sheet, "col", visibleRange.right);
   const bottom = coordinateToPixels(sheet, "row", visibleRange.bottom);
   return {
     left,
@@ -409,7 +417,7 @@ function canvasDevicePixelRatio() {
 
 
 
-function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands = null) {
+function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, renderBands = null, frozenConditions = null) {
   const key = cellKey(row, col);
   if (mergeMaps.covered.has(key)) return "";
 
@@ -423,14 +431,18 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   const colSpan = merge ? merge.right - merge.left + 1 : 1;
   const rowModel = sheet.rows[row - 1] || {};
   const formula = cell.formula || getCellFormula(sheetId, row, col);
-  const display = state.showFormulas && formula ? formula : getDisplayForCell(sheet, sheetId, row, col);
-  const overflowWidth = textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display);
-  const css = overlayCellCss(cellEffectiveCss(sheet, cell), {
+  const display = state.showFormulas && formula && !hiddenFormula(sheet,row,col) ? formula : getDisplayForCell(sheet, sheetId, row, col);
+  const frozenClasses = frozenCellClassNames(sheet, row, col);
+  const styled = frozenClasses.length && frozenConditions ? frozenConditions(cell, row, col) : cell;
+  const style = cellEffectiveCss(sheet, styled);
+  // Only frozen panes paint DOM labels; the scrolling grid uses canvas.
+  const number = frozenClasses.length ? generalNumberForLayout(sheet, sheetId, row, col, cell, style, display) : null;
+  const overflowWidth = number == null ? textOverflowWidth(sheet, mergeMaps, row, col, colSpan, cell, display) : null;
+  const css = overlayCellCss(style, {
     gridColumn: `${visualGridColumnStart(sheet, col, colSpan)} / span ${colSpan}`,
     gridRow: `${row + 1} / span ${rowSpan}`,
   }, canvasFontDisplayScale(sheet));
   Object.assign(css, frozenCellStickyCss(sheet, row, col));
-  const frozenClasses = frozenCellClassNames(sheet, row, col);
   const column = sheet.columns[col - 1];
   if (column?.hidden || rowModel.hidden) css.display = "none";
   const attrs = [
@@ -477,7 +489,13 @@ function renderCellHtml(sheet, mergeMaps, sheetId, row, col, visibleRange, rende
   }
   if (classNames.length) attrs.push(`class="${classNames.join(" ")}"`);
 
-  return `<div ${attrs.join(" ")}>${cellInnerHtml(cell, display, overflowWidth, sheet)}</div>`;
+  let label = display;
+  if (number != null) {
+    const width = widthBetweenColumns(sheet, col, col + colSpan - 1) / canvasFontDisplayScale(sheet);
+    label = measuredNumber(null, canvasFont(style), String(display), number, width - autoFitCellControlInset(sheet, row, col, cell) - 7);
+  }
+  const bar = frozenClasses.length && styled.quickAnalysisBar ? printEffects(styled, escapeAttr) : "";
+  return `<div ${attrs.join(" ")}>${bar}${cellInnerHtml(cell, styled.hideConditionalValue ? "" : label, overflowWidth, sheet)}</div>`;
 }
 
 
@@ -497,12 +515,13 @@ function cellNeedsDomOverlay(sheet, mergeMaps, row, col, cell, merge = null) {
   if (hasValidationInvalidMark(state.activeSheetIndex, row, col)) return true;
   if (activeFormulaReferenceEntryForCell(row, col)) return true;
   if (formulaAuditClassForCell(sheet, row, col).length) return true;
+  if (arrayCell(sheet,row,col)) return true;
   if (!cell) return false;
   if (cellHasDomContent(cell)) return true;
   if (cell.hyperlink) return true;
   if (cellHasComment(cell) || cellHasNote(cell)) return true;
   if (cellShowsValidationDropdown(cell, sheet)) return true;
-  if (cell.sparkline) return true;
+  if (cell.sparkline || cell.excelFeature || cell.excelValue?.picture) return true;
   if (cellHasPhonetics(cell) && cell.showPhonetic) return true;
   return false;
 }
@@ -623,8 +642,8 @@ function renderImageLayer(sheet, visibleRange) {
       if (!isActiveImage(image.id) && !pixelBoxesIntersect(visualBounds, visibleBounds)) return "";
       const style = imageBoxStyle(image, box, sheet);
       const selected = isActiveImage(image.id) ? " is-selected" : "";
-      const imageHtml = imageObjectHtml(image, style, selected, "", sheet.displayScale);
-      if (!image.hyperlink) return imageHtml;
+      const imageHtml = imageObjectHtml(image, style, selected, "", sheet.displayScale, box);
+      if (!image.hyperlink) return imageHtml+(image.chart?.pivotId?chartFields(sheet,image,style):"");
       const linkClass = `sheet-image-link${isLineShapeObject(image) ? " is-line-shape" : ""}${selected}`;
       return `<a class="${linkClass}" data-image-id="${escapeAttr(image.id)}" href="${escapeAttr(image.hyperlink)}" target="_blank" rel="noopener noreferrer" style="${escapeAttr(style)}">${imageHtml}</a>`;
     })
@@ -635,7 +654,7 @@ function renderImageLayer(sheet, visibleRange) {
 
 function renderInkLayer(sheet, visibleRange) {
   if (sheet?.showObjects === false) return "";
-  const strokes = normalizeInkStrokes(sheet?.inkStrokes);
+  const strokes = sheetInkStrokes(sheet);
   if (!strokes.length) return "";
   const visibleBounds = imageViewportBounds(sheet, visibleRange);
   const selectedIds = selectedInkStrokeIdSet();
@@ -670,15 +689,16 @@ function inkStrokeSvg(stroke, selected = false) {
 
 
 
-function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDisplayScale = 1) {
+function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDisplayScale = 1, box = image.ext) {
   const crop = normalizePictureCrop(image?.crop);
   const isLineShape = isLineShapeObject(image);
   const imageClass = `sheet-image${image.shape ? " sheet-shape" : ""}${isLineShape ? " is-line-shape" : ""}${crop ? " sheet-picture-crop" : ""}${selected}`;
   const alt = escapeAttr(image.name || "worksheet image");
   const attrs = extraAttrs ? ` ${extraAttrs}` : "";
+  if (image.smartArt) return '<div class="'+imageClass+'" data-image-id="'+escapeAttr(image.id)+'"'+attrs+' style="'+escapeAttr(style)+'" role="img" aria-label="'+alt+'">'+shapeTextLayerHtml(image,textDisplayScale,box)+'</div>';
   const src = worksheetImageRenderSource(image);
   if (image?.shape && !isLineShape && !crop) {
-    return `<div class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} style="${escapeAttr(style)}" role="img" aria-label="${alt}"><img class="sheet-shape-render" src="${escapeAttr(src)}" alt="" draggable="false" loading="lazy" decoding="async" />${shapeTextLayerHtml(image, textDisplayScale)}</div>`;
+    return `<div class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} style="${escapeAttr(style)}" role="img" aria-label="${alt}"><img class="sheet-shape-render" src="${escapeAttr(src)}" alt="" draggable="false" loading="lazy" decoding="async" />${shapeTextLayerHtml(image, textDisplayScale, box)}</div>`;
   }
   if (!crop) {
     return `<img class="${imageClass}" data-image-id="${escapeAttr(image.id)}"${attrs} src="${escapeAttr(src)}" alt="${alt}" style="${escapeAttr(style)}" draggable="false" loading="lazy" decoding="async" />`;
@@ -688,14 +708,22 @@ function imageObjectHtml(image, style, selected = "", extraAttrs = "", textDispl
 
 
 
-function shapeTextLayerHtml(image, textDisplayScale = 1) {
+import {textFit,paragraphHtml,verticalText} from "../rendering/office-text.js";
+import {smartMarkup} from "../drawing/smart-art.js";
+function shapeTextLayerHtml(image, textDisplayScale = 1, box = image.ext) {
   const shape = image?.shape;
   if (!shape || isLineShapeObject(image)) return "";
+  if (image.smartArt) return smartMarkup(image,box);
   const text = shapeTextPlainValue(shape);
   const runs = normalizeShapeTextRuns(shape.textRuns);
   if (!text && !runs.length) return "";
-  const content = runs.length ? shapeTextRunsLayerHtml(runs) : shapeTextPlainLayerHtml(text);
-  return `<div class="sheet-shape-text-layer" style="${escapeAttr(shapeTextLayerStyle(shape) + ";" + shapeTextLayerScaleStyle(textDisplayScale))}"><div class="sheet-shape-text-block" style="width:100%;min-width:0;flex:none">${content}</div></div>`;
+  const layout=shape.textLayout;
+  const content = paragraphHtml(runs.length ? shapeTextRunsLayerHtml(runs) : shapeTextPlainLayerHtml(text),layout);
+  const writing=verticalText(layout)?(layout.vertical==="vert270"?"writing-mode:vertical-lr;transform:rotate(180deg);":"writing-mode:vertical-rl;"):"";
+  const factor=box?textFit(shape,box.width,box.height).scale:1;
+  const auto=factor<1?"zoom:"+factor+";":"";
+  const block=writing+(writing?"height:100%;min-height:0;":"width:100%;min-width:0;")+auto+(layout?.wrap===false?"white-space:pre;":"");
+  return `<div class="sheet-shape-text-layer" style="${escapeAttr(shapeTextLayerStyle(shape) + ";" + shapeTextLayerScaleStyle(textDisplayScale))}"><div class="sheet-shape-text-block" style="${block}flex:none">${content}</div></div>`;
 }
 
 
@@ -1026,7 +1054,7 @@ function imageSelectionFrameStyle(image, box, sheet = activeSheet()) {
 
 
 function objectVisualStyle(image) {
-  return `${chartObjectOutlineStyle(image)}${pictureOutlineStyle(image)}${shapeVisualEffectStyle(image?.shape || image, image?.src || "", image)}`;
+  return `${!image.shape&&Number.isFinite(image.opacity)?";opacity:"+Math.min(1,Math.max(0,image.opacity)):""}${chartObjectOutlineStyle(image)}${pictureOutlineStyle(image)}${shapeVisualEffectStyle(image?.shape || image, image?.src || "", image)}`;
 }
 
 
@@ -1464,7 +1492,6 @@ function renderSelectionFrame(sheet, visibleRange) {
   const ranges = activeSelectionRanges();
   const isMultiRange = ranges.length > 1;
   return ranges
-    .filter((range) => rangeIntersects(range, visibleRange))
     .map((range) => {
       const isCopySource = isCopiedSourceRange(range);
       const className = `sheet-selection-frame${isCopySource ? " is-copy-source" : ""}${isMultiRange && !isCopySource ? " is-multi-range" : ""}`;
@@ -1477,7 +1504,6 @@ function renderSelectionFrame(sheet, visibleRange) {
 
 function renderFormulaReferenceFrame(sheet, visibleRange) {
   return activeFormulaReferenceEntriesForActiveSheet()
-    .filter((range) => rangeIntersects(range, visibleRange))
     .map((range) => renderRangeFrameHtml(sheet, range, visibleRange, `sheet-formula-reference-frame ${formulaReferenceColorClass(range.colorIndex)}`))
     .join("");
 }
@@ -1486,23 +1512,47 @@ function renderFormulaReferenceFrame(sheet, visibleRange) {
 
 function renderCopyFrame(sheet, visibleRange) {
   const range = copiedRangeForActiveSheet();
-  if (!range || !rangeIntersects(range, visibleRange) || activeSelectionRanges().some((activeRange) => rangesEqual(range, activeRange))) return "";
+  if (!range || activeSelectionRanges().some((activeRange) => rangesEqual(range, activeRange))) return "";
   return renderRangeFrameHtml(sheet, range, visibleRange, "sheet-copy-frame");
 }
 
 
 
-function renderRangeFrameHtml(sheet, range, visibleRange, className) {
-  if (!range || !rangeIntersects(range, visibleRange)) return "";
-  const frameRange = clipRangeToVisibleRange(range, visibleRange);
-  if (!frameRange) return "";
-  const left = coordinateToPixels(sheet, "col", frameRange.left - 1);
+// The lightweight selection update and a full grid repaint must clip
+// and position the same range against the same frozen bands.
+function visibleRangeFrame(sheet, range, visibleRange) {
+  if (!range) return null;
+  const stickyColumn = range.right <= (sheet.freezePanes?.columns || 0);
+  const stickyRow = range.bottom <= (sheet.freezePanes?.rows || 0);
+  return clipRangeToVisibleRange(range, {
+    ...visibleRange,
+    ...(stickyColumn ? { left: 1 } : {}),
+    ...(stickyRow ? { top: 1 } : {}),
+  });
+}
+
+function rangeFrameStyle(sheet, range, frameRange) {
+  const stickyColumn = range.right <= (sheet.freezePanes?.columns || 0);
+  const stickyRow = range.bottom <= (sheet.freezePanes?.rows || 0);
+  const { left, right } = columnBounds(sheet, frameRange.left, frameRange.right);
   const top = coordinateToPixels(sheet, "row", frameRange.top - 1);
-  const right = coordinateToPixels(sheet, "col", frameRange.right);
   const bottom = coordinateToPixels(sheet, "row", frameRange.bottom);
   const width = Math.max(1, right - left);
   const height = Math.max(1, bottom - top);
-  const style = `left:${left}px;top:${top}px;width:${width}px;height:${height}px;${clippedRangeFrameBorderStyle(range, frameRange)}`;
+  let position = `left:${left}px;top:${top}px;`;
+  if (stickyColumn || stickyRow) {
+    const span = frameRange.right - frameRange.left + 1;
+    const sticky = frozenCellStickyCss(sheet, frameRange.top, frameRange.left);
+    const gridColumn = visualGridColumnStart(sheet, frameRange.left, span);
+    position = `position:sticky;grid-column:${gridColumn} / span ${span};grid-row:${frameRange.top + 1} / span ${frameRange.bottom - frameRange.top + 1};${styleObjectToString(sticky)};`;
+  }
+  return `${position}width:${width}px;height:${height}px;${clippedRangeFrameBorderStyle(range, frameRange, sheetColumnsRightToLeft(sheet))}`;
+}
+
+function renderRangeFrameHtml(sheet, range, visibleRange, className) {
+  const frameRange = visibleRangeFrame(sheet, range, visibleRange);
+  if (!frameRange) return "";
+  const style = rangeFrameStyle(sheet, range, frameRange);
   const handle = className.includes("sheet-selection-frame") &&
     !className.includes("is-copy-source") &&
     !className.includes("is-multi-range") &&
@@ -1530,13 +1580,13 @@ function clipRangeToVisibleRange(range, visibleRange) {
 
 
 
-function clippedRangeFrameBorderStyle(range, frameRange) {
+function clippedRangeFrameBorderStyle(range, frameRange, rtl = false) {
   if (!range || !frameRange) return "";
   return [
     frameRange.top > range.top ? "border-top-color:transparent" : "",
-    frameRange.left > range.left ? "border-left-color:transparent" : "",
+    (rtl ? frameRange.right < range.right : frameRange.left > range.left) ? "border-left-color:transparent" : "",
     frameRange.bottom < range.bottom ? "border-bottom-color:transparent" : "",
-    frameRange.right < range.right ? "border-right-color:transparent" : "",
+    (rtl ? frameRange.left > range.left : frameRange.right < range.right) ? "border-right-color:transparent" : "",
   ].filter(Boolean).join(";");
 }
 
@@ -1601,7 +1651,7 @@ function selectedInkStrokeIdSet() {
 function selectedInkStrokes(sheet = activeSheet()) {
   const selectedIds = selectedInkStrokeIdSet();
   if (!selectedIds.size) return [];
-  return normalizeInkStrokes(sheet?.inkStrokes).filter((stroke) => selectedIds.has(String(stroke.id)));
+  return sheetInkStrokes(sheet).filter((stroke) => selectedIds.has(String(stroke.id)));
 }
 
 
@@ -1657,6 +1707,7 @@ function imageBoxToPixels(sheet, image) {
     height = coordinateToPixels(sheet, "row", image.br.row, image.br.nativeRowOff, image.br.nativeRow) - top;
   }
   if (width <= 0 || height <= 0) return null;
+  if(image.shape?.textLayout?.fit==="grow")({width,height}=textFit(image.shape,width,height));
   return { left, top, width, height };
 }
 
@@ -1735,6 +1786,16 @@ function cellInnerHtml(cell, display, overflowWidth = null, sheet = activeSheet(
   const text = display == null ? "" : String(display);
   const indicators = cellAnnotationMarkersHtml(cell);
   const filterButton = cellAutoFilterButtonHtml(cell);
+  const rich=cell.excelValue;
+  if(rich?.picture && rich.raw===cell.raw && !cell.formula){
+    const media=state.model?.excelOriginal?.media?.find(m=>m.path===rich.picture);
+    if(media && /^image\/(png|jpe?g|bmp|gif|webp)$/i.test(media.mime))
+      return indicators+filterButton+'<img class="excel-cell-picture" alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none" src="data:'+media.mime+';base64,'+escapeAttr(media.bytes)+'">';
+  }
+  if (cell.excelCheckbox && typeof cell.raw === "boolean") {
+    return indicators + filterButton + '<span class="excel-cell-check" role="checkbox" aria-readonly="true" aria-checked="' +
+      cell.raw + '">' + (cell.raw ? "☑" : "☐") + '</span>';
+  }
   if (cellShowsValidationDropdown(cell, sheet)) {
     return `${indicators}${filterButton}<span class="cell-content" ${cellContentStyle(overflowWidth)}>${escapeHtml(text)}</span>${cellValidationDropdownButtonHtml(cell)}`;
   }
@@ -1795,7 +1856,7 @@ function cellHasNote(cell) {
 
 
 function cellHasConstant(cell) {
-  if (!cell || cell.formula || cell.dataTableFormula || (typeof cell.raw === "string" && cell.raw.startsWith("="))) return false;
+  if (!cell || cell.dataTableFormula || storedFormula(cell)) return false;
   const value = cell.raw ?? cell.cached ?? cell.display;
   return value != null && String(value).trim() !== "";
 }
@@ -1803,7 +1864,7 @@ function cellHasConstant(cell) {
 
 
 function cellHasFormula(cell) {
-  return Boolean(cell?.formula || cell?.dataTableFormula || (typeof cell?.raw === "string" && cell.raw.trim().startsWith("=")));
+  return Boolean(cell?.dataTableFormula || storedFormula(cell));
 }
 
 
@@ -2142,8 +2203,8 @@ function keyboardNavigationTargetFromEvent(event) {
     const direction = {
       ArrowDown: "down",
       ArrowUp: "up",
-      ArrowLeft: "left",
-      ArrowRight: "right",
+      ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+      ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
     }[key];
     if (direction) return keyboardNavigationEdgeTarget(sheet, currentRange, direction);
   }
@@ -2172,8 +2233,8 @@ function keyboardSelectionExtensionTargetFromEvent(event) {
     const direction = {
       ArrowDown: "down",
       ArrowUp: "up",
-      ArrowLeft: "left",
-      ArrowRight: "right",
+      ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+      ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
     }[key];
     if (direction) return keyboardNavigationEdgeTarget(sheet, currentRange, direction);
     return null;
@@ -2194,8 +2255,8 @@ function keyboardSelectionExtensionTargetFromEvent(event) {
   const direction = {
     ArrowDown: "down",
     ArrowUp: "up",
-    ArrowLeft: "left",
-    ArrowRight: "right",
+    ArrowLeft: sheetColumnsRightToLeft(sheet) ? "right" : "left",
+    ArrowRight: sheetColumnsRightToLeft(sheet) ? "left" : "right",
   }[key];
   if (!direction) return null;
   return keyboardSelectionAdjacentTarget(selectedRange, direction);
@@ -2459,9 +2520,8 @@ function scrollRangeIntoView(range) {
   if (!host || !range) return false;
 
   const sheet = activeSheet();
-  const left = coordinateToPixels(sheet, "col", range.left - 1);
+  const { left, right } = columnBounds(sheet, range.left, range.right);
   const top = coordinateToPixels(sheet, "row", range.top - 1);
-  const right = coordinateToPixels(sheet, "col", range.right);
   const bottom = coordinateToPixels(sheet, "row", range.bottom);
   const margin = 8;
   const previousLeft = host.scrollLeft;
@@ -2469,7 +2529,18 @@ function scrollRangeIntoView(range) {
   const rangeWidth = right - left;
   const rangeHeight = bottom - top;
 
-  if (rangeWidth + margin * 2 >= host.clientWidth) {
+  if (sheetColumnsRightToLeft(sheet)) {
+    const frozen = sheet.freezePanes?.columns || 0;
+    const inset = sheetHeadingsVisible(sheet) ? rowHeaderWidthForSheet(sheet) : 0;
+    const reserved = frozen ? widthBetweenColumns(sheet, 1, frozen) : 0;
+    const space = host.clientWidth - reserved;
+    if (range.right > frozen) {
+      if (right > host.scrollLeft + space || rangeWidth + margin * 2 >= space - inset)
+        host.scrollLeft = Math.max(0, right - space + margin);
+      else if (left < host.scrollLeft + inset)
+        host.scrollLeft = Math.max(0, left - inset - margin);
+    }
+  } else if (rangeWidth + margin * 2 >= host.clientWidth) {
     host.scrollLeft = Math.max(0, left - margin);
   } else if (left < host.scrollLeft) {
     host.scrollLeft = Math.max(0, left - margin);
@@ -2568,7 +2639,7 @@ function handleNameBoxKeydown(event) {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    finishNameBoxEdit(event.currentTarget, { apply: true });
+    finishNameBoxEdit(event.currentTarget, { apply: true, confirm: true });
     return;
   }
   if (event.key === "Escape") {
@@ -2679,7 +2750,9 @@ function finishNameBoxEdit(element, options = {}) {
   if (options.apply === false) {
     element.textContent = selectionLabelText();
     setStatus("名前ボックスの入力をキャンセルしました。");
-  } else if (text && text !== before) {
+  } else if (text && (text !== before || (options.confirm && !activeSelectionRange()))) {
+    // After a tab switch the box can show the default address with no
+    // underlying selection. Enter must still select the typed destination.
     applyNameBoxText(text);
   } else {
     element.textContent = selectionLabelText();
@@ -2924,7 +2997,12 @@ function syncDataRibbonControls() {
   const protectionAllowsFormatCells = !protectedSheet || sheetProtectionAllows(sheet, "allowFormatCells");
   const protectionAllowsInsertRows = !protectedSheet || sheetProtectionAllows(sheet, "allowInsertRows");
   const directRangeEditable = Boolean(directRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, directRange)));
-  const dataRangeEditable = Boolean(dataRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, dataRange)));
+  // Remove Duplicates and Subtotal expand a single cell to the surrounding
+  // region. Compute it only for the data ribbon, leaving other selections alone.
+  const region = directSingleCell && document.querySelector('[data-ribbon-tab="data"].is-active')
+    ? dataRibbonSelectionContext(sheet, { expandCurrentRegion: true })?.range
+    : dataRange;
+  const dataRangeEditable = Boolean(region && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, region)));
   const flashFillRangeEditable = Boolean(flashFillTargetRange && (!protectedSheet || !rangeHasLockedCellsForProtection(sheet, flashFillTargetRange)));
   const tableFilters = visibleTableAutoFilters(sheet);
   const hasTableFilterCriteria = tableFilters.some(autoFilterStateHasCriteria);
@@ -2952,9 +3030,10 @@ function syncDataRibbonControls() {
   const canCreateTableQuery = Boolean(hasDataRange && dataRange && !dataRange.fullRow && !dataRange.fullColumn);
   const canConsolidate = Boolean(hasWorkbook && (!directRange || directRangeEditable));
   const canCreateRelationship = Boolean(hasWorkbook && canCreateWorkbookRelationship());
-  const dataRangeIntersectsTable = Boolean(dataRange && rangeIntersectsWorksheetTable(sheet, dataRange));
-  const hasEnoughSelectionForDuplicates = Boolean(hasDataRange && dataRange && (dataRange.bottom > dataRange.top || dataRange.right > dataRange.left));
-  const hasEnoughSelectionForSubtotal = Boolean(hasDataRange && dataRange && dataRange.bottom > dataRange.top && dataRange.right > dataRange.left);
+  const dataRangeIntersectsTable = Boolean(region && rangeIntersectsWorksheetTable(sheet, region));
+  const regionHasData = region === dataRange ? hasDataRange : dataRibbonRangeHasData(sheet, region);
+  const hasEnoughSelectionForDuplicates = Boolean(regionHasData && (region.bottom > region.top || region.right > region.left));
+  const hasEnoughSelectionForSubtotal = Boolean(regionHasData && region.bottom > region.top && region.right > region.left);
 
   setRibbonButtonActive("data-filter", hasFilter);
   setRibbonButtonActive("data-clear-filter", hasFilterCriteria || hasSortState);
@@ -3002,7 +3081,7 @@ function syncDataRibbonControls() {
   setRibbonCommandDisabled("data-filter", !hasWorkbook || !protectionAllowsFilter);
   setRibbonCommandDisabled("data-advanced-filter", !hasWorkbook || !protectionAllowsFilter);
   setRibbonCommandDisabled("data-recent-sources", !hasWorkbook || !hasRecentSources);
-  setRibbonCommandDisabled("data-refresh-menu", !hasWorkbook || !hasQueries);
+  setRibbonCommandDisabled("data-refresh-menu", !hasWorkbook || (!hasQueries && !state.model?.excelExternalBooks?.length));
   setRibbonCommandDisabled("data-refresh-all", !hasWorkbook || !canRefreshAll);
   setRibbonCommandDisabled("data-existing-connections", !hasWorkbook || !hasQueries);
   setRibbonCommandDisabled("data-queries-connections", !hasWorkbook || !hasQueries);
@@ -3809,6 +3888,8 @@ export {
   renderInkLayer,
   renderLineShapeHandles,
   renderPictureCropHandles,
+  visibleRangeFrame,
+  rangeFrameStyle,
   renderRangeFrameHtml,
   renderResizeHandles,
   renderSelectionFrame,

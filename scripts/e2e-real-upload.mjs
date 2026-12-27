@@ -176,7 +176,9 @@ const pageBackgroundImagePath = smokeOnly ? "" : await createPageBackgroundImage
 
 
 
-const WEBSHEET_MODEL_SCRIPT_RE = /<script\b(?=[^>]*\bid="websheet-model")(?=[^>]*\btype="application\/json")[^>]*>([\s\S]*?)<\/script>/;
+// The standalone file explains the script tag in an HTML comment as well.
+// Only match a tag followed by a JSON payload, not the example in the comment.
+const WEBSHEET_MODEL_SCRIPT_RE = /<script\b(?=[^>]*\bid="websheet-model")(?=[^>]*\btype="application\/json")[^>]*>(?=\s*[{"\[])([\s\S]*?)<\/script>/;
 
 
 
