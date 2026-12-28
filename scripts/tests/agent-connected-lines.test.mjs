@@ -84,4 +84,23 @@ test("the Agent moves connected boxes and their lines in one list, and still ref
   assert.equal(await apply([{ ...second.a.edit, bounds: { left: 520 } }]), "");
   await page.evaluate((id) => { window.ChtWebSheetAgentRuntime.state.model.sheets[0].images.find((image) => image.id === id).shape.outlineColor = "#FF0000"; }, second.ab.image.id);
   assert.match(await apply([{ ...second.ab.edit, bounds: { top: 85 } }]), /changed since it was read/);
+
+  // A decision, its branch down into the side of the next box, and the label 4 px
+  // beside the line. Everything moves down by 100: the line still enters from the
+  // side. It used to keep off its own label and ran down along the edge of the box.
+  const branch = await page.evaluate(() => {
+    const { operations, state, helpers } = window.ChtWebSheetAgentRuntime;
+    const sheetName = "branch", at = (name, shapeType, left, top, width, height, extra = {}) => ({ type: "addShape", sheetName, name, shapeType, text: name, left, top, width, height, ...extra });
+    operations.applyOps([{ type: "addSheet", name: sheetName }, at("有無", "flowDecision", 303, 100, 270, 60), at("出荷", "flowProcess", 28, 200, 270, 40), at("待ち", "flowProcess", 728, 200, 240, 40),
+      { type: "addShape", sheetName, name: "yes", shapeType: "elbowConnector", fromShape: "有無", toShape: "出荷", fromSite: "bottom", toSite: "right", style: { elbowAxis: "x", elbowBend: 1 } },
+      at("はい", "textBox", 442, 166, 64, 28, { style: { fillColor: "none", outlineColor: "none" } })]);
+    const sheet = state.model.sheets.find((item) => item.name === sheetName);
+    const by = (name) => sheet.images.find((image) => image.name === name), left = (name) => helpers.shapeEvidenceBounds(sheet, by(name));
+    const before = by("yes").shape.route || null, beside = left("はい").left - (left("有無").left + left("有無").width / 2);
+    operations.applyOps(["有無", "出荷", "待ち", "はい"].map((name) => ({ type: "updateShape", sheetName, shapeId: by(name).id, expectedRevision: window.__revision(by(name)), bounds: { top: left(name).top + 100 } })));
+    return { before, beside, after: by("yes").shape.route || null, adjust: by("yes").shape.adjust, moved: left("yes").top };
+  });
+  assert.ok(branch.beside > 1 && branch.beside < 6, `the label stands ${branch.beside} px beside the line`);
+  assert.deepEqual([branch.before, branch.after, branch.adjust], [null, null, { axis: "x", bend: 1 }]);
+  assert.ok(branch.moved > 240, "the line went down with its boxes");
 });

@@ -355,6 +355,7 @@ function refreshWorkbookAfterSheetMetadataChange(options = {}) {
   ensureActiveSheetVisible();
   renderWorkbook();
   updateSelectionUi();
+  if (!state.selected) updateFormulaBarForSelection();
   scheduleWorkbookPersistence();
 }
 

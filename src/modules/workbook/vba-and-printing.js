@@ -169,6 +169,7 @@ import {
   validateMacroName,
   vbaVariableKey,
 } from "./views-and-macros.js";
+import { textCanvas } from "../rendering/text-wrap.js";
 
 
 function evaluateVbaBuiltInFunctionExpression(text, context) {
@@ -3354,7 +3355,7 @@ function printCellHtml(sheet, mergeMaps, sheetId, row, col, range, printRows, pr
       ? printCols.filter(c => c >= col && c <= merge.right).reduce((n,c) => n + printColumnWidth(sheet,c),0)
       : printColumnWidth(sheet,col);
     if (shrink) {
-      fontRatio = fitCell(document.createElement("canvas").getContext("2d"),display,css,cell,
+      fontRatio = fitCell(textCanvas().getContext("2d"),display,css,cell,
         cellWidth,cellHeight/scaleValue,canvasFontSize(css.fontSize),canvasFont(css));
     } else {
       const font = canvasFont(css,canvasFontSize(css.fontSize,scaleValue));

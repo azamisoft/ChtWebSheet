@@ -103,6 +103,18 @@ test("a connector detours around multiple obstructions and clears when the lane 
   assert.equal(detour(a, b, [obstacle], [a, b]), null);
   assert.ok(detour(a, b, [rotatedBounds(obstacle, 90)], [a, b]));
   assert.equal(routeFrame(route).route.length, route.length);
+
+  // Down from a decision and into the side of the next box, with the label of the
+  // branch 4 px beside the line: the label is not in the way. On the line it is.
+  const from = { x: 438, y: 1259 }, to = { x: 298, y: 1319 }, lane = [from, { x: 438, y: 1319 }, to];
+  const label = { left: 442, top: 1266, width: 64, height: 28 };
+  assert.equal(detour(from, to, [label], lane), null);
+  const around = detour(from, to, [{ ...label, left: 410 }], lane);
+  assert.ok(around);
+  for (let i = 1; i < around.length; i++) {
+    const [p, q] = [around[i - 1], around[i]];
+    assert.ok(Math.max(p.x, q.x) <= 404 || Math.min(p.x, q.x) >= 480 || Math.max(p.y, q.y) <= 1260 || Math.min(p.y, q.y) >= 1300, "a new way keeps the margin");
+  }
 });
 
 test("native groups, styled vertical text and editable mixed and ChartEx plots survive two Excel saves", async (t) => {

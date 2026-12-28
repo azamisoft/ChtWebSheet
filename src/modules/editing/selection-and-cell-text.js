@@ -2565,7 +2565,11 @@ function scrollRangeIntoView(range) {
 
 function updateFormulaBarForSelection() {
   const point = selectionToolbarPoint();
-  if (!point) return;
+  if (!point) {
+    // Nothing is selected, as after a sheet was deleted: the bar shows no cell's text.
+    $formulaInput.prop("disabled", true).val("");
+    return;
+  }
   updateFormulaBarForCell(point.row, point.col);
 }
 

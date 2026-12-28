@@ -1,3 +1,4 @@
+import { cwsFollowShiftedShapes } from './existing-shape-model.js';
 import { enteredPercentFormat } from "../formula/numeric-text.js";
 import { recordScope, recordConflict } from "../data/record-operations.js";
 import { tableKey } from "../workbook/table-identity.js";
@@ -2246,10 +2247,10 @@ function applyCwsAgentOp(op) {
     return applyCwsAgentOutlineOp(op);
   }
   if (op.type === "insertRows" || op.type === "deleteRows") {
-    return applyCwsAgentRowsOp(op);
+    return cwsFollowShiftedShapes(() => state.model?.sheets?.[op.sheetIndex], () => applyCwsAgentRowsOp(op));
   }
   if (op.type === "insertColumns" || op.type === "deleteColumns") {
-    return applyCwsAgentColumnsOp(op);
+    return cwsFollowShiftedShapes(() => state.model?.sheets?.[op.sheetIndex], () => applyCwsAgentColumnsOp(op));
   }
   if (op.type === "clearRange") {
     return applyCwsAgentClearRangeOp(op);

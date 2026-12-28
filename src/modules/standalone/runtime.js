@@ -1,4 +1,4 @@
-import { measuredLineRanges, sliceStyledLine } from "../rendering/text-wrap.js";
+import { measuredLineRanges, sliceStyledLine, textCanvas } from "../rendering/text-wrap.js";
 // Feature module; shared bindings are imported explicitly.
 import {
   $,
@@ -2789,7 +2789,7 @@ function standaloneRuntime() {
 	    const rect = rangePixelRect(sheet, range);
 	    const maxTextWidth = Math.max(1, rect.width - 6);
 	    let lineCount = String(text).split(/\r\n|\r|\n/).length;
-	    const context = typeof document === "undefined" ? null : document.createElement("canvas").getContext?.("2d");
+	    const context = typeof document === "undefined" ? null : textCanvas().getContext?.("2d");
 	    if (context) lineCount = Math.max(lineCount, wrapCanvasText(context, text, maxTextWidth, canvasFont(css, fontSize)).length);
 	    return Math.ceil(lineCount * lineHeight + 4);
 	  }

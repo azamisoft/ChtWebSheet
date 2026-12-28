@@ -3,6 +3,15 @@
 // token instead of clipping it or forcing a whole word beyond the cell.
 import { graphemes } from "../../workbook-runtime-state.js";
 
+// A canvas outside the page has no language, and the browser then picks the fonts for Japanese
+// and Chinese text by the language of the computer: the same line was 504 px wide there and
+// 546 px in the sheet, so a row was fitted to one line too few and the last one was cut.
+export function textCanvas(canvas = document.createElement("canvas")) {
+  const lang = document.documentElement?.lang || "";
+  if (canvas.lang !== lang) canvas.lang = lang;
+  return canvas;
+}
+
 export function measuredLineRanges(text, maxWidth, measure) {
   if (!text) return [[0, 0]];
   // Keep CJK brackets and trailing punctuation with their adjacent character.

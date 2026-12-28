@@ -279,6 +279,7 @@ import {
 import {
   rangeCellCount,
 } from "../workbook/views-and-macros.js";
+import { textCanvas } from "../rendering/text-wrap.js";
 
 
 function mutateShapeObjects(images, mutator, label, options = {}) {
@@ -666,9 +667,11 @@ function createHeaderAutoFitContext(sheet) {
 function headerAutoFitMeasureContext() {
   if (typeof document === "undefined") return null;
   if (!headerAutoFitMeasureContext.context) {
-    headerAutoFitMeasureContext.context = document.createElement("canvas").getContext?.("2d") || null;
+    headerAutoFitMeasureContext.context = textCanvas().getContext?.("2d") || null;
   }
-  return headerAutoFitMeasureContext.context;
+  const { context } = headerAutoFitMeasureContext;
+  if (context?.canvas) textCanvas(context.canvas);
+  return context;
 }
 
 
@@ -2863,8 +2866,7 @@ function multilineCellAutoHeight(sheet, row, col, cell, text) {
 
 function multilineMeasureContext() {
   if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  return canvas.getContext?.("2d") || null;
+  return textCanvas().getContext?.("2d") || null;
 }
 
 

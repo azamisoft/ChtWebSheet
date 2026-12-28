@@ -3136,10 +3136,31 @@ function insertTableToSheetGroup(tableRange, options = {}) {
 
 
 
+// Whether cells of these rows were given a look of their own: a fill or a font
+// colour. White and black say nothing about a table.
+function tableRowsHaveOwnLook(sheet, range, top, bottom, { fontColor = false } = {}) {
+  const says = (value, plain) => {
+    const color = String(value || "").replace(/\s+/g, "").toLowerCase();
+    return color !== "" && !["transparent", "none", "initial", "inherit", ...plain].includes(color);
+  };
+  for (let row = top; row <= bottom; row += 1) for (let col = range.left; col <= range.right; col += 1) {
+    const css = sheet.cells[cellKey(row, col)]?.css;
+    if (says(css?.backgroundColor, ["#fff", "#ffffff", "white", "rgb(255,255,255)", "rgba(0,0,0,0)"])
+      || (fontColor && says(css?.color, ["#000", "#000000", "black", "rgb(0,0,0)"]))) return true;
+  }
+  return false;
+}
+
+
+
+// With keepLook the header row, the data rows and each border keep what they were
+// given before the range became a table; the table's look fills in the rest.
 function applyExcelTableStyle(sheet, range, options = {}) {
   const sheetId = getSheetId(sheet.name);
   const border = { width: 1, style: "solid", color: "#9cc2e5", weight: 2 };
   const hasHeaders = options.hasHeaders !== false;
+  const ownHeader = options.keepLook === true && tableRowsHaveOwnLook(sheet, range, range.top, range.top, { fontColor: true });
+  const ownRows = options.keepLook === true && tableRowsHaveOwnLook(sheet, range, range.top + 1, range.bottom);
   for (let row = range.top; row <= range.bottom; row += 1) {
     for (let col = range.left; col <= range.right; col += 1) {
       if (row === range.top) {
@@ -3154,21 +3175,20 @@ function applyExcelTableStyle(sheet, range, options = {}) {
       cell.css.verticalAlign = cell.css.verticalAlign || "middle";
       cell.css.alignItems = cell.css.alignItems || "center";
       if (row === range.top) {
-        cell.css.backgroundColor = "#4472c4";
-        cell.css.color = "#ffffff";
-        cell.css.fontWeight = "700";
-        cell.hasFill = true;
-        cell.hasFontColor = true;
-      } else if ((row - range.top) % 2 === 0) {
+        if (!ownHeader) {
+          cell.css.backgroundColor = "#4472c4";
+          cell.css.color = "#ffffff";
+          cell.css.fontWeight = "700";
+          cell.hasFill = true;
+          cell.hasFontColor = true;
+        }
+      } else if (!ownRows && (row - range.top) % 2 === 0) {
         cell.css.backgroundColor = "#d9eaf7";
         cell.hasFill = true;
       }
-      cell.borders = {
-        top: { ...border },
-        right: { ...border },
-        bottom: { ...border },
-        left: { ...border },
-      };
+      const own = options.keepLook === true ? cell.borders || {} : {};
+      const side = (name) => (own[name] && own[name].style !== "none" && Number(own[name].width ?? 1) > 0 ? { ...own[name] } : { ...border });
+      cell.borders = { ...own, top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left") };
     }
   }
   internCellsInRange(sheet, range);

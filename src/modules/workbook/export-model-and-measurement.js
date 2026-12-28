@@ -2457,6 +2457,7 @@ function exportSheetMergesToExcel(sheet, worksheet) {
 
 // One media part per byte-identical payload. Each placement still gets
 // its own anchor, crop and transforms. Keep the cache local to this save.
+import { textCanvas } from "../rendering/text-wrap.js";
 import { imageWork } from "./image-work.js";
 const excelMediaIds = new WeakMap();
 async function exportSheetImagesToExcel(sheet, workbook, worksheet, report) {
@@ -2554,7 +2555,7 @@ async function captureCwsAgentVisualEvidence(sheetNames, cellFocus = null, optio
     const spillRight = cwsAgentTextSpillRight(sheet,maps,id,focus,left,height);
     const width = focus ? Math.max(32,Math.ceil(Math.max(target.right,spillRight)-left)+12) : Math.ceil(Math.max(origin.right,spillRight,...boxes.map(b=>b.left+b.width))-left+8);
     if (width > 8192 || height > 8192 || width*height > 25000000) throw new Error(`視覚確認の描画範囲が大きすぎます: ${name}`);
-    const canvas = document.createElement('canvas'); canvas.width=width; canvas.height=height;
+    const canvas = textCanvas(); canvas.width=width; canvas.height=height;
     const textLayout={version:1,checkedShapes:0,checkedCells:0,issues:[]};
     const ctx=canvas.getContext('2d'); if (!ctx) throw new Error('視覚確認用の描画に失敗しました。');
     ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.translate(-left,-top);
@@ -2710,7 +2711,7 @@ function measureShapeTextLayout(host,width,height) {
 // may hold (8192 px wide, 25 million pixels).
 function cwsAgentTextSpillRight(sheet,maps,sheetId,focus,left,height) {
   if(sheetColumnsRightToLeft(sheet)) return 0;
-  const measure=document.createElement('canvas').getContext('2d');
+  const measure=textCanvas().getContext('2d');
   if(!measure) return 0;
   const limit=left+Math.min(8192,Math.floor(25000000/Math.max(1,height)))-12;
   const entries=focus ? [[focus.row+':'+focus.col,sheet.cells?.[focus.row+':'+focus.col]]] : Object.entries(sheet.cells || {});
@@ -2767,7 +2768,7 @@ async function cwsAgentEarlierTextIssues(saved) {
   scaleSheetDisplay(sheet,1/Math.max(.01,Number(sheet.displayScale)||1));
   sheet.zoomScale = 100; sheet.baseZoomScale = 100; sheet.displayScale = 1;
   const report={version:1,checkedShapes:0,checkedCells:0,issues:[]};
-  const measure=document.createElement('canvas').getContext('2d');
+  const measure=textCanvas().getContext('2d');
   if (!measure) return [];
   measureCwsAgentCellTextLayout(sheet,buildMergeMaps(sheet.merges),null,measure,report,null,
     cell=>!cell.formula && (cell.raw!=null || cell.cached!=null || cell.display!=null));

@@ -362,7 +362,9 @@ function applyCwsAgentCreateTableOp(op) {
   const tableName = cwsAgentUniqueTableName(sheet, op.name);
   const sheetBefore = captureSheetForHistory(sheet);
   ensureSheetSize(sheet, range.bottom, range.right);
-  applyExcelTableStyle(sheet, range, { hasHeaders: op.hasHeaders });
+  // A look written before the range became a table is part of the document: whether
+  // setStyle came before or after createTable says nothing about which one is meant.
+  applyExcelTableStyle(sheet, range, { hasHeaders: op.hasHeaders, keepLook: true });
   sheet.tables = Array.isArray(sheet.tables) ? sheet.tables : [];
   sheet.tables.push({
     id: uniqueWorksheetObjectId("table"),
@@ -1136,8 +1138,9 @@ function cwsAgentShapeConnectorBoxForOp(op, sheet) {
     const end = cwsAgentCellEndpointPoint(sheet, op.connector.toCell, op.connector.toSite);
     return cwsAgentConnectorBoxFromEndpoints(op, start, end);
   }
-  const from = cwsAgentFindShapeForConnector(sheet, op.connector.fromShape);
-  const to = cwsAgentFindShapeForConnector(sheet, op.connector.toShape);
+  const shapeAt = (id, reference) => id ? (sheet?.images || []).find((image) => image.id === id) || null : cwsAgentFindShapeForConnector(sheet, reference);
+  const from = shapeAt(op.connector.fromShapeId, op.connector.fromShape);
+  const to = shapeAt(op.connector.toShapeId, op.connector.toShape);
   if (!from || !to) {
     throw new Error(`線の接続先図形が見つかりません: ${op.connector.fromShape} -> ${op.connector.toShape}`);
   }
@@ -1218,18 +1221,17 @@ function cwsAgentInferConnectorSites(sheet, from, to) {
 function cwsAgentFindShapeForConnector(sheet, reference) {
   const text = String(reference || "").trim();
   if (!text || !sheet?.images?.length) return null;
-  const normalizedText = text.toLowerCase();
   const images = [...sheet.images].reverse();
-  return images.find((image) =>
-    String(image?.id || "").trim() === text ||
-    String(image?.name || "").trim() === text ||
-    String(image?.shape?.label || "").trim() === text ||
-    String(image?.shape?.text || "").trim() === text ||
-    String(image?.id || "").trim().toLowerCase() === normalizedText ||
-    String(image?.name || "").trim().toLowerCase() === normalizedText ||
-    String(image?.shape?.label || "").trim().toLowerCase() === normalizedText ||
-    String(image?.shape?.text || "").trim().toLowerCase() === normalizedText
-  ) || null;
+  // What a shape is called comes before what it shows: a box added later with
+  // the text "SH502" is not the shape named SH502.
+  const keys = [(image) => image?.id, (image) => image?.name, (image) => image?.shape?.label, (image) => image?.shape?.text];
+  for (const same of [(value) => value === text, (value) => value.toLowerCase() === text.toLowerCase()]) {
+    for (const key of keys) {
+      const found = images.find((image) => same(String(key(image) || "").trim()));
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 

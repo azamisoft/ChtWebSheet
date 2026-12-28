@@ -15,6 +15,9 @@ export function rotatedBounds(box, degrees) {
 
 // A rectilinear visibility graph uses only lanes through endpoints and
 // obstacle edges. Penalize turns to avoid unnecessary short zigzags.
+// The way a line already has is left only for a box it really crosses: a branch
+// label stands a few pixels beside its line, and a line that kept the margin from
+// its own label ran down the side of the box it leads to (2026-12-28).
 export function detour(start, end, boxes, initial, margin = 6) {
   const obstacles = boxes.map((b) => ({
     l: b.left - margin,
@@ -31,8 +34,10 @@ export function detour(start, end, boxes, initial, margin = 6) {
   const blocked = (path, r) => path.some((p, i) => i && hits(path[i - 1], p, r));
   let path = initial;
   const active = new Set();
+  const near = margin - 1;
+  const itself = (b) => ({ l: b.l + near, r: b.r - near, t: b.t + near, b: b.b - near });
   for (;;) {
-    const added = all.filter((b) => !active.has(b) && blocked(path, b));
+    const added = all.filter((b) => !active.has(b) && blocked(path, path === initial ? itself(b) : b));
     if (!added.length) return active.size ? path : null;
     for (const b of added) active.add(b);
     const obstacles = [...active];

@@ -180,6 +180,7 @@ import {
 } from "lucide";
 
 
+import { textCanvas } from "./modules/rendering/text-wrap.js";
 import { initCwsAgentBridge } from "./cws-agent-bridge.js";
 
 
@@ -6820,10 +6821,10 @@ function requestWorkbookNameDisplayUpdate() {
 
 function measureWorkbookNameText(text, font) {
   if (!workbookNameMeasureContext) {
-    const canvas = document.createElement("canvas");
-    workbookNameMeasureContext = canvas.getContext("2d");
+    workbookNameMeasureContext = textCanvas().getContext("2d");
   }
   if (!workbookNameMeasureContext) return String(text || "").length * 8;
+  textCanvas(workbookNameMeasureContext.canvas);
   workbookNameMeasureContext.font = font || "700 10px sans-serif";
   return workbookNameMeasureContext.measureText(String(text || "")).width;
 }

@@ -597,6 +597,7 @@ import {
   closeZoomDialogOnOutsidePointer,
   ensureEditableRangeForProtection,
   ensureSheetProtectionPermission,
+  sheetProtectionAllows,
   handleQuickAnalysisAction,
   handleQuickAnalysisTabClick,
   handleSheetNavigatorMenuChoice,
@@ -1136,16 +1137,22 @@ function expectedCwsFormulaWorkbook(baseline, focus) {
   return expected;
 }
 
+// growOnly is the program's own last touch on rows a text was written into. It
+// leaves the sheet and the cells the work ended on selected, and the rows of a
+// protected sheet as they are: nobody asked for this change of the sheet.
 function applyCwsAgentAutoFitRowsOp(op) {
-  if (state.activeSheetIndex !== op.sheetIndex) {
+  const own = op.growOnly === true;
+  if (!own && state.activeSheetIndex !== op.sheetIndex) {
     setActiveSheet(op.sheetIndex);
   }
-  if (state.activeSheetIndex !== op.sheetIndex) {
+  if (!own && state.activeSheetIndex !== op.sheetIndex) {
     throw new Error("対象シートを開けませんでした。");
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatRows", "保護されたシートでは行の高さを自動調整できません。")) {
+  if (!sheet) throw new Error("対象シートを開けませんでした。");
+  const allowed = !own || sheetProtectionAllows(sheet, "allowFormatRows");
+  if (!own && !ensureSheetProtectionPermission(sheet, "allowFormatRows", "保護されたシートでは行の高さを自動調整できません。")) {
     throw new Error("保護されたシートでは行の高さを自動調整できません。");
   }
   ensureSheetSize(sheet, op.bottom, Math.max(1, Number(sheet.colCount) || 1));
@@ -1158,13 +1165,15 @@ function applyCwsAgentAutoFitRowsOp(op) {
     fullRow: true,
   };
   const sheetBefore = captureSheetForHistory(sheet);
-  const changed = applyHeaderAutoFitToSheet(sheet, "row", [range], { growOnly: op.growOnly === true });
+  const changed = allowed && applyHeaderAutoFitToSheet(sheet, "row", [range], { growOnly: own });
 
-  state.selected = { sheetIndex: op.sheetIndex, row: op.top, col: 1 };
-  state.selectionRange = range;
-  state.selectionRanges = [range];
-  state.selectionStart = state.selected;
-  state.selectionDrag = null;
+  if (!own) {
+    state.selected = { sheetIndex: op.sheetIndex, row: op.top, col: 1 };
+    state.selectionRange = range;
+    state.selectionRanges = [range];
+    state.selectionStart = state.selected;
+    state.selectionDrag = null;
+  }
   if (changed) {
     pushHistory({
       sheetIndex: op.sheetIndex,

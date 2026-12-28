@@ -599,6 +599,10 @@ function cwsAgentShapeConnectorForOp(op) {
   return {
     fromShape,
     toShape,
+    // An end that is a shape the sheet already had is named by its id: names
+    // and texts of existing shapes need not be unique.
+    fromShapeId: typeof op?.fromShapeId === "string" ? op.fromShapeId.trim() : "",
+    toShapeId: typeof op?.toShapeId === "string" ? op.toShapeId.trim() : "",
     fromSite: cwsAgentOptionalLineEndpointSide(
       cwsAgentConnectorValue([op, connector], ["fromSite", "fromSide", "sourceSite", "sourceSide", "startSite", "startSide"]) ||
         cwsAgentConnectorEndpointValue([op, connector], ["from", "source", "start"], ["site", "side", "position", "edge"]),

@@ -710,15 +710,20 @@ function validateCwsAgentAppliedBranchGeometry(ops, results) {
     const sheet = state.model.sheets.find(candidate => candidate.images?.some(image => image.id === results[index]?.shapeId));
     const images = sheet?.images || [];
     const label = images.find(image => image.id === results[index]?.shapeId);
-    const from = images.filter(image => image.name === op.branchRelation.fromShape);
-    const to = images.filter(image => image.name === op.branchRelation.toShape);
+    // A shape is named by its name, or by its id where no shape bears that name: the tool
+    // loop reads the shapes of a sheet with their ids, and a line names its ends either way
+    // (cwsAgentFindShapeForConnector). A label that named its two shapes by id was refused
+    // with "0 shapes of that name" (local run of 2026-12-28 19:06).
+    const named = (reference) => { const byName = images.filter(image => image.name === reference); return byName.length ? byName : images.filter(image => image.id === reference); };
+    const from = named(op.branchRelation.fromShape);
+    const to = named(op.branchRelation.toShape);
     // The reason goes back to the model that placed the label: it says which
     // of the conditions failed, with the numbers, so the label can be corrected.
     const said = `分岐ラベル「${op.style?.text || ""}」（branchRelation: ${op.branchRelation.fromShape} → ${op.branchRelation.toShape}）`;
     // A label that fails does not keep the relation it claimed. (A preview is undone as a whole; a direct apply leaves its shapes.)
     const fail = (reason) => { if (label?.semantic?.role === "edge-label") delete label.semantic; throw new Error(`図形の適用後検証に失敗しました: ${said}${reason}作業を完了できません。`); };
     if (!label) fail("の図形がシートに見つかりません。");
-    if (from.length !== 1 || to.length !== 1) fail(`が指す図形がシート上で 1 つに決まりません（fromShape の名前の図形 ${from.length} 個、toShape の名前の図形 ${to.length} 個）。`);
+    if (from.length !== 1 || to.length !== 1) fail(`が指す図形がシート上で 1 つに決まりません（fromShape の名前または ID の図形 ${from.length} 個、toShape の名前または ID の図形 ${to.length} 個）。`);
     const lines = images.filter(image => image.shape?.connections?.start && image.shape?.connections?.end);
     const own = lines.filter(image => image.shape.connections.start.imageId === from[0].id && image.shape.connections.end.imageId === to[0].id);
     if (own.length !== 1) fail(`が指す向きの接続線が ${own.length} 本です（その 2 つの図形を結ぶ接続線が 1 本だけ必要です）。`);
@@ -734,6 +739,14 @@ function validateCwsAgentAppliedBranchGeometry(ops, results) {
       Math.max(box.top - Math.max(a.y, b.y), Math.min(a.y, b.y) - box.top - box.height, 0),
     )));
     if (distance > 64) fail(`が自分の接続線から ${Math.round(distance)}px 離れています（64px 以内に置いてください）。`);
+    // The marker keeps the names of the two shapes, which is what the export reads it by
+    // (rag-export/units.js). Shapes that were named by id, without a name of their own on
+    // the sheet, leave no marker: the label is then read by its place like any other.
+    if (label.semantic?.role === "edge-label") {
+      const names = [from[0], to[0]].map(image => image.name && images.filter(other => other.name === image.name).length === 1 ? String(image.name) : "");
+      if (names[0] && names[1]) Object.assign(label.semantic, { regionId: `edge-label:${names[0]}>${names[1]}`.slice(0, 160), from: names[0].slice(0, 160), to: names[1].slice(0, 160) });
+      else delete label.semantic;
+    }
   }
 }
 

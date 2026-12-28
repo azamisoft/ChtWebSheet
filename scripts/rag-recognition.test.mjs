@@ -59,6 +59,27 @@ test("unsupported conditional fragments and activation timing remain raw", () =>
   }
 });
 
+test("the own work of a participant is a step in its place in time", () => {
+  const model = sequenceFixture({ headers: "shapes", lifelines: "shapes", labelCells: false }), images = model.sheets[0].images;
+  const work = structuredClone(images.find((o) => o.id === "server"));
+  work.id = "work"; work.shape.text = "在庫を引き当てる"; work.tl.nativeRowOff = 150 * 9525; work.ext = { width: 80, height: 30 };
+  work.semantic = { version: 1, kind: "sequence", regionId: "sequence:test", role: "activation", participant: "p1" };
+  images.push(work);
+  const { units, report } = exportUnits(model), sequence = units.find((u) => u.meta.diagram_type === "sequence");
+  assert.ok(sequence, JSON.stringify(report.sheets[0].recognition));
+  assert.match(sequence.body, /p1->>p2: 要求を送信\n  p2->>p2: 在庫を引き当てる\n  p2-->>p1: 処理結果を返す/);
+  assert.equal(sequence.body.split("在庫を引き当てる").length, 2, "the text of the box is not repeated as a remark");
+  delete work.semantic;
+  assert.match(exportUnits(model).units.find((u) => u.meta.diagram_type === "sequence").body, /p2->>p2: 在庫を引き当てる/, "its place says it, with or without the marker");
+  const remark = (change) => { const other = structuredClone(model); change(other.sheets[0].images.find((o) => o.id === "work")); return exportUnits(other).units.map((u) => u.body).join("\n"); };
+  for (const [why, change] of Object.entries({ "beside the lifeline": (o) => { o.tl.nativeColOff += 30 * 9525; }, "over both lifelines": (o) => { o.tl.nativeColOff = 40 * 9525; o.ext.width = 320; },
+    "a text without a box": (o) => { Object.assign(o.shape, { type: "textBox", fillColor: "none", outlineColor: "none" }); } })) {
+    const body = remark(change);
+    assert.doesNotMatch(body, /p2->>p2/, why);
+    assert.match(body, /在庫を引き当てる/, `${why}: the text stays`);
+  }
+});
+
 test("merged participant perimeter can live on edge cells", () => {
   const model = sequenceFixture(), sheet = model.sheets[0];
   for (const col of [2, 8]) {

@@ -308,7 +308,8 @@ range geometry after earlier row/column sizing operations in the batch.
 
 Markers are evidence, not an authority to override the document. Direction/order
 conflicts, missing labels, tied message positions, incomplete explicit regions,
-conditional fragments and activation timing remain uncertain. Complex UML is not
+conditional fragments and activation timing remain uncertain. A labelled box centred on one lifeline,
+with no message running through it, is the own work of that participant and becomes a message to itself. Complex UML is not
 fully supported. Plain cell borders do not encode message direction, so they cannot
 substitute for an arrow. Cell-border scanning is bounded and focuses on areas near
 message arrows; very large or unconventional diagrams may remain unrecognized.

@@ -15,26 +15,37 @@ function cwsShapeRevision(image) {
   return 'shape-v1-' + hash.toString(16).padStart(16,'0');
 }
 
-// A line attached to a box is redrawn when the box moves. Nobody else has
-// changed it then, so the revision read before the move still names it: a list
-// that moves the boxes and afterwards their lines is not stale.
-const followedLines = new Map(); // shape id -> { revision, earlier: revisions }
+// A line attached to a box is redrawn when the box moves, and every shape below
+// or beside inserted or deleted rows and columns is carried along. Nobody has
+// changed such a shape itself, so the revision read before still names it: a list
+// that moves the boxes and afterwards their lines, or inserts rows and then edits
+// the drawing below them, is not stale.
+const followedShapes = new Map(); // shape id -> { revision, earlier: revisions }
+
+function cwsFollowShapes(readSheet, follow, which) {
+  const before = new Map((readSheet()?.images || []).filter(which).map(image => [image.id,cwsShapeRevision(image)]));
+  const result = follow();
+  for (const image of readSheet()?.images || []) {
+    const earlier = before.get(image.id);
+    if (!earlier) continue;
+    const revision = cwsShapeRevision(image);
+    if (revision === earlier) continue;
+    const known = followedShapes.get(image.id);
+    followedShapes.set(image.id,{revision,earlier:new Set([...(known?.revision === earlier ? known.earlier : []),earlier])});
+  }
+  return result;
+}
 
 function cwsFollowAttachedLines(sheet, follow) {
-  const lines = new Map((sheet?.images || []).filter(image => image.shape?.connections).map(image => [image.id,cwsShapeRevision(image)]));
-  follow();
-  for (const image of sheet?.images || []) {
-    const before = lines.get(image.id);
-    if (!before) continue;
-    const revision = cwsShapeRevision(image);
-    if (revision === before) continue;
-    const known = followedLines.get(image.id);
-    followedLines.set(image.id,{revision,earlier:new Set([...(known?.revision === before ? known.earlier : []),before])});
-  }
+  return cwsFollowShapes(() => sheet, follow, image => image.shape?.connections);
+}
+
+function cwsFollowShiftedShapes(readSheet, shift) {
+  return cwsFollowShapes(readSheet, shift, image => image.shape);
 }
 
 function cwsShapeHasRevision(image, expected) {
-  const revision = cwsShapeRevision(image), followed = followedLines.get(image.id);
+  const revision = cwsShapeRevision(image), followed = followedShapes.get(image.id);
   return revision === expected || (followed?.revision === revision && followed.earlier.has(expected));
 }
 
@@ -84,7 +95,7 @@ function cwsNormalizeShapeBoundsPatch(bounds) {
 
 function cwsExistingShapeEditTarget(sheet,op) {
   const matches=(sheet?.images || []).filter(image => image.id===op.shapeId && image.shape);
-  if (matches.length!==1 || !cwsShapeHasRevision(matches[0],op.expectedRevision)) throw new Error('The shape changed since it was read. Read the current object again.');
+  if (matches.length!==1 || !cwsShapeHasRevision(matches[0],op.expectedRevision)) throw new Error(`The shape changed since it was read (${op.shapeId}). Read the current object again.`);
   const image=matches[0];
   if (op.type==='removeShape') {
     if (image.cwsLayout?.componentId || image.cwsLayout?.componentLabelShape) throw new Error('Removing an identified component requires a coordinated catalogue edit.');
@@ -126,7 +137,9 @@ function cwsApplyExistingShapeEdit(sheet,op,geometry) {
 // reader who does not know works out boxes for it that nobody needs.
 function cwsAttachedShapes(image,sheet) {
   const ends=Object.entries(image.shape?.connections || {}).filter(([,end]) => end?.imageId && (!sheet || (sheet.images || []).some(other => other.id===end.imageId)));
-  return ends.length ? {attachedTo:Object.fromEntries(ends.map(([side,end]) => [side,{shapeId:end.imageId,site:end.site}]))} : {};
+  // The words of the boxes tell the lines of a drawing apart: they all bear one name.
+  const textOf=id=>{const text=String((sheet?.images || []).find(other => other.id===id)?.shape?.text || '').trim();return text ? {text} : {};};
+  return ends.length ? {attachedTo:Object.fromEntries(ends.map(([side,end]) => [side,{shapeId:end.imageId,site:end.site,...textOf(end.imageId)}]))} : {};
 }
 
 function cwsExistingShapeEvidence(image,bounds,sheet) {
@@ -134,4 +147,4 @@ function cwsExistingShapeEvidence(image,bounds,sheet) {
   return {shapeId:image.id,name:image.name,text:image.shape?.text || '',type:image.shape?.type,revision:cwsShapeRevision(image),style,layout:Object.fromEntries(Object.entries(image.cwsLayout || {}).filter(([,value])=>value!==null&&value!==undefined)),...cwsAttachedShapes(image,sheet),bounds};
 }
 
-export { cwsShapeRevision, cwsFollowAttachedLines, cwsNormalizeShapeStylePatch, cwsNormalizeShapeBoundsPatch, cwsNormalizeExistingShapeEdit, cwsExistingShapeEditTarget, cwsApplyExistingShapeEdit, cwsExistingShapeEvidence };
+export { cwsShapeRevision, cwsFollowAttachedLines, cwsFollowShiftedShapes, cwsNormalizeShapeStylePatch, cwsNormalizeShapeBoundsPatch, cwsNormalizeExistingShapeEdit, cwsExistingShapeEditTarget, cwsApplyExistingShapeEdit, cwsExistingShapeEvidence };

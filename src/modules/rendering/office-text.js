@@ -1,5 +1,5 @@
 import { graphemes } from "../../workbook-runtime-state.js";
-import { measuredLineRanges, sliceStyledLine } from "./text-wrap.js";
+import { measuredLineRanges, sliceStyledLine, textCanvas } from "./text-wrap.js";
 
 export function languageFallback(name) {
   const n = name.normalize("NFKC").toLowerCase().replaceAll(" ", "");
@@ -59,7 +59,7 @@ export function textFit(shape, w, h) {
     margin = shape.textMargin || {};
   const mx = (margin.left || 0) + (margin.right || 0),
     my = (margin.top || 0) + (margin.bottom || 0);
-  const ctx = document.createElement("canvas").getContext("2d");
+  const ctx = textCanvas().getContext("2d");
   const runs = shape.textRuns?.length ? shape.textRuns : [{ text: shape.text }];
   const text = runs
     .map((r) => r.text)

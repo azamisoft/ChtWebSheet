@@ -1,3 +1,4 @@
+import { textCanvas } from "./text-wrap.js";
 // Only the painted/printed string is width-dependent. Keep the value used
 // by editing, clipboard, auto-fit, formula evaluation and XLSX untouched.
 const formats = new Map();
@@ -52,7 +53,10 @@ export function fitGeneralNumber(text, value, width, measure) {
 let printContext;
 export function measuredNumber(context, font, text, number, width) {
   if (!Number.isFinite(number)) return text;
-  context ??= printContext ??= document.createElement("canvas").getContext("2d");
+  if (!context) {
+    context = printContext ??= textCanvas().getContext("2d");
+    if (context.canvas) textCanvas(context.canvas);
+  }
   context.save();
   try {
     context.font = font;

@@ -167,6 +167,17 @@ export function recognizeSequences(sheet, { rows, list, colX, rowY, isLine, opti
     const people = group.sort((a, b) => a.life.x - b.life.x);
     if (new Set(people.map((p) => p.header.id)).size !== people.length) continue;
     const marked = people.every((p) => p.header.semantic?.kind === "sequence") && new Set(people.map((p) => p.header.semantic.regionId)).size === 1;
+    // Work a participant does on its own is a labelled box centred on its lifeline: it
+    // covers no other lifeline and no message runs through it. In the text it is a step
+    // of the participant to itself, in its place in time.
+    const shown = (color) => !/^(?:none|transparent)?$/i.test(String(color || ""));
+    const ownWork = objects.filter((o) => !isLine(o.shape) && o.text.trim() && (shown(o.shape?.fillColor) || shown(o.shape?.outlineColor))
+      && !people.some((p) => p.header.id === o.id) && !/^(alt|opt|loop|par|break|critical|ref)\b/i.test(o.text.trim()) && o.semantic?.role !== "fragment").flatMap((o) => {
+      const over = people.filter((p) => p.life.x >= o.x - tolerance && p.life.x <= o.x + o.w + tolerance);
+      const on = over.length === 1 && Math.abs(o.x + o.w / 2 - over[0].life.x) <= tolerance && o.y >= over[0].life.top - tolerance && o.y + o.h <= over[0].life.bottom + tolerance;
+      return on && !arrows.some((l) => l.y1 > o.y && l.y1 < o.y + o.h && Math.min(l.x1, l.x2) < o.x + o.w && Math.max(l.x1, l.x2) > o.x)
+        ? [{ from: over[0].id, to: over[0].id, label: o.text.trim(), y: o.y + o.h / 2, dashed: false, self: true, id: o.id, labelRefs: [] }] : [];
+    });
     const activations = objects.filter((o) => !isLine(o.shape) && !o.text && o.w <= rowHeight * 1.5 && o.h >= o.w * 2);
     const endpoint = (x, y, connection) => {
       const candidates = people.filter((p) => y >= p.life.top - tolerance && y <= p.life.bottom + tolerance &&
@@ -185,7 +196,7 @@ export function recognizeSequences(sheet, { rows, list, colX, rowY, isLine, opti
       if (!label) {
         const x1 = Math.min(l.x1, l.x2), x2 = self ? x1 + l.w : Math.max(l.x1, l.x2), y = Math.min(l.y1, l.y2);
         const margin = Math.max(tolerance, Math.min(40, (x2 - x1) * .15));
-        const options = [...objects.filter((o) => !isLine(o.shape) && !people.some((p) => p.header.id === o.id)), ...texts.filter((t) => !people.some((p) => p.header.id === t.id))]
+        const options = [...objects.filter((o) => !isLine(o.shape) && !people.some((p) => p.header.id === o.id) && !ownWork.some((w) => w.id === o.id)), ...texts.filter((t) => !people.some((p) => p.header.id === t.id))]
           .filter((t) => t.text.trim() && !labels.has(t.id) && t.x >= x1 - margin && t.x + t.w <= x2 + margin && t.y + t.h <= y + tolerance && y - t.y - t.h <= rowHeight * 2.5)
           .map((t) => ({ t, d: Math.abs(y - t.y - t.h) })).sort((a, b) => a.d - b.d);
         if (options.length && !(options[1] && Math.abs(options[0].d - options[1].d) < 1 && options[0].t.text !== options[1].t.text)) {
@@ -219,7 +230,7 @@ export function recognizeSequences(sheet, { rows, list, colX, rowY, isLine, opti
     objectIds.forEach((id) => consumed.add(id));
     result.push({ kind: "sequence", status: rejected.length ? "uncertain" : "recognized", reasons: unique(rejected),
       evidence: marked ? "declared-and-verified" : "participants-lifelines-messages", range, objectIds,
-      participants: people.map((p) => ({ id: p.id, label: p.label, sources: unique([p.header.id, ...p.life.refs]) })), messages,
+      participants: people.map((p) => ({ id: p.id, label: p.label, sources: unique([p.header.id, ...p.life.refs]) })), messages: [...messages, ...ownWork].sort((a, b) => a.y - b.y),
       raw: { objects: own.map((o) => ({ id: o.id, text: o.text, x: o.x, y: o.y, width: o.w, height: o.h, shape: o.shape })), cells: texts.filter((t) => intersects(range, t.range)).map((t) => ({ range: t.range, text: t.text })) } });
   }
   // Incomplete explicit diagrams must also stay raw, never fall through as flowcharts.
