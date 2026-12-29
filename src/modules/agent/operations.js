@@ -2875,6 +2875,20 @@ function applyCwsAgentSortRangeOp(op) {
   const scope = recordScope(sheet, range, op.hasHeader ?? inferHeaderRow(sheet, range));
   const problem = recordConflict(sheet, scope);
   if (problem) throw new Error(problem);
+  // An operation sorts the rows it names. A table is sorted only as a whole (recordScope), so
+  // for a range that names part of one, other rows would be sorted than the operation says:
+  // online on 2026-12-29 a sort of A2:E5 in a table that reached row 6 put its hand-written
+  // totals row first, and neither the model that sent it nor the review that read it had been
+  // told. Such a range is refused with the rows a sort of that table covers. Its data rows, with
+  // or without the header row above them, are the whole table.
+  if (scope.table) {
+    const { body } = scope;
+    const whole = range.left === body.left && range.right === body.right && range.bottom === body.bottom &&
+      (range.top === body.top || range.top === scope.range.top);
+    if (!whole) {
+      throw new Error(`テーブル「${scope.table.name || ""}」の一部（${rangeToLabel(range)}）だけを並べ替えることはできません。テーブルの並べ替えは、その全データ行 ${rangeToLabel(body)} が対象です。`);
+    }
+  }
   Object.assign(range, scope.range);
   const { hasHeader } = scope;
   const sheetBefore = captureSheetForHistory(sheet);

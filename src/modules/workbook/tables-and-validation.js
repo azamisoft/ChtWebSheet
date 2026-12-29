@@ -1227,13 +1227,20 @@ function importedTableStylePalette(styleName = "") {
   const lightMatch = text.match(/Light(\d+)/i);
   const darkMatch = text.match(/Dark(\d+)/i);
   const index = Number(mediumMatch?.[1] || lightMatch?.[1] || darkMatch?.[1] || 2);
+  // Excel's built-in table styles come in groups of seven: the first of a group is the
+  // neutral one and the next six take the accents 1 to 6 of the theme in that order, so
+  // the default, TableStyleMedium2, is accent 1 (blue). A table made here is given that
+  // look and that name (applyExcelTableStyle): the two have to agree, or a row inserted
+  // into such a table is striped in another colour beside the stripes it has (CWS Agent
+  // online, 2026-12-29: blue and green stripes in one table, when the name led to green).
   const palettes = [
-    { headerFill: "#5b9bd5", headerText: "#ffffff", stripeFill: "#ddebf7", totalFill: "#bdd7ee", border: "#9cc2e5" },
-    { headerFill: "#70ad47", headerText: "#ffffff", stripeFill: "#e2f0d9", totalFill: "#c6e0b4", border: "#a9d18e" },
+    { headerFill: "#000000", headerText: "#ffffff", stripeFill: "#d9d9d9", totalFill: "#bfbfbf", border: "#7f7f7f" },
+    { headerFill: "#4472c4", headerText: "#ffffff", stripeFill: "#d9eaf7", totalFill: "#cfe2f3", border: "#9cc2e5" },
     { headerFill: "#ed7d31", headerText: "#ffffff", stripeFill: "#fce4d6", totalFill: "#f8cbad", border: "#f4b183" },
     { headerFill: "#a5a5a5", headerText: "#ffffff", stripeFill: "#ededed", totalFill: "#d9d9d9", border: "#bfbfbf" },
     { headerFill: "#ffc000", headerText: "#1f2937", stripeFill: "#fff2cc", totalFill: "#ffe699", border: "#ffd966" },
-    { headerFill: "#4472c4", headerText: "#ffffff", stripeFill: "#d9eaf7", totalFill: "#cfe2f3", border: "#9cc2e5" },
+    { headerFill: "#5b9bd5", headerText: "#ffffff", stripeFill: "#ddebf7", totalFill: "#bdd7ee", border: "#9cc2e5" },
+    { headerFill: "#70ad47", headerText: "#ffffff", stripeFill: "#e2f0d9", totalFill: "#c6e0b4", border: "#a9d18e" },
   ];
   const palette = palettes[Math.max(0, index - 1) % palettes.length];
   if (darkMatch) return { ...palette, stripeFill: palette.totalFill };

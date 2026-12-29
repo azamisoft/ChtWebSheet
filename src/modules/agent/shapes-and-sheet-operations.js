@@ -445,7 +445,14 @@ function applyCwsAgentCreateChartOp(op) {
     { sheetIndex: op.sheetIndex, row: op.top, col: op.left },
     { sheetIndex: op.sheetIndex, row: op.bottom, col: op.right },
   );
-  const chart = chartDataFromRange(sheet, range, op.chartType);
+  const named = op.seriesColumns?.length ? new Set(op.seriesColumns) : null;
+  const chart = chartDataFromRange(sheet, range, op.chartType, named);
+  // A column that was named and is not drawn is not left out in silence, and is said before
+  // "no numbers were found": the range may hold numbers in the columns that were not named.
+  // One column is one series in every chart type but those that build a series from several.
+  if (named && !["bubble", "stock", "treemap", "sunburst"].includes(op.chartType) && chart.series.length !== named.size) {
+    throw new Error(`グラフの系列に指定した ${named.size} 列のうち、系列として描けるのは ${chart.series.length} 列です。数値のある列だけを指定してください（先頭のラベル列は系列になりません。円グラフの系列は 1 列です）。`);
+  }
   if (!chart.series.length || !chart.series.some((series) => series.values.some((value) => Number.isFinite(value)))) {
     throw new Error("グラフを作成するための数値データが見つかりません。");
   }

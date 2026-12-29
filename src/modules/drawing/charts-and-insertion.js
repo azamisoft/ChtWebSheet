@@ -1948,7 +1948,9 @@ function chartDescriptor(chart, type, range, options = {}) {
 
 
 
-function chartDataFromRange(sheet, range, type) {
+// onlyColumns, when given, is the set of columns of the range that become series (the CWS
+// Agent names them); the labels still come from the first column of the range.
+function chartDataFromRange(sheet, range, type, onlyColumns = null) {
   const sheetId = getSheetId(sheet.name);
   const rows = range.bottom - range.top + 1;
   const cols = range.right - range.left + 1;
@@ -1970,6 +1972,7 @@ function chartDataFromRange(sheet, range, type) {
     : "";
   const series = [];
   for (let col = valueCols.start; col <= valueCols.end; col += 1) {
+    if (onlyColumns && !onlyColumns.has(col)) continue;
     const values = [];
     for (let row = labelRows.start; row <= labelRows.end; row += 1) {
       // Classic column templates can start with empty cells. Keep this

@@ -1561,13 +1561,19 @@ function initializeInsertedTableRowsForRowInsert(sheet, table, oldRange, startRo
 
 
 
+// A row inserted into a table looks like the row above it, as in Excel ("Format Same As
+// Above" is its default); only a row inserted above the first data row, which has the header
+// above it, takes the look of the row it pushed down. The row that was pushed down came first
+// here: a row inserted between the last item and a bold row of totals that the table counted
+// among its data came out bold (CWS Agent online, 2026-12-29 14:54). Of several rows inserted
+// together each takes the row above it, so all of them look like the row above the first.
 function tableInsertedRowFormatSource(table, insertedRow, amount) {
   const dataRows = structuredReferenceRows(table, "data");
   if (!dataRows) return null;
-  const rowAfterInsert = insertedRow + amount;
-  if (rowAfterInsert >= dataRows.top && rowAfterInsert <= dataRows.bottom) return rowAfterInsert;
   const rowBeforeInsert = insertedRow - 1;
   if (rowBeforeInsert >= dataRows.top && rowBeforeInsert <= dataRows.bottom) return rowBeforeInsert;
+  const rowAfterInsert = insertedRow + amount;
+  if (rowAfterInsert >= dataRows.top && rowAfterInsert <= dataRows.bottom) return rowAfterInsert;
   return null;
 }
 

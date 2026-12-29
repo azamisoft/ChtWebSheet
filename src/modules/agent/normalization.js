@@ -327,7 +327,24 @@ function normalizeCwsAgentCreateChartOp(op, index, aliasType = "") {
     title: cwsAgentChartTitle(op?.title ?? op?.name ?? op?.chartTitle),
     width: size.width,
     height: size.height,
+    seriesColumns: cwsAgentChartSeriesColumns(op?.seriesColumns, range, index),
   };
+}
+
+
+
+// The columns of a chart's range that are drawn as series, when the operation names them
+// (column letters, or column numbers counted from A = 1). Without them every column of the
+// range that holds numbers is a series, and a chart of one column of a table whose label
+// column is not beside it could not be asked for: "a bar chart of the amounts" came out as
+// three series under the title "amount by product" (CWS Agent online, 2026-12-29).
+function cwsAgentChartSeriesColumns(value, range, index) {
+  if (value == null || (Array.isArray(value) && !value.length)) return [];
+  const columns = (Array.isArray(value) ? value : [value]).map((item) => cwsAgentColumnValue(item));
+  if (columns.some((column) => !column || column < range.left || column > range.right)) {
+    throw new Error(`Agent 操作 ${index + 1} のグラフの系列列は、グラフ範囲内の列で指定してください。`);
+  }
+  return [...new Set(columns)].sort((a, b) => a - b);
 }
 
 
@@ -1034,7 +1051,19 @@ function normalizeCwsAgentSetRowHeightOp(op, index) {
 
 
 
+// growOnly is the program's own fit (applyCwsAgentAutoFitColumnsOp). Only there do
+// "top" and "bottom" count, as fields of their own: the rows whose texts are read. A
+// range such as "A1:D5" names columns here, with or without growOnly.
 function normalizeCwsAgentAutoFitColumnsOp(op, index) {
+  if (Object.hasOwn(op, "growOnly") && typeof op.growOnly !== "boolean") throw new Error("growOnly must be boolean.");
+  const rows = {};
+  if (op.growOnly === true && (Object.hasOwn(op, "top") || Object.hasOwn(op, "bottom"))) {
+    rows.top = cwsAgentPositiveInteger(op.top);
+    rows.bottom = cwsAgentPositiveInteger(op.bottom);
+    if (!rows.top || !rows.bottom || rows.top > rows.bottom || rows.bottom > EXCEL_MAX_ROWS) {
+      throw new Error(`Agent 操作 ${index + 1} の自動列幅指定が正しくありません。`);
+    }
+  }
   const parsedCellRange = cwsAgentParseRangeAddress(op?.range || op?.address || op?.ref || op?.cell || "");
   const parsedColumnRange = cwsAgentParseColumnRangeAddress(op?.range || op?.address || op?.ref || "");
   const startCol = cwsAgentColumnValue(op?.startCol || op?.col || op?.column || op?.left) || parsedColumnRange?.left || parsedCellRange?.left || 0;
@@ -1058,6 +1087,7 @@ function normalizeCwsAgentAutoFitColumnsOp(op, index) {
     sheetIndex,
     left,
     right,
+    ...(op.growOnly === true ? { growOnly: true, ...rows } : {}),
   };
 }
 

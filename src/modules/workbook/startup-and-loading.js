@@ -310,6 +310,7 @@ import {
   activeSelectionRange,
   activeSelectionRanges,
   applyHeaderAutoFitToSheet,
+  autoFitCellTextWidth,
   autoFitColumnHeaderFromDoubleClick,
   autoFitRowHeaderFromDoubleClick,
   beginFormulaBarEdit,
@@ -321,6 +322,7 @@ import {
   commitCellValue,
   commitEditableCellToSelection,
   commitFormulaBar,
+  createHeaderAutoFitContext,
   extendCellRangeSelection,
   finishCellRangeSelection,
   finishFormulaBarResize,
@@ -331,6 +333,7 @@ import {
   isSingleCellRange,
   loadStatusBarItems,
   materializeSelectionRangeForSheet,
+  mergedRangeForCell,
   normalizeRange,
   openStatusBarContextMenu,
   rangeToLabel,
@@ -351,6 +354,7 @@ import {
   closeNameBoxMenu,
   closeNameBoxMenuOnOutsidePointer,
   columnSelectionRange,
+  coordinateToPixels,
   editablePlainText,
   extendHeaderSelection,
   finishNameBoxEditOnBlur,
@@ -378,6 +382,7 @@ import {
   applyCellStructureOperation,
   captureCellsForHistory,
   captureSheetForHistory,
+  cellEffectiveCss,
   cloneCellModel,
   cloneDefinedNames,
   cloneJsonLikeValue,
@@ -491,6 +496,7 @@ import {
   cellKey,
   closeMessageBoxOnEscape,
   columnName,
+  columnWidthToPixels,
   escapeAttr,
   escapeHtml,
   finishDialogDrag,
@@ -1051,16 +1057,78 @@ function applyCwsAgentSetRowHeightOp(op) {
 
 
 
+// A drawing that begins in these columns or left of them keeps its place when one of
+// them gets wider, while every drawing further right moves with the cells: the two
+// part. Drawings that all begin right of the columns move as one. A drawing whose
+// place cannot be told counts as one that stays.
+function cwsAgentDrawingBeginsByColumn(sheet, right) {
+  if (sheetColumnsRightToLeft(sheet)) return (sheet.images || []).length > 0;
+  const edge = coordinateToPixels(sheet, "col", right);
+  return (sheet.images || []).some((image) => {
+    const box = imageBoxToPixels(sheet, image);
+    return !box || box.left < edge;
+  });
+}
+
+
+
+// The width each column needs for the texts it shows on one line in the rows given,
+// by the page's own measure (autoFitCellTextWidth: its fonts, and the filter button
+// or list button that stands beside a text). A cell laid out another way asks for no
+// width: wrapped text (its row grows instead), text shrunk to fit, turned text, and
+// a cell merged over several columns. Only ever wider, 640 px at most as in any
+// column fit, and a hidden column stays hidden.
+function growCwsAgentColumnsToTexts(sheet, op) {
+  const context = createHeaderAutoFitContext(sheet);
+  const top = op.top || 1;
+  const bottom = op.bottom || Infinity;
+  const fallback = Number(sheet.defaultColumnWidth || columnWidthToPixels(8.43));
+  let changed = 0;
+  for (let col = op.left; col <= op.right; col += 1) {
+    const target = sheet.columns[col - 1];
+    if (!target || target.hidden === true) continue;
+    let best = 0;
+    (context.byCol.get(col) || []).forEach(({ row, cell }) => {
+      if (row < top || row > bottom || sheet.rows[row - 1]?.hidden) return;
+      const merge = mergedRangeForCell(sheet, row, col);
+      if (merge && (merge.left !== col || merge.right !== col)) return;
+      const css = cellEffectiveCss(sheet, cell);
+      if (cell.excelTextAlignment?.shrinkToFit || css.whiteSpace === "pre-wrap" || css.textRotation) return;
+      const width = autoFitCellTextWidth(sheet, context, row, col, cell);
+      if (Number.isFinite(width)) best = Math.max(best, width);
+    });
+    const next = Math.min(640, Math.ceil(best));
+    if (next <= (Number(target.width) || fallback)) continue;
+    target.width = next;
+    changed += 1;
+  }
+  return changed;
+}
+
+
+
+// growOnly is the program's own last touch on a range it wrote or gave filter
+// buttons: the columns get the width their texts need in the rows "top" to "bottom"
+// (every row without them), and never a smaller one. A new table stands in columns
+// of the sheet's own width, and a header of four letters is cut beside its filter
+// button: the display check measured that and left a finished table to the user as
+// incomplete (online runs of 2026-12-29 22:59 and 23:01). Like the fit of rows it
+// leaves the sheet and the cells the work ended on selected, and the columns of a
+// protected sheet as they are; and those of a sheet where a drawing would be parted
+// from the others (cwsAgentDrawingBeginsByColumn): nobody asked for this change.
 function applyCwsAgentAutoFitColumnsOp(op) {
-  if (state.activeSheetIndex !== op.sheetIndex) {
+  const own = op.growOnly === true;
+  if (!own && state.activeSheetIndex !== op.sheetIndex) {
     setActiveSheet(op.sheetIndex);
   }
-  if (state.activeSheetIndex !== op.sheetIndex) {
+  if (!own && state.activeSheetIndex !== op.sheetIndex) {
     throw new Error("対象シートを開けませんでした。");
   }
 
   const sheet = state.model.sheets[op.sheetIndex];
-  if (!ensureSheetProtectionPermission(sheet, "allowFormatColumns", "保護されたシートでは列の幅を自動調整できません。")) {
+  if (!sheet) throw new Error("対象シートを開けませんでした。");
+  const allowed = !own || (sheetProtectionAllows(sheet, "allowFormatColumns") && !cwsAgentDrawingBeginsByColumn(sheet, op.right));
+  if (!own && !ensureSheetProtectionPermission(sheet, "allowFormatColumns", "保護されたシートでは列の幅を自動調整できません。")) {
     throw new Error("保護されたシートでは列の幅を自動調整できません。");
   }
   ensureSheetSize(sheet, Math.max(1, Number(sheet.rowCount) || 1), op.right);
@@ -1073,13 +1141,17 @@ function applyCwsAgentAutoFitColumnsOp(op) {
     fullColumn: true,
   };
   const sheetBefore = captureSheetForHistory(sheet);
-  const changed = applyHeaderAutoFitToSheet(sheet, "column", [range]);
+  const changed = own
+    ? (allowed ? growCwsAgentColumnsToTexts(sheet, op) : 0)
+    : applyHeaderAutoFitToSheet(sheet, "column", [range]);
 
-  state.selected = { sheetIndex: op.sheetIndex, row: 1, col: op.left };
-  state.selectionRange = range;
-  state.selectionRanges = [range];
-  state.selectionStart = state.selected;
-  state.selectionDrag = null;
+  if (!own) {
+    state.selected = { sheetIndex: op.sheetIndex, row: 1, col: op.left };
+    state.selectionRange = range;
+    state.selectionRanges = [range];
+    state.selectionStart = state.selected;
+    state.selectionDrag = null;
+  }
   if (changed) {
     pushHistory({
       sheetIndex: op.sheetIndex,
@@ -1676,6 +1748,13 @@ function init() {
       captureVisualEvidence: captureCwsAgentVisualEvidence,
       expectedLiteralWorkbook: expectedCwsLiteralWorkbook,
       expectedFormulaWorkbook: expectedCwsFormulaWorkbook,
+      // createChart reads "seriesColumns" (the columns of its range that are drawn). The
+      // Agent, which may be newer than this page, hands that field only to a page that says so.
+      chartSeriesColumns: true,
+      // autoFitColumns reads "growOnly" with "top" and "bottom". A page that does not
+      // would fit the whole column and make it narrower too, so the Agent's server
+      // adds such a fit only for a page that says so.
+      growOnlyColumnFit: true,
     },
   });
 
